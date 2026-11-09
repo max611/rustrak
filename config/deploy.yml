@@ -85,6 +85,10 @@ accessories:
         POSTGRES_HOST: rustrak-db
         POSTGRES_DATABASE: rustrak_production
         POSTGRES_USER: rustrak
+        # Trace/log telemetry tables dwarf real app state (~2.5 GB/night
+        # vs <200 KB). Skip their data so B2 only holds schema + real
+        # state; restores just start those tables empty.
+        PGDUMP_EXTRA_OPTS: "--exclude-table-data=transactions --exclude-table-data=spans --exclude-table-data=events"
         S3_BUCKET: maxsloth-backups
         S3_PREFIX: rustrak
         S3_REGION: us-east-005
