@@ -26,6 +26,7 @@ pub mod sourcemap_store;
 pub mod span;
 pub mod stats;
 pub mod storage;
+pub mod trace_retention;
 pub mod transaction;
 pub mod uptime;
 pub mod uptime_monitor;

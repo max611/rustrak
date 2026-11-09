@@ -214,6 +214,19 @@ async fn main() -> std::io::Result<()> {
         });
     }
 
+    // Prunes events/transactions (and cascaded spans) older than
+    // config.trace_retention_days — these are the tables excluded from the
+    // nightly B2 backup, so there's no reason to let them grow unbounded
+    // on disk either.
+    {
+        let cleanup_pool = db_pool.clone();
+        let retention_days = config.trace_retention_days;
+        tokio::spawn(async move {
+            rustrak::services::trace_retention::run_cleanup_task(cleanup_pool, retention_days)
+                .await;
+        });
+    }
+
     // Bootstrap: create initial token if none exist
     bootstrap_token(&db_pool).await;
 

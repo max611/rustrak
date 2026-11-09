@@ -65,6 +65,12 @@ pub struct Config {
     pub monitor_tick_interval_secs: u64,
     /// Uptime monitoring (active HTTP/TCP probing) settings.
     pub uptime: UptimeConfig,
+    /// How many days of `events`/`transactions` (and their cascaded `spans`)
+    /// to retain. Default: 30, matching the B2 backup retention these tables
+    /// are excluded from (see config/deploy.yml's PGDUMP_EXTRA_OPTS) — there's
+    /// no point keeping telemetry in the live DB longer than it'd survive a
+    /// restore anyway. Override with TRACE_RETENTION_DAYS env var.
+    pub trace_retention_days: u32,
 }
 
 /// The anonymous telemetry switches. Whether anything is actually sent is
@@ -221,6 +227,11 @@ impl Config {
                 .parse()
                 .unwrap_or(60),
             uptime: UptimeConfig::from_env(),
+            trace_retention_days: env::var("TRACE_RETENTION_DAYS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|v: &u32| *v > 0)
+                .unwrap_or(30),
         })
     }
 }

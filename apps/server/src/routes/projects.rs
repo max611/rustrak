@@ -316,6 +316,7 @@ mod tests {
                 retention_days: 90,
                 max_concurrent_checks: 50,
             },
+            trace_retention_days: 30,
         }
     }
 
