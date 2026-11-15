@@ -316,7 +316,9 @@ impl UptimeMonitorService {
     ) -> AppResult<UptimeMonitor> {
         let interval_secs = dto.interval_secs.unwrap_or(60);
         let timeout_secs = dto.timeout_secs.unwrap_or(10);
-        let fail_threshold = dto.fail_threshold.unwrap_or(2);
+        // 5 consecutive failures (~5 min at the default 60s interval) before
+        // DOWN: a 2-check default fired on every brief network blip.
+        let fail_threshold = dto.fail_threshold.unwrap_or(5);
         let recovery_threshold = dto.recovery_threshold.unwrap_or(2);
         let repeat_interval_secs = dto.repeat_interval_secs.unwrap_or(3600);
 

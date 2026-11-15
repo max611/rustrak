@@ -41,7 +41,7 @@ const DEFAULTS: MonitorFormValues = {
   interval_secs: '60',
   timeout_secs: '10',
   expected_status: '',
-  fail_threshold: '2',
+  fail_threshold: '5',
   recovery_threshold: '2',
   repeat_interval_secs: '3600',
   enabled: true,
