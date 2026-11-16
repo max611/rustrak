@@ -193,17 +193,9 @@ async fn main() -> std::io::Result<()> {
         let uptime_pool = db_pool.clone();
         let uptime_config = config.uptime.clone();
         let dashboard_url = config.dashboard_url();
-        // No idle pool: every probe opens its own connection. A pooled
-        // keep-alive connection that went dead upstream (seen behind
-        // Cloudflare) made probes hang until their timeout and reported a
-        // healthy app as down. A fresh connection per check also makes each
-        // result independent and its latency include connect + TLS, which is
-        // what an uptime check should measure. At one probe per monitor per
-        // interval, the extra handshakes cost nothing.
-        let uptime_client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .pool_max_idle_per_host(0)
-            .build()
+        // Fresh connection per probe, bounded connect attempts: see
+        // `build_probe_client` and `CONNECT_ATTEMPT_TIMEOUT`.
+        let uptime_client = rustrak::services::uptime::probes::build_probe_client()
             .map_err(std::io::Error::other)?;
         tokio::spawn(async move {
             rustrak::services::uptime::run_scheduler(

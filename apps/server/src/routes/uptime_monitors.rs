@@ -182,9 +182,9 @@ pub async fn trigger_check(
 
     let probe = match monitor.check_type.as_str() {
         "http" => {
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(monitor.timeout_secs as u64))
-                .build()
+            // Same client as scheduled probes, so "test now" behaves like
+            // the real check (run_http_probe applies the monitor's timeout).
+            let client = crate::services::uptime::probes::build_probe_client()
                 .map_err(|e| crate::error::AppError::Internal(e.to_string()))?;
             run_http_probe(&client, &monitor).await
         }

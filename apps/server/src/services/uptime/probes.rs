@@ -1,5 +1,6 @@
 //! Uptime probe implementations for HTTP and TCP checks.
 
+use std::future::Future;
 #[cfg(not(test))]
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -20,6 +21,67 @@ pub struct ProbeResult {
     pub latency_ms: u64,
     /// Error message if the probe failed
     pub error: Option<String>,
+}
+
+// =============================================================================
+// HTTP client and connection retries
+// =============================================================================
+
+/// How long one connection attempt (TCP + TLS) may take before an HTTP probe
+/// abandons it and opens another.
+///
+/// Measured on the production box: about 4% of new IPv4 connections from it
+/// to its own Cloudflare-proxied hostnames had their SYNs silently dropped for
+/// 1–11 s, and about 0.5% never got a SYN-ACK at all, while connections opened
+/// at the same moment to the same edge (and to a neighbouring Cloudflare
+/// address) went through in ~10 ms. A dropped connection stays dropped across
+/// its own SYN retransmits, but a new one (new source port) almost always
+/// succeeds, so waiting out the whole probe timeout on one connection reported
+/// healthy apps as down. A healthy connect + TLS handshake takes well under 1 s.
+pub const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Connection attempts per HTTP probe, all within the monitor's `timeout_secs`.
+pub const MAX_CONNECT_ATTEMPTS: u32 = 3;
+
+/// Builds the HTTP client every uptime probe uses (scheduled and manual).
+///
+/// No idle pool, so each probe opens and measures its own connection, and
+/// [`CONNECT_ATTEMPT_TIMEOUT`] bounds each connection attempt. The request
+/// timeout set here is only a backstop: [`run_http_probe`] sets its own per
+/// request from the monitor's `timeout_secs`.
+pub fn build_probe_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .connect_timeout(CONNECT_ATTEMPT_TIMEOUT)
+        .pool_max_idle_per_host(0)
+        .build()
+}
+
+/// Calls `attempt` with the time left before `deadline` until it succeeds,
+/// fails with an error `retryable` rejects, `max_attempts` calls have been
+/// made, or no time is left. Returns the last result and the number of calls.
+async fn retry_until<T, E, F, Fut>(
+    deadline: Instant,
+    max_attempts: u32,
+    retryable: impl Fn(&E) -> bool,
+    mut attempt: F,
+) -> (Result<T, E>, u32)
+where
+    F: FnMut(Duration) -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let result = attempt(deadline.saturating_duration_since(Instant::now())).await;
+        match &result {
+            Err(e)
+                if retryable(e)
+                    && attempts < max_attempts
+                    && deadline > Instant::now() + Duration::from_millis(100) => {}
+            _ => return (result, attempts),
+        }
+    }
 }
 
 // =============================================================================
@@ -121,6 +183,13 @@ async fn resolve_and_check_tcp(host: &str, port: u16) -> Result<Vec<std::net::So
 /// Success is defined as:
 /// - If `expected_status` is set: response status must match exactly.
 /// - Otherwise: any 2xx response is success.
+///
+/// A failure to *connect* (refused, unreachable, or no TCP/TLS handshake
+/// within the client's connect timeout) is retried on a new connection, up to
+/// [`MAX_CONNECT_ATTEMPTS`] times within `timeout_secs`. Anything after the
+/// connection is up (an HTTP error status, a slow response) is the app's
+/// answer and is reported as-is, never retried. `latency_ms` covers every
+/// attempt, so a retried probe shows up as slow rather than hiding the cost.
 pub async fn run_http_probe(client: &reqwest::Client, monitor: &UptimeMonitor) -> ProbeResult {
     let timeout = Duration::from_secs(monitor.timeout_secs as u64);
     let start = Instant::now();
@@ -136,9 +205,20 @@ pub async fn run_http_probe(client: &reqwest::Client, monitor: &UptimeMonitor) -
         };
     }
 
-    let result = client.get(&monitor.url).timeout(timeout).send().await;
+    let (result, attempts) = retry_until(
+        start + timeout,
+        MAX_CONNECT_ATTEMPTS,
+        reqwest::Error::is_connect,
+        |remaining| client.get(&monitor.url).timeout(remaining).send(),
+    )
+    .await;
 
     let latency_ms = start.elapsed().as_millis() as u64;
+    let attempts_note = if attempts > 1 {
+        format!(" ({attempts} connection attempts)")
+    } else {
+        String::new()
+    };
 
     match result {
         Ok(response) => {
@@ -166,9 +246,12 @@ pub async fn run_http_probe(client: &reqwest::Client, monitor: &UptimeMonitor) -
         }
         Err(e) => {
             let error_msg = if e.is_timeout() {
-                format!("probe timed out after {}s", monitor.timeout_secs)
+                format!(
+                    "probe timed out after {}s{attempts_note}",
+                    monitor.timeout_secs
+                )
             } else if e.is_connect() {
-                "connection failed".to_string()
+                format!("connection failed{attempts_note}")
             } else {
                 format!("request failed: {e}")
             };
@@ -380,5 +463,145 @@ mod tests {
             err.contains("refused") || err.contains("connection failed"),
             "expected connection error, got: {err}"
         );
+    }
+
+    // -------------------------------------------------------------------------
+    // Connection retries
+    // -------------------------------------------------------------------------
+
+    fn far_deadline() -> Instant {
+        Instant::now() + Duration::from_secs(10)
+    }
+
+    #[tokio::test]
+    async fn test_retry_until_succeeds_after_retryable_failure() {
+        let mut calls = 0;
+        let (result, attempts) = retry_until(
+            far_deadline(),
+            3,
+            |_: &&str| true,
+            |_| {
+                calls += 1;
+                let r = if calls == 1 { Err("dropped") } else { Ok("up") };
+                async move { r }
+            },
+        )
+        .await;
+        assert_eq!(result, Ok("up"));
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn test_retry_until_stops_on_non_retryable_error() {
+        let (result, attempts) = retry_until(
+            far_deadline(),
+            3,
+            |e: &&str| *e == "connect",
+            |_| async { Err::<(), _>("http 500") },
+        )
+        .await;
+        assert_eq!(result, Err("http 500"));
+        assert_eq!(attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn test_retry_until_caps_attempts() {
+        let (result, attempts) = retry_until(
+            far_deadline(),
+            3,
+            |_: &&str| true,
+            |_| async { Err::<(), _>("connect") },
+        )
+        .await;
+        assert_eq!(result, Err("connect"));
+        assert_eq!(attempts, 3);
+    }
+
+    #[tokio::test]
+    async fn test_retry_until_stops_when_budget_is_spent() {
+        // A deadline already (nearly) reached leaves no room for a retry.
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let (_, attempts) = retry_until(
+            deadline,
+            3,
+            |_: &&str| true,
+            |_| async { Err::<(), _>("connect") },
+        )
+        .await;
+        assert_eq!(attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn test_retry_until_passes_remaining_budget() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        let _ = retry_until(
+            deadline,
+            2,
+            |_: &&str| true,
+            |remaining| {
+                seen.push(remaining);
+                async { Err::<(), _>("connect") }
+            },
+        )
+        .await;
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|r| *r <= Duration::from_secs(5)));
+        assert!(seen[1] <= seen[0]);
+    }
+
+    #[tokio::test]
+    async fn test_http_probe_does_not_retry_http_errors() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/")
+            .with_status(500)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let monitor = make_http_monitor(&server.url(), None);
+        let client = build_probe_client().unwrap();
+
+        let result = run_http_probe(&client, &monitor).await;
+        assert!(!result.ok);
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_http_probe_retries_refused_connections() {
+        // Bind then drop a listener to get a port that refuses connections.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let monitor = make_http_monitor(&format!("http://127.0.0.1:{port}/"), None);
+        let client = build_probe_client().unwrap();
+
+        let result = run_http_probe(&client, &monitor).await;
+        assert!(!result.ok);
+        let err = result.error.unwrap();
+        assert!(
+            err.contains(&format!("{MAX_CONNECT_ATTEMPTS} connection attempts")),
+            "expected retried connection failure, got: {err}"
+        );
+        // Refusals are immediate, so retrying them costs next to nothing.
+        assert!(result.latency_ms < 2000, "took {}ms", result.latency_ms);
+    }
+
+    #[tokio::test]
+    async fn test_http_probe_ok_with_probe_client() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/up")
+            .with_status(200)
+            .create_async()
+            .await;
+        let monitor = make_http_monitor(&format!("{}/up", server.url()), None);
+        let client = build_probe_client().unwrap();
+
+        let result = run_http_probe(&client, &monitor).await;
+        assert!(result.ok, "got error: {:?}", result.error);
     }
 }
