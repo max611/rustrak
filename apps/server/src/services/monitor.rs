@@ -456,7 +456,7 @@ impl MonitorService {
                 }
             };
 
-            let dispatcher = create_dispatcher(provider_type.clone());
+            let dispatcher = create_dispatcher(provider_type);
 
             let synthetic_integration = AlertIntegration {
                 id: 0,

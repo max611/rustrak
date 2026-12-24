@@ -474,7 +474,7 @@ async fn dispatch_alert(
             }
         };
 
-        let dispatcher = create_dispatcher(provider_type.clone());
+        let dispatcher = create_dispatcher(provider_type);
 
         // Build a minimal AlertPayload for the uptime alert
         let payload = build_uptime_alert_payload(monitor, &project, alert_type, dashboard_url);
