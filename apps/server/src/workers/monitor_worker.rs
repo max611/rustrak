@@ -36,8 +36,7 @@ impl MonitorWorker {
         let mut interval = tokio::time::interval(Duration::from_secs(self.tick_interval_secs));
         loop {
             interval.tick().await;
-            match MonitorService::process_overdue(&self.pool, Utc::now(), &self.dashboard_url)
-                .await
+            match MonitorService::process_overdue(&self.pool, Utc::now(), &self.dashboard_url).await
             {
                 Ok(n) if n > 0 => log::info!("Monitor worker: {} monitor(s) marked missed", n),
                 Ok(_) => {}

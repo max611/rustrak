@@ -14,13 +14,20 @@ use crate::db::DbPool;
 use crate::error::{AppError, AppResult};
 use crate::models::uptime_monitor::{CreateUptimeMonitor, UpdateUptimeMonitor};
 use crate::models::UpdateIssueState;
-use crate::pagination::{EventCursor, ListEventsQuery, ListIssuesQuery, OffsetPaginatedResponse, PaginatedResponse, PAGE_SIZE};
+use crate::pagination::{
+    EventCursor, ListEventsQuery, ListIssuesQuery, OffsetPaginatedResponse, PaginatedResponse,
+    PAGE_SIZE,
+};
 use crate::routes::issues::CommentRequest;
 use crate::services::uptime_monitor::UptimeMonitorService;
 use crate::services::{EventService, IssueService, IssueSocialService, ProjectService};
 
 /// 404s unless `issue_id` belongs to the key's project.
-async fn require_issue_in_project(pool: &DbPool, project_id: i32, issue_id: Uuid) -> AppResult<crate::models::Issue> {
+async fn require_issue_in_project(
+    pool: &DbPool,
+    project_id: i32,
+    issue_id: Uuid,
+) -> AppResult<crate::models::Issue> {
     let issue = IssueService::get_by_id(pool, issue_id).await?;
     if issue.project_id != project_id {
         return Err(AppError::NotFound(format!("Issue {issue_id} not found")));
@@ -65,7 +72,10 @@ pub async fn list_issues(
     )
     .await?;
 
-    let responses: Vec<_> = issues.iter().map(|i| i.to_response(&project.slug)).collect();
+    let responses: Vec<_> = issues
+        .iter()
+        .map(|i| i.to_response(&project.slug))
+        .collect();
 
     Ok(HttpResponse::Ok().json(OffsetPaginatedResponse::new(
         responses,
@@ -110,11 +120,9 @@ pub async fn update_issue(
         )
         .await?;
     } else if body.status.as_deref() == Some("ignored") && body.ignore_until.is_some() {
-        updated =
-            IssueService::snooze_until(pool.get_ref(), issue_id, body.ignore_until.unwrap())
-                .await?;
-        IssueSocialService::record_status_change(pool.get_ref(), issue_id, None, "ignored")
+        updated = IssueService::snooze_until(pool.get_ref(), issue_id, body.ignore_until.unwrap())
             .await?;
+        IssueSocialService::record_status_change(pool.get_ref(), issue_id, None, "ignored").await?;
     } else if let Some(status) = body.resolved_status(&updated.status)? {
         let substatus = body.validated_substatus()?;
         updated = IssueService::set_status(pool.get_ref(), issue_id, status, substatus).await?;
@@ -246,7 +254,8 @@ pub async fn get_uptime_monitor(
     path: web::Path<Uuid>,
     auth: ProjectKeyAuth,
 ) -> AppResult<HttpResponse> {
-    let monitor = require_monitor_in_project(pool.get_ref(), auth.project_id, path.into_inner()).await?;
+    let monitor =
+        require_monitor_in_project(pool.get_ref(), auth.project_id, path.into_inner()).await?;
     Ok(HttpResponse::Ok().json(monitor))
 }
 
@@ -308,10 +317,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
             )
             .route("/uptime-monitors", web::get().to(list_uptime_monitors))
             .route("/uptime-monitors", web::post().to(create_uptime_monitor))
-            .route(
-                "/uptime-monitors/{id}",
-                web::get().to(get_uptime_monitor),
-            )
+            .route("/uptime-monitors/{id}", web::get().to(get_uptime_monitor))
             .route(
                 "/uptime-monitors/{id}",
                 web::patch().to(update_uptime_monitor),

@@ -73,12 +73,11 @@ impl NotificationInboxService {
         .fetch_all(pool)
         .await?;
 
-        let total: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM notifications WHERE user_id = $1",
-        )
-        .bind(user_id)
-        .fetch_one(pool)
-        .await?;
+        let total: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id = $1")
+                .bind(user_id)
+                .fetch_one(pool)
+                .await?;
 
         Ok((items, total))
     }

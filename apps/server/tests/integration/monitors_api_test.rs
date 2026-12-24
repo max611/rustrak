@@ -81,7 +81,10 @@ async fn store_check_in(pool: &rustrak::db::DbPool, project_id: i32, body: &[u8]
         ingested_at: Utc::now(),
         remote_addr: None,
     };
-    CheckInProcessor.process(body.to_vec().into(), &ctx).await.unwrap();
+    CheckInProcessor
+        .process(body.to_vec().into(), &ctx)
+        .await
+        .unwrap();
 }
 
 #[actix_web::test]

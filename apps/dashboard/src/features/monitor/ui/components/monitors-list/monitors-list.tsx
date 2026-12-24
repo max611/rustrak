@@ -2,10 +2,7 @@ import type { AlertIntegration, Monitor } from '@rustrak/client';
 import { Radio } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import {
-  Card,
-  CardContent,
-} from '@/shared/ui/components/shadcn/card';
+import { Card, CardContent } from '@/shared/ui/components/shadcn/card';
 import { MonitorCard } from './monitor-card';
 import { MonitorChannelsDialog } from './monitor-channels-dialog';
 import { MonitorCheckInsDialog } from './monitor-checkins-dialog';

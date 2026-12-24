@@ -94,9 +94,7 @@ export function UptimeMonitorsList({
         return;
       }
 
-      toast.success(
-        editingMonitor ? t('toasts.updated') : t('toasts.created'),
-      );
+      toast.success(editingMonitor ? t('toasts.updated') : t('toasts.created'));
       closeForm();
       router.refresh();
     });
