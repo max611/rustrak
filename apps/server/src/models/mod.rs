@@ -136,7 +136,7 @@ pub use transaction::{
     TransactionResponse, TransactionStatsResponse,
 };
 pub use uptime_monitor::{
-    AssignUptimeMonitorChannels, CheckType, CreateUptimeMonitor, UpdateUptimeMonitor,
-    UptimeCheck, UptimeIncident, UptimeMonitor, UptimeMonitorState, UptimeMonitorStateEnum,
+    AssignUptimeMonitorChannels, CheckType, CreateUptimeMonitor, UpdateUptimeMonitor, UptimeCheck,
+    UptimeIncident, UptimeMonitor, UptimeMonitorState, UptimeMonitorStateEnum,
 };
 pub use user::{ChangePasswordRequest, CreateUserRequest, LoginRequest, User, UserRole};

@@ -31,7 +31,12 @@ export interface ApiKeyListProps {
 }
 
 /** The phone layout: one card per key, facts stacked rather than columned. */
-export function ApiKeyCards({ keys, isBusy, onCopy, onDelete }: ApiKeyListProps) {
+export function ApiKeyCards({
+  keys,
+  isBusy,
+  onCopy,
+  onDelete,
+}: ApiKeyListProps) {
   const t = useTranslations('projectApiKeys');
   const format = useFormatter();
   return (
@@ -71,7 +76,12 @@ export function ApiKeyCards({ keys, isBusy, onCopy, onDelete }: ApiKeyListProps)
 const helper = createAppColumnHelper<ProjectApiKey>();
 
 /** The desktop layout: the same keys as a table. */
-export function ApiKeyTable({ keys, isBusy, onCopy, onDelete }: ApiKeyListProps) {
+export function ApiKeyTable({
+  keys,
+  isBusy,
+  onCopy,
+  onDelete,
+}: ApiKeyListProps) {
   const t = useTranslations('projectApiKeys');
   const format = useFormatter();
   const columns = useMemo(

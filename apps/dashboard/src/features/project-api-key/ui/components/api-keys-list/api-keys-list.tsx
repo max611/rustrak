@@ -9,16 +9,8 @@ import {
   getProjectApiKey,
 } from '@/features/project-api-key/api/mutations';
 import { copyToClipboard } from '@/shared/lib/clipboard';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/shared/ui/components/shadcn/alert-dialog';
+import { CreateSecretDialog } from '@/shared/ui/components/create-secret-dialog';
+import { DeleteSecretDialog } from '@/shared/ui/components/delete-secret-dialog';
 import { Button } from '@/shared/ui/components/shadcn/button';
 import {
   Card,
@@ -29,7 +21,6 @@ import {
 } from '@/shared/ui/components/shadcn/card';
 import { useRouter } from '@/shared/ui/hooks/use-router';
 import { ApiKeyCards, ApiKeyTable } from './api-key-rows';
-import { CreateApiKeyDialog } from './create-api-key-dialog';
 
 interface ApiKeysListProps {
   projectId: number;
@@ -142,14 +133,16 @@ export function ApiKeysList({ projectId, initialKeys }: ApiKeysListProps) {
 
   return (
     <div className="space-y-6">
-      <CreateApiKeyDialog
+      <CreateSecretDialog
+        namespace="projectApiKeys"
+        copyLabel={t('create.copyKeyLabel')}
         open={isCreateOpen}
         onOpenChange={(open) => (open ? setIsCreateOpen(true) : closeCreate())}
-        newKey={newKey}
+        newSecret={newKey}
         isPending={isPending}
         onCreate={create}
         onDone={closeCreate}
-        onCopyKey={copyNewKey}
+        onCopySecret={copyNewKey}
       />
 
       {initialKeys.length === 0 ? (
@@ -176,33 +169,13 @@ export function ApiKeysList({ projectId, initialKeys }: ApiKeysListProps) {
         </Card>
       )}
 
-      <AlertDialog
+      <DeleteSecretDialog
+        namespace="projectApiKeys"
         open={pendingDelete !== null}
-        onOpenChange={(open) => !open && setPendingDelete(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('deleteDialog.title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('deleteDialog.description')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isPending}>
-              {t('deleteDialog.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={confirmDelete}
-              disabled={isPending}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {isPending
-                ? t('deleteDialog.deleting')
-                : t('deleteDialog.confirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        isPending={isPending}
+        onConfirm={confirmDelete}
+        onClose={() => setPendingDelete(null)}
+      />
     </div>
   );
 }

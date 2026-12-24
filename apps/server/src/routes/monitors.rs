@@ -194,15 +194,24 @@ pub async fn put_monitor_channels(
     .await?;
 
     let monitor_id = monitor_id_for_slug(pool.get_ref(), project_id, &slug).await?;
-    MonitorService::assign_channels(pool.get_ref(), monitor_id, body.into_inner().integration_ids)
-        .await?;
+    MonitorService::assign_channels(
+        pool.get_ref(),
+        monitor_id,
+        body.into_inner().integration_ids,
+    )
+    .await?;
 
     Ok(HttpResponse::NoContent().finish())
 }
 
 #[cfg(feature = "openapi")]
 #[derive(OpenApi)]
-#[openapi(paths(list_monitors, list_check_ins, get_monitor_channels, put_monitor_channels))]
+#[openapi(paths(
+    list_monitors,
+    list_check_ins,
+    get_monitor_channels,
+    put_monitor_channels
+))]
 pub struct MonitorsApi;
 
 /// Configure monitor routes.

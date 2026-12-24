@@ -11,7 +11,9 @@ use uuid::Uuid;
 use crate::auth::ApiActor;
 use crate::db::DbPool;
 use crate::error::{AppError, AppResult};
-use crate::models::uptime_monitor::{AssignUptimeMonitorChannels, CreateUptimeMonitor, UpdateUptimeMonitor};
+use crate::models::uptime_monitor::{
+    AssignUptimeMonitorChannels, CreateUptimeMonitor, UpdateUptimeMonitor,
+};
 use crate::services::access::{self, Action};
 use crate::services::uptime::probes::{run_http_probe, run_tcp_probe};
 use crate::services::uptime_monitor::UptimeMonitorService;

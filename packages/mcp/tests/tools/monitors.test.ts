@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createTestEnv } from '../setup.js';
+import { createTestEnv, fail, ok } from '../setup.js';
 
 describe('monitor tools', () => {
   let mockClient: any;
@@ -58,7 +58,7 @@ describe('monitor tools', () => {
 
   describe('list_monitors', () => {
     it('returns monitors for a project', async () => {
-      mockClient.monitors.list.mockResolvedValue(mockMonitors);
+      mockClient.monitors.list.mockResolvedValue(ok(mockMonitors));
 
       const result = await callTool({
         name: 'list_monitors',
@@ -74,7 +74,13 @@ describe('monitor tools', () => {
     });
 
     it('returns error content on API failure', async () => {
-      mockClient.monitors.list.mockRejectedValue(new Error('API error'));
+      mockClient.monitors.list.mockResolvedValue(
+        fail({
+          kind: 'not_found',
+          status: 404,
+          message: 'Resource not found: Project 1',
+        }),
+      );
 
       const result = await callTool({
         name: 'list_monitors',
@@ -82,13 +88,13 @@ describe('monitor tools', () => {
       });
 
       expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain('Unexpected error');
+      expect(result.content[0].text).toContain('Resource not found: Project 1');
     });
   });
 
   describe('list_monitor_check_ins', () => {
     it('returns a check-in page for a monitor', async () => {
-      mockClient.monitors.listCheckIns.mockResolvedValue(mockCheckInPage);
+      mockClient.monitors.listCheckIns.mockResolvedValue(ok(mockCheckInPage));
 
       const result = await callTool({
         name: 'list_monitor_check_ins',
@@ -107,7 +113,7 @@ describe('monitor tools', () => {
     });
 
     it('forwards pagination options', async () => {
-      mockClient.monitors.listCheckIns.mockResolvedValue(mockCheckInPage);
+      mockClient.monitors.listCheckIns.mockResolvedValue(ok(mockCheckInPage));
 
       await callTool({
         name: 'list_monitor_check_ins',

@@ -6,7 +6,8 @@ import { Badge } from '@/shared/ui/components/shadcn/badge';
 export function MonitorStatusBadge({ status }: { status: string }) {
   const t = useTranslations('cronMonitors');
   const isOk = status === 'ok' || status === 'active';
-  const isBad = status === 'missed' || status === 'timeout' || status === 'error';
+  const isBad =
+    status === 'missed' || status === 'timeout' || status === 'error';
 
   return (
     <Badge

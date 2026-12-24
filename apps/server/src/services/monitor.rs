@@ -260,9 +260,15 @@ impl MonitorService {
             .await?;
             tx.commit().await?;
 
-            if let Err(e) =
-                Self::dispatch_alert(pool, monitor_id, project_id, &slug, "timeout", dashboard_url)
-                    .await
+            if let Err(e) = Self::dispatch_alert(
+                pool,
+                monitor_id,
+                project_id,
+                &slug,
+                "timeout",
+                dashboard_url,
+            )
+            .await
             {
                 log::warn!("Failed to dispatch timed-out-monitor alert for {monitor_id}: {e:?}");
             }
@@ -280,10 +286,11 @@ impl MonitorService {
         let mut tx = pool.begin().await?;
 
         #[cfg(feature = "postgres")]
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM monitors WHERE id = $1)")
-            .bind(monitor_id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM monitors WHERE id = $1)")
+                .bind(monitor_id)
+                .fetch_one(&mut *tx)
+                .await?;
 
         #[cfg(feature = "sqlite")]
         let exists: bool = {
@@ -295,7 +302,9 @@ impl MonitorService {
         };
 
         if !exists {
-            return Err(AppError::NotFound(format!("Monitor {monitor_id} not found")));
+            return Err(AppError::NotFound(format!(
+                "Monitor {monitor_id} not found"
+            )));
         }
 
         sqlx::query("DELETE FROM monitor_alert_channels WHERE monitor_id = $1")
@@ -314,7 +323,9 @@ impl MonitorService {
             .map_err(|e| {
                 if let sqlx::Error::Database(ref db_err) = e {
                     if db_err.is_foreign_key_violation() {
-                        return AppError::NotFound(format!("Integration {integration_id} not found"));
+                        return AppError::NotFound(format!(
+                            "Integration {integration_id} not found"
+                        ));
                     }
                 }
                 AppError::Database(e)
@@ -445,7 +456,7 @@ impl MonitorService {
                 }
             };
 
-            let dispatcher = create_dispatcher(provider_type.clone());
+            let dispatcher = create_dispatcher(provider_type);
 
             let synthetic_integration = AlertIntegration {
                 id: 0,

@@ -14,36 +14,45 @@ import {
 import { Input } from '@/shared/ui/components/shadcn/input';
 import { Label } from '@/shared/ui/components/shadcn/label';
 
-export const KEY_DESCRIPTION_MAX_LENGTH = 200;
+const DESCRIPTION_MAX_LENGTH = 200;
 
 /**
- * Creating a project API key, and then showing the one thing the server will
- * not repeat on demand in this shape: the full value, once. Mirrors
- * `CreateTokenDialog` exactly — same two-step dialog, same reasoning.
+ * Creating a token or a project API key, and then showing the one thing the server will not repeat
+ * on demand in this shape: the full value, once.
+ *
+ * Two states in one dialog because they are two steps of one act. Closing
+ * after the value is shown is what refreshes the list, which is why the caller
+ * gets `onDone` rather than a plain `onOpenChange`.
  */
-export function CreateApiKeyDialog({
+export function CreateSecretDialog({
+  namespace,
+  copyLabel,
   open,
   onOpenChange,
-  newKey,
+  newSecret,
   isPending,
   onCreate,
   onDone,
-  onCopyKey,
+  onCopySecret,
 }: {
+  /** Whose wording to use: the two are the same dialog over different secrets. */
+  namespace: 'tokens' | 'projectApiKeys';
+  copyLabel: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  newKey: string | null;
+  /** The full value, present only between creating it and closing the dialog. */
+  newSecret: string | null;
   isPending: boolean;
   onCreate: (description: string) => void;
   onDone: () => void;
-  onCopyKey: () => Promise<boolean>;
+  onCopySecret: () => Promise<boolean>;
 }) {
-  const t = useTranslations('projectApiKeys');
+  const t = useTranslations(namespace);
   const [description, setDescription] = useState('');
   const [copied, setCopied] = useState(false);
 
   const trimmed = description.trim();
-  const isValid = trimmed.length <= KEY_DESCRIPTION_MAX_LENGTH;
+  const isValid = trimmed.length <= DESCRIPTION_MAX_LENGTH;
 
   const create = () => {
     if (!isValid) return;
@@ -52,7 +61,7 @@ export function CreateApiKeyDialog({
   };
 
   const copy = async () => {
-    if (!(await onCopyKey())) return;
+    if (!(await onCopySecret())) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -66,7 +75,7 @@ export function CreateApiKeyDialog({
         {t('create.trigger')}
       </DialogTrigger>
       <DialogContent>
-        {newKey ? (
+        {newSecret ? (
           <>
             <DialogHeader>
               <DialogTitle>{t('create.createdTitle')}</DialogTitle>
@@ -77,14 +86,14 @@ export function CreateApiKeyDialog({
             <div className="py-4">
               <div className="flex items-center gap-2 p-3 bg-card border rounded-lg">
                 <code className="flex-1 text-sm font-mono break-all">
-                  {newKey}
+                  {newSecret}
                 </code>
                 <Button
                   variant="ghost"
                   size="icon"
                   onClick={copy}
                   className="shrink-0"
-                  aria-label={t('create.copyKeyLabel')}
+                  aria-label={copyLabel}
                 >
                   {copied ? (
                     <Check className="size-4 text-primary" />
@@ -118,19 +127,22 @@ export function CreateApiKeyDialog({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && create()}
-                  maxLength={KEY_DESCRIPTION_MAX_LENGTH + 10}
+                  // Deliberately above the limit: the field accepts a little
+                  // overshoot so the counter can say what is wrong, rather
+                  // than silently swallowing keystrokes at the boundary.
+                  maxLength={DESCRIPTION_MAX_LENGTH + 10}
                   aria-invalid={!isValid}
                 />
                 <p className="text-xs text-muted-foreground">
                   {t('create.charCount', {
                     count: trimmed.length,
-                    max: KEY_DESCRIPTION_MAX_LENGTH,
+                    max: DESCRIPTION_MAX_LENGTH,
                   })}
                 </p>
                 {!isValid && (
                   <p className="text-sm text-destructive">
                     {t('create.descriptionTooLong', {
-                      max: KEY_DESCRIPTION_MAX_LENGTH,
+                      max: DESCRIPTION_MAX_LENGTH,
                     })}
                   </p>
                 )}

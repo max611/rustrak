@@ -83,7 +83,7 @@ export interface MonitorSubmitValues {
   enabled?: boolean;
 }
 
-export function parseMonitorForm(values: MonitorFormValues): MonitorSubmitValues {
+function parseMonitorForm(values: MonitorFormValues): MonitorSubmitValues {
   return {
     name: values.name.trim(),
     check_type: values.check_type,
@@ -167,11 +167,17 @@ export function MonitorFormDialog({
               >
                 <SelectTrigger id="monitor-type" className="w-full">
                   <SelectValue>
-                    {() => t(`form.checkType${values.check_type === 'http' ? 'Http' : 'Tcp'}`)}
+                    {() =>
+                      t(
+                        `form.checkType${values.check_type === 'http' ? 'Http' : 'Tcp'}`,
+                      )
+                    }
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="http">{t('form.checkTypeHttp')}</SelectItem>
+                  <SelectItem value="http">
+                    {t('form.checkTypeHttp')}
+                  </SelectItem>
                   <SelectItem value="tcp">{t('form.checkTypeTcp')}</SelectItem>
                 </SelectContent>
               </Select>

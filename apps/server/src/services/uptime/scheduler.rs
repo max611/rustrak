@@ -71,7 +71,9 @@ pub async fn run_scheduler(
                             }
                         };
 
-                        if let Err(e) = check_monitor(&pool, &client, &monitor, &dashboard_url).await {
+                        if let Err(e) =
+                            check_monitor(&pool, &client, &monitor, &dashboard_url).await
+                        {
                             log::error!("Uptime monitor check failed for {}: {}", monitor.id, e);
                         }
                     });
@@ -114,7 +116,10 @@ pub async fn run_cleanup_task(pool: DbPool, retention_days: u32) {
 /// Atomically bumps `next_check_at` to `now + interval` before returning so
 /// that a slow probe (>1 s) cannot be re-fetched on the next tick and counted
 /// as a second independent failure — which would bypass `fail_threshold`.
-async fn fetch_due_monitors(pool: &DbPool, now: chrono::DateTime<Utc>) -> AppResult<Vec<UptimeMonitor>> {
+async fn fetch_due_monitors(
+    pool: &DbPool,
+    now: chrono::DateTime<Utc>,
+) -> AppResult<Vec<UptimeMonitor>> {
     #[cfg(feature = "postgres")]
     let uptime_monitors = sqlx::query_as::<_, UptimeMonitor>(
         r#"
@@ -166,11 +171,13 @@ async fn fetch_due_monitors(pool: &DbPool, now: chrono::DateTime<Utc>) -> AppRes
 
         for monitor in &rows {
             let next = now + chrono::Duration::seconds(monitor.interval_secs as i64);
-            sqlx::query("UPDATE uptime_monitor_states SET next_check_at = $1 WHERE monitor_id = $2")
-                .bind(next.naive_utc().to_string())
-                .bind(monitor.id.to_string())
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "UPDATE uptime_monitor_states SET next_check_at = $1 WHERE monitor_id = $2",
+            )
+            .bind(next.naive_utc().to_string())
+            .bind(monitor.id.to_string())
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         rows
@@ -226,7 +233,10 @@ async fn check_monitor(
 }
 
 /// Dispatches a probe using the appropriate probe type.
-async fn run_probe(http_client: &reqwest::Client, monitor: &UptimeMonitor) -> super::probes::ProbeResult {
+async fn run_probe(
+    http_client: &reqwest::Client,
+    monitor: &UptimeMonitor,
+) -> super::probes::ProbeResult {
     match monitor.check_type.as_str() {
         "http" => run_http_probe(http_client, monitor).await,
         "tcp" => run_tcp_probe(monitor).await,
@@ -464,7 +474,7 @@ async fn dispatch_alert(
             }
         };
 
-        let dispatcher = create_dispatcher(provider_type.clone());
+        let dispatcher = create_dispatcher(provider_type);
 
         // Build a minimal AlertPayload for the uptime alert
         let payload = build_uptime_alert_payload(monitor, &project, alert_type, dashboard_url);

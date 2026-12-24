@@ -45,7 +45,8 @@ pub fn transition(
     probe_ok: bool,
     now: DateTime<Utc>,
 ) -> (UptimeMonitorStateEnum, i32, i32, AlertAction) {
-    let current = UptimeMonitorStateEnum::try_from(state.state.as_str()).unwrap_or(UptimeMonitorStateEnum::Up);
+    let current = UptimeMonitorStateEnum::try_from(state.state.as_str())
+        .unwrap_or(UptimeMonitorStateEnum::Up);
 
     match (&current, probe_ok) {
         // -----------------------------------------------------------------------
@@ -54,7 +55,12 @@ pub fn transition(
         (UptimeMonitorStateEnum::Up, false) => {
             let new_fail = state.fail_counter + 1;
             if new_fail >= config.fail_threshold {
-                (UptimeMonitorStateEnum::Down, new_fail, 0, AlertAction::FireDown)
+                (
+                    UptimeMonitorStateEnum::Down,
+                    new_fail,
+                    0,
+                    AlertAction::FireDown,
+                )
             } else {
                 (
                     UptimeMonitorStateEnum::PendingDown,
@@ -76,7 +82,12 @@ pub fn transition(
         (UptimeMonitorStateEnum::PendingDown, false) => {
             let new_fail = state.fail_counter + 1;
             if new_fail >= config.fail_threshold {
-                (UptimeMonitorStateEnum::Down, new_fail, 0, AlertAction::FireDown)
+                (
+                    UptimeMonitorStateEnum::Down,
+                    new_fail,
+                    0,
+                    AlertAction::FireDown,
+                )
             } else {
                 (
                     UptimeMonitorStateEnum::PendingDown,
@@ -123,7 +134,12 @@ pub fn transition(
         // -----------------------------------------------------------------------
         (UptimeMonitorStateEnum::Down, false) => {
             let action = should_fire_repeat(state, config, now);
-            (UptimeMonitorStateEnum::Down, state.fail_counter + 1, 0, action)
+            (
+                UptimeMonitorStateEnum::Down,
+                state.fail_counter + 1,
+                0,
+                action,
+            )
         }
 
         // -----------------------------------------------------------------------
@@ -151,7 +167,9 @@ pub fn transition(
         // -----------------------------------------------------------------------
         // PendingUp + fail
         // -----------------------------------------------------------------------
-        (UptimeMonitorStateEnum::PendingUp, false) => (UptimeMonitorStateEnum::Down, 1, 0, AlertAction::None),
+        (UptimeMonitorStateEnum::PendingUp, false) => {
+            (UptimeMonitorStateEnum::Down, 1, 0, AlertAction::None)
+        }
     }
 }
 

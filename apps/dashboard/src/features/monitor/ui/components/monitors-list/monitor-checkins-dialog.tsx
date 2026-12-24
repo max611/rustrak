@@ -41,10 +41,6 @@ export function MonitorCheckInsDialog({
   const [hasMore, setHasMore] = useState(false);
 
   useEffect(() => {
-    setPage(1);
-  }, [monitor]);
-
-  useEffect(() => {
     if (!monitor) return;
     let cancelled = false;
     setIsLoading(true);
@@ -68,8 +64,14 @@ export function MonitorCheckInsDialog({
     };
   }, [monitor, projectId, page, t]);
 
+  // The next monitor opened starts on its first page.
+  const changeOpen = (open: boolean) => {
+    if (!open) setPage(1);
+    onOpenChange(open);
+  };
+
   return (
-    <Dialog open={monitor !== null} onOpenChange={onOpenChange}>
+    <Dialog open={monitor !== null} onOpenChange={changeOpen}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t('checkIns.title')}</DialogTitle>

@@ -6,8 +6,8 @@ pub mod span;
 pub mod span_v2;
 pub mod transaction;
 
-pub(crate) use event::is_retryable_write_contention;
 pub use check_in::CheckInProcessor;
+pub(crate) use event::is_retryable_write_contention;
 pub use event::{Digested, ErrorProcessor};
 pub use logs::LogsProcessor;
 pub use session::{SessionItem, SessionProcessor};

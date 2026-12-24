@@ -239,9 +239,8 @@ pub async fn update_issue(
         )
         .await?;
     } else if body.status.as_deref() == Some("ignored") && body.ignore_until.is_some() {
-        updated =
-            IssueService::snooze_until(pool.get_ref(), issue_id, body.ignore_until.unwrap())
-                .await?;
+        updated = IssueService::snooze_until(pool.get_ref(), issue_id, body.ignore_until.unwrap())
+            .await?;
         IssueSocialService::record_status_change(
             pool.get_ref(),
             issue_id,

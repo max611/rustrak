@@ -163,7 +163,8 @@ mod level2 {
                 "owner":"user:1"
             }
         }"#
-        .to_vec().into();
+        .to_vec()
+        .into();
         CheckInProcessor
             .process(body, &ctx(&db.pool, project_id))
             .await
@@ -201,7 +202,8 @@ mod level2 {
             "status":"ok",
             "monitor_config":{"schedule":{"type":"interval","value":5,"unit":"day"}}
         }"#
-        .to_vec().into();
+        .to_vec()
+        .into();
         CheckInProcessor
             .process(body, &ctx(&db.pool, project_id))
             .await

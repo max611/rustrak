@@ -35,9 +35,13 @@ pub async fn list_notifications(
     actor: ApiActor,
 ) -> AppResult<HttpResponse> {
     let user_id = require_user(&actor)?;
-    let (items, total) =
-        NotificationInboxService::list_for_user(pool.get_ref(), user_id, query.page, query.per_page)
-            .await?;
+    let (items, total) = NotificationInboxService::list_for_user(
+        pool.get_ref(),
+        user_id,
+        query.page,
+        query.per_page,
+    )
+    .await?;
     let unread_count = NotificationInboxService::unread_count(pool.get_ref(), user_id).await?;
 
     Ok(HttpResponse::Ok().json(serde_json::json!({

@@ -11,8 +11,7 @@ export const Route = createFileRoute(
   head: () => ({
     meta: [{ title: translator('projectApiKeys')('meta.title') }],
   }),
-  loader: ({ params }) =>
-    listProjectApiKeys(Number.parseInt(params.id, 10)),
+  loader: ({ params }) => listProjectApiKeys(Number.parseInt(params.id, 10)),
   component: ApiKeysPage,
 });
 

@@ -6,7 +6,9 @@ export function MonitorSchedule({ monitor }: { monitor: Monitor }) {
   const t = useTranslations('cronMonitors');
 
   if (!monitor.schedule_type) {
-    return <span className="text-muted-foreground">{t('schedule.unknown')}</span>;
+    return (
+      <span className="text-muted-foreground">{t('schedule.unknown')}</span>
+    );
   }
 
   if (monitor.schedule_type === 'crontab') {

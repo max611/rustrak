@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 use crate::db::DbPool;
 use crate::error::{AppError, AppResult};
-use crate::models::uptime_monitor::{CheckType, CreateUptimeMonitor, UptimeMonitor, UptimeMonitorState, UpdateUptimeMonitor};
+use crate::models::uptime_monitor::{
+    CheckType, CreateUptimeMonitor, UpdateUptimeMonitor, UptimeMonitor, UptimeMonitorState,
+};
 
 pub struct UptimeMonitorService;
 
@@ -445,7 +447,11 @@ impl UptimeMonitorService {
     }
 
     /// Updates a monitor
-    pub async fn update(pool: &DbPool, id: Uuid, dto: UpdateUptimeMonitor) -> AppResult<UptimeMonitor> {
+    pub async fn update(
+        pool: &DbPool,
+        id: Uuid,
+        dto: UpdateUptimeMonitor,
+    ) -> AppResult<UptimeMonitor> {
         let existing = Self::get(pool, id).await?;
 
         // Merge with existing values for validation
@@ -583,10 +589,11 @@ impl UptimeMonitorService {
 
         #[cfg(feature = "sqlite")]
         let exists: bool = {
-            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM uptime_monitors WHERE id = $1")
-                .bind(monitor_id.to_string())
-                .fetch_one(&mut *tx)
-                .await?;
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM uptime_monitors WHERE id = $1")
+                    .bind(monitor_id.to_string())
+                    .fetch_one(&mut *tx)
+                    .await?;
             count > 0
         };
 
@@ -627,7 +634,10 @@ impl UptimeMonitorService {
     }
 
     /// Gets the current state of a monitor
-    pub async fn get_state(pool: &DbPool, monitor_id: Uuid) -> AppResult<Option<UptimeMonitorState>> {
+    pub async fn get_state(
+        pool: &DbPool,
+        monitor_id: Uuid,
+    ) -> AppResult<Option<UptimeMonitorState>> {
         let state = sqlx::query_as::<_, UptimeMonitorState>(
             r#"
             SELECT monitor_id, state, fail_counter, recovery_counter,
