@@ -9,16 +9,8 @@ import {
   getToken,
 } from '@/features/token/api/mutations';
 import { copyToClipboard } from '@/shared/lib/clipboard';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/shared/ui/components/shadcn/alert-dialog';
+import { CreateSecretDialog } from '@/shared/ui/components/create-secret-dialog';
+import { DeleteSecretDialog } from '@/shared/ui/components/delete-secret-dialog';
 import { Button } from '@/shared/ui/components/shadcn/button';
 import {
   Card,
@@ -28,7 +20,6 @@ import {
   CardTitle,
 } from '@/shared/ui/components/shadcn/card';
 import { useRouter } from '@/shared/ui/hooks/use-router';
-import { CreateTokenDialog } from './create-token-dialog';
 import { TokenCards, TokenTable } from './token-rows';
 
 interface TokensListProps {
@@ -139,14 +130,16 @@ export function TokensList({ initialTokens }: TokensListProps) {
 
   return (
     <div className="space-y-6">
-      <CreateTokenDialog
+      <CreateSecretDialog
+        namespace="tokens"
+        copyLabel={t('create.copyTokenLabel')}
         open={isCreateOpen}
         onOpenChange={(open) => (open ? setIsCreateOpen(true) : closeCreate())}
-        newToken={newToken}
+        newSecret={newToken}
         isPending={isPending}
         onCreate={create}
         onDone={closeCreate}
-        onCopyToken={copyNewToken}
+        onCopySecret={copyNewToken}
       />
 
       {initialTokens.length === 0 ? (
@@ -173,33 +166,13 @@ export function TokensList({ initialTokens }: TokensListProps) {
         </Card>
       )}
 
-      <AlertDialog
+      <DeleteSecretDialog
+        namespace="tokens"
         open={pendingDelete !== null}
-        onOpenChange={(open) => !open && setPendingDelete(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('deleteDialog.title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('deleteDialog.description')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isPending}>
-              {t('deleteDialog.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={confirmDelete}
-              disabled={isPending}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {isPending
-                ? t('deleteDialog.deleting')
-                : t('deleteDialog.confirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        isPending={isPending}
+        onConfirm={confirmDelete}
+        onClose={() => setPendingDelete(null)}
+      />
     </div>
   );
 }

@@ -83,9 +83,7 @@ export interface MonitorSubmitValues {
   enabled?: boolean;
 }
 
-export function parseMonitorForm(
-  values: MonitorFormValues,
-): MonitorSubmitValues {
+function parseMonitorForm(values: MonitorFormValues): MonitorSubmitValues {
   return {
     name: values.name.trim(),
     check_type: values.check_type,
