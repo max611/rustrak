@@ -23,12 +23,11 @@ export class MonitorsResource extends BaseResource {
    * List all monitors for a project, most-recently-active first.
    */
   async list(projectId: number): Promise<Result<Monitor[], RustrakError>> {
-    const data = await this.http
-      .get(`api/projects/${projectId}/monitors`)
-      .json();
-
     return mapResult(
-      this.validate(data, monitorsListResponseSchema),
+      await this.request(
+        () => this.http.get(`api/projects/${projectId}/monitors`),
+        monitorsListResponseSchema,
+      ),
       (parsed) => parsed.monitors,
     );
   }
@@ -51,13 +50,13 @@ export class MonitorsResource extends BaseResource {
       searchParams.per_page = String(options.per_page);
     }
 
-    const data = await this.http
-      .get(`api/projects/${projectId}/monitors/${slug}/checkins`, {
-        searchParams,
-      })
-      .json();
-
-    return this.validate(data, offsetPaginatedResponseSchema(checkInSchema));
+    return this.request(
+      () =>
+        this.http.get(`api/projects/${projectId}/monitors/${slug}/checkins`, {
+          searchParams,
+        }),
+      offsetPaginatedResponseSchema(checkInSchema),
+    );
   }
 
   /**
@@ -82,7 +81,10 @@ export class MonitorsResource extends BaseResource {
     slug: string,
     input: AssignMonitorChannels,
   ): Promise<Result<void, RustrakError>> {
-    const validatedInput = this.validateInput(input, assignMonitorChannelsSchema);
+    const validatedInput = this.validateInput(
+      input,
+      assignMonitorChannelsSchema,
+    );
     if (!validatedInput.success) {
       return validatedInput;
     }

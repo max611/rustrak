@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { RustrakClient } from '@rustrak/client';
 import { z } from 'zod';
-import { toMcpError } from '../errors.js';
+import { mcpJson } from '../errors.js';
 
 export function registerMonitorTools(
   server: McpServer,
@@ -16,16 +16,7 @@ export function registerMonitorTools(
         project_id: z.number().int().describe('Project ID'),
       },
     },
-    async ({ project_id }) => {
-      try {
-        const result = await client.monitors.list(project_id);
-        return {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-        };
-      } catch (err) {
-        return toMcpError(err);
-      }
-    },
+    async ({ project_id }) => mcpJson(await client.monitors.list(project_id)),
   );
 
   server.registerTool(
@@ -51,18 +42,12 @@ export function registerMonitorTools(
           .describe('Items per page (default 20, max 100)'),
       },
     },
-    async ({ project_id, slug, page, per_page }) => {
-      try {
-        const result = await client.monitors.listCheckIns(project_id, slug, {
+    async ({ project_id, slug, page, per_page }) =>
+      mcpJson(
+        await client.monitors.listCheckIns(project_id, slug, {
           page,
           per_page,
-        });
-        return {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-        };
-      } catch (err) {
-        return toMcpError(err);
-      }
-    },
+        }),
+      ),
   );
 }
