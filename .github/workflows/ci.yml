@@ -182,7 +182,9 @@ jobs:
 
   # ── Coverage: uploaded for README badges, off the PR gate ────────────────
   coverage:
-    if: github.event_name != 'pull_request'
+    # Only where the Codecov project is. In a fork the upload is refused, which
+    # would turn main red. rust-test and web run the same tests.
+    if: github.event_name != 'pull_request' && github.repository == 'rustrak/rustrak'
     runs-on: ubuntu-latest
     # Codecov authenticates the upload with a GitHub OIDC token instead of a
     # stored secret.

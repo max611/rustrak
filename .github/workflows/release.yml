@@ -35,6 +35,8 @@ env:
 
 jobs:
   release:
+    # Cuts the original project's releases; a fork has no token for it.
+    if: github.repository == 'rustrak/rustrak'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
