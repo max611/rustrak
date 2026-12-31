@@ -1,15 +1,13 @@
 use actix_session::Session;
-use actix_web::{web, HttpRequest, HttpResponse, Responder};
+use actix_web::{HttpRequest, HttpResponse, Responder, web};
 use serde::{Deserialize, Serialize};
 
 use chrono::{DateTime, Utc};
 
-use crate::auth::{self, AuthenticatedUser, OidcService};
+use crate::auth::{self, AuthenticatedUser, OidcService, OidcState};
 use crate::db::DbPool;
 use crate::error::{AppError, AppResult, FieldErrorCode};
-use crate::models::{
-    AcceptInvitation, ChangePasswordRequest, CreateUserRequest, LoginRequest, User,
-};
+use crate::models::{AcceptInvitation, ChangePasswordRequest, LoginRequest, User};
 use crate::services::OidcOutcome;
 use crate::services::{InvitationService, UsersService};
 
@@ -18,22 +16,41 @@ use utoipa::OpenApi;
 
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-struct AuthResponse {
-    user: UserResponse,
+pub(crate) struct AuthResponse {
+    pub(crate) user: UserResponse,
 }
 
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-struct UserResponse {
+struct AcceptInvitationResponse {
+    user: UserResponse,
+    /// Whether the response opened a session. False when password login is
+    /// disabled: the account exists, and its owner signs in through SSO.
+    signed_in: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub(crate) struct UserResponse {
     id: i32,
     email: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = crate::models::UserRole))]
     role: String,
     /// Convenience flag derived from `role` (kept for backward compatibility).
     is_admin: bool,
     /// Chosen dashboard language, or `null` when the user never chose one.
+    #[cfg_attr(feature = "openapi", schema(required))]
     language: Option<String>,
     /// Chosen IANA timezone, or `null` when the user never chose one.
+    #[cfg_attr(feature = "openapi", schema(required))]
     timezone: Option<String>,
+    /// Whether the user wants a 24-hour clock, or `null` when they never
+    /// chose, which leaves the clock to their language.
+    #[cfg_attr(feature = "openapi", schema(required))]
+    clock_24h: Option<bool>,
+    /// False for an account that signs in through SSO only: it has no
+    /// password to change or to confirm a change with.
+    has_password: bool,
 }
 
 const OIDC_STATE_KEY: &str = "oidc_state";
@@ -42,7 +59,7 @@ const OIDC_PKCE_KEY: &str = "oidc_pkce_verifier";
 const OIDC_PENDING_LINK_KEY: &str = "oidc_pending_link";
 
 /// An SSO identity waiting for the password of the account it matched. Kept
-/// in the encrypted session cookie, so the browser can neither read nor forge it.
+/// in the server-side session, so the browser can neither read nor forge it.
 #[derive(Serialize, Deserialize)]
 struct PendingLink {
     issuer: String,
@@ -50,6 +67,17 @@ struct PendingLink {
     email: String,
     email_verified: bool,
     user_id: i32,
+    /// The identity's groups that were admin groups when the token was read.
+    /// Only the intersection is kept, which the operator's own list bounds,
+    /// and it is re-checked against the current mapping before it is used.
+    matched_admin_groups: Vec<String>,
+    /// The `OIDC_GROUP_ROLES` entries the identity's groups matched, bounded
+    /// and re-checked the same way. `None` for a link that was pending across
+    /// the upgrade: its groups were never read, so confirming it leaves
+    /// assignments alone until the next SSO login, rather than taking them
+    /// all away as an empty match would.
+    #[serde(default)]
+    matched_group_roles: Option<Vec<crate::config::GroupRole>>,
 }
 
 #[derive(Serialize)]
@@ -63,18 +91,33 @@ struct SsoLinkResponse {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ConfirmSsoLinkRequest {
     password: String,
+    /// The code from the authenticator app, or a recovery code, for an
+    /// account with two-factor sign-in on. Without it such an account gets
+    /// 202 and nothing is linked.
+    #[serde(default)]
+    code: Option<String>,
 }
 
 enum CallbackResult {
     SignedIn(User),
     NeedsPassword(PendingLink),
+    /// The account has two-factor sign-in, and the provider's own second
+    /// factor does not stand in for it.
+    NeedsCode(User),
 }
 
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 struct SsoConfigResponse {
+    /// Whether discovery has succeeded, so a login can complete. False while
+    /// the provider is unreachable, even with SSO configured.
     enabled: bool,
+    #[cfg_attr(feature = "openapi", schema(required))]
+    /// The label from the settings, also present while discovery fails.
     provider_name: Option<String>,
+    /// Whether the login page should show the password form. False only when
+    /// the operator turned password sign-in off.
+    password_login_enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -94,6 +137,7 @@ pub struct SsoCallbackQuery {
 impl From<User> for UserResponse {
     fn from(user: User) -> Self {
         let is_admin = user.is_admin();
+        let has_password = user.has_password();
         Self {
             id: user.id,
             email: user.email,
@@ -101,49 +145,10 @@ impl From<User> for UserResponse {
             is_admin,
             language: user.language,
             timezone: user.timezone,
+            clock_24h: user.clock_24h,
+            has_password,
         }
     }
-}
-
-/// Email validation - checks basic format requirements
-pub(crate) fn is_valid_email(email: &str) -> bool {
-    // Must have exactly one @
-    let parts: Vec<&str> = email.split('@').collect();
-    if parts.len() != 2 {
-        return false;
-    }
-    let (local, domain) = (parts[0], parts[1]);
-
-    // Local part: non-empty, reasonable chars
-    if local.is_empty() || local.len() > 64 {
-        return false;
-    }
-
-    // Domain: non-empty, has at least one dot, not starting/ending with dot
-    if domain.is_empty() || domain.len() > 255 {
-        return false;
-    }
-    if !domain.contains('.') {
-        return false;
-    }
-    if domain.starts_with('.') || domain.ends_with('.') {
-        return false;
-    }
-
-    // Domain parts must not be empty (catches "user@.com" and "user@domain.")
-    let domain_parts: Vec<&str> = domain.split('.').collect();
-    if domain_parts.iter().any(|p| p.is_empty()) {
-        return false;
-    }
-
-    // TLD must be at least 2 chars
-    if let Some(tld) = domain_parts.last() {
-        if tld.len() < 2 {
-            return false;
-        }
-    }
-
-    true
 }
 
 /// Public-facing invitation info for the accept page.
@@ -151,6 +156,7 @@ pub(crate) fn is_valid_email(email: &str) -> bool {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 struct InvitationInfoResponse {
     email: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = crate::models::UserRole))]
     role: String,
     status: String,
     expires_at: DateTime<Utc>,
@@ -158,54 +164,54 @@ struct InvitationInfoResponse {
 
 #[cfg_attr(feature = "openapi", utoipa::path(
     post,
-    path = "/auth/register",
-    tag = "Auth",
-    request_body = CreateUserRequest,
-    responses(
-        (status = 403, description = "Registration is invite-only", body = crate::error::ErrorResponse),
-    ),
-    security(()),
-))]
-/// POST /auth/register
-/// Registration is invite-only — always rejected. Use `/auth/accept-invitation`.
-pub async fn register(
-    _pool: web::Data<crate::db::DbPool>,
-    _session: Session,
-    _req: web::Json<CreateUserRequest>,
-) -> AppResult<impl Responder> {
-    Err::<HttpResponse, _>(AppError::Forbidden(
-        "Registration is invite-only".to_string(),
-    ))
-}
-
-#[cfg_attr(feature = "openapi", utoipa::path(
-    post,
     path = "/auth/accept-invitation",
+    operation_id = "auth.acceptInvitation",
     tag = "Auth",
     request_body = AcceptInvitation,
     responses(
-        (status = 201, description = "Invitation accepted, user created and logged in", body = AuthResponse),
+        (status = 201, description = "Invitation accepted and user created; signed in unless password login is disabled", body = AcceptInvitationResponse),
         (status = 400, description = "Invalid or expired invitation", body = crate::error::ErrorResponse),
     ),
     security(()),
 ))]
-/// POST /auth/accept-invitation
 /// Accept a pending invitation: creates the user (with the invite's email + role) and logs in.
 pub async fn accept_invitation(
     pool: web::Data<crate::db::DbPool>,
+    oidc: web::Data<OidcState>,
     session: Session,
     req: web::Json<AcceptInvitation>,
 ) -> AppResult<impl Responder> {
     let user = InvitationService::accept(pool.get_ref(), &req.token, &req.password).await?;
 
-    auth::set_user_session(&session, user.id)?;
+    // Under OIDC_DISABLE_PASSWORD_LOGIN the account is still created, since
+    // without auto-provisioning an invitation is the only way to make one, but
+    // the password does not open a session: the person signs in through the
+    // provider, and the password only confirms the SSO link to this account.
+    // A session the browser already had belongs to someone else; keeping it
+    // would leave them signed in as that account while the page tells them
+    // to sign in as this one.
+    let signed_in = !password_login_disabled(&oidc);
+    if signed_in {
+        auth::set_user_session(&session, user.id)?;
+    } else {
+        auth::clear_session(&session);
+    }
 
-    Ok(HttpResponse::Created().json(AuthResponse { user: user.into() }))
+    Ok(HttpResponse::Created().json(AcceptInvitationResponse {
+        user: user.into(),
+        signed_in,
+    }))
+}
+
+/// Whether the operator turned password sign-in off.
+fn password_login_disabled(oidc: &web::Data<OidcState>) -> bool {
+    oidc.password_login_disabled()
 }
 
 #[cfg_attr(feature = "openapi", utoipa::path(
     get,
     path = "/auth/invitation/{token}",
+    operation_id = "auth.getInvitation",
     tag = "Auth",
     params(("token" = String, Path, description = "Invitation token")),
     responses(
@@ -215,7 +221,6 @@ pub async fn accept_invitation(
     ),
     security(()),
 ))]
-/// GET /auth/invitation/{token}
 /// Returns the invitation's details if it is still acceptable (for the accept page).
 pub async fn get_invitation(
     pool: web::Data<crate::db::DbPool>,
@@ -242,34 +247,78 @@ pub async fn get_invitation(
 #[cfg_attr(feature = "openapi", utoipa::path(
     post,
     path = "/auth/login",
+    operation_id = "auth.login",
     tag = "Auth",
     request_body = LoginRequest,
     responses(
         (status = 200, description = "Logged in", body = AuthResponse),
+        (status = 202, description = "Password accepted; the account has two-factor sign-in on, so `POST /auth/login/two-factor` completes it", body = super::two_factor::TwoFactorChallengeResponse),
         (status = 401, description = "Invalid credentials", body = crate::error::ErrorResponse),
+        (status = 403, description = "Password login is disabled; use SSO", body = crate::error::ErrorResponse),
+        (status = 429, description = "Ten attempts for this email in the last minute; `Retry-After` says when to try again", body = crate::error::ErrorResponse),
     ),
     security(()),
 ))]
-/// POST /auth/login
-/// Authenticate user and create session
+/// Authenticate user and create session. For an account with two-factor
+/// sign-in on, answers 202 and the session waits for the code.
 pub async fn login(
     pool: web::Data<crate::db::DbPool>,
+    oidc: web::Data<OidcState>,
+    limiter: web::Data<crate::services::LoginLimiter>,
     session: Session,
     req: web::Json<LoginRequest>,
 ) -> AppResult<impl Responder> {
-    // Not normalized: the exact casing picks between legacy case-variant accounts
-    let user = UsersService::get_by_email(pool.get_ref(), req.email.trim())
-        .await?
-        .ok_or_else(|| AppError::Unauthorized("Invalid credentials".to_string()))?;
+    limiter
+        .attempt(&req.email)
+        .map_err(AppError::TooManyRequests)?;
 
-    // Check if user is active
-    if !user.is_active {
-        return Err(AppError::Unauthorized("Account is disabled".to_string()));
+    // Not normalized: the exact casing picks between legacy case-variant accounts
+    let found = UsersService::get_by_email(pool.get_ref(), req.email.trim()).await?;
+
+    // Argon2 off the Actix worker, as linking an SSO identity does. An unknown
+    // email spends the same work on a dummy hash, so it answers as slowly.
+    let password = req.password.clone();
+    let (found, matches) = tokio::task::spawn_blocking(move || match found {
+        Some(user) => {
+            let matches = user.verify_password(&password);
+            (Some(user), matches)
+        }
+        None => {
+            User::verify_dummy_password(&password);
+            (None, Ok(false))
+        }
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Password check task failed: {e}")))?;
+    // Password first: only someone who knows it learns the account is disabled.
+    let user = match (found, matches?) {
+        (Some(user), true) => user,
+        _ => return Err(AppError::Unauthorized("Invalid credentials".to_string())),
+    };
+    user.ensure_active()?;
+
+    // With OIDC_DISABLE_PASSWORD_LOGIN the provider is the only way in. The
+    // primary account stays as the documented break-glass: it is the one
+    // CREATE_SUPERUSER created, and blocking it too would leave a provider
+    // outage with no way back. The check comes after the password so it does
+    // not tell an anonymous caller which account is primary.
+    if password_login_disabled(&oidc)
+        && UsersService::primary_user_id(pool.get_ref()).await? != Some(user.id)
+    {
+        return Err(AppError::Forbidden(
+            "Password login is disabled; sign in through SSO".to_string(),
+        ));
     }
 
-    // Verify password
-    if !user.verify_password(&req.password)? {
-        return Err(AppError::Unauthorized("Invalid credentials".to_string()));
+    // With two-factor sign-in on, the password only opens the second step:
+    // the session holds a pending sign-in, never the user id.
+    if crate::services::TwoFactorService::is_enabled(pool.get_ref(), user.id).await? {
+        super::two_factor::start_pending_sign_in(&session, &user)?;
+        return Ok(
+            HttpResponse::Accepted().json(super::two_factor::TwoFactorChallengeResponse {
+                two_factor_required: true,
+            }),
+        );
     }
 
     // Update last login
@@ -284,25 +333,31 @@ pub async fn login(
 #[cfg_attr(feature = "openapi", utoipa::path(
     get,
     path = "/auth/sso/config",
+    operation_id = "auth.ssoConfig",
     tag = "Auth",
     responses((status = 200, description = "Public SSO configuration", body = SsoConfigResponse)),
     security(()),
 ))]
-/// GET /auth/sso/config
 /// Public, non-sensitive information used to render the login page.
-pub async fn sso_config(oidc: web::Data<Option<OidcService>>) -> impl Responder {
+pub async fn sso_config(oidc: web::Data<OidcState>) -> impl Responder {
+    // `enabled` follows discovery, not configuration: until the provider has
+    // answered, the button would lead to a login that cannot complete. The
+    // name is from the settings, so the page can say which provider it waits
+    // for.
+    let discovered = oidc.service().is_some();
     HttpResponse::Ok().json(SsoConfigResponse {
-        enabled: oidc.is_some(),
-        provider_name: oidc
-            .as_ref()
-            .as_ref()
-            .map(|service| service.provider_name().to_string()),
+        enabled: discovered,
+        provider_name: oidc.provider_name().map(str::to_string),
+        // From the settings, so a provider outage does not turn the password
+        // form back on behind the operator's back.
+        password_login_enabled: !oidc.password_login_disabled(),
     })
 }
 
 #[cfg_attr(feature = "openapi", utoipa::path(
     post,
     path = "/auth/sso/start",
+    operation_id = "auth.ssoStart",
     tag = "Auth",
     responses(
         (status = 200, description = "OIDC authorization URL", body = SsoStartResponse),
@@ -310,19 +365,17 @@ pub async fn sso_config(oidc: web::Data<Option<OidcService>>) -> impl Responder 
     ),
     security(()),
 ))]
-/// POST /auth/sso/start
 /// Create a one-time OIDC authorization request and retain its protections in
-/// the encrypted session cookie.
-pub async fn sso_start(
-    oidc: web::Data<Option<OidcService>>,
-    session: Session,
-) -> AppResult<impl Responder> {
+/// the session.
+pub async fn sso_start(oidc: web::Data<OidcState>, session: Session) -> AppResult<impl Responder> {
     let service = oidc
-        .as_ref()
-        .as_ref()
-        .ok_or_else(|| AppError::NotFound("SSO is not configured".to_string()))?;
+        .service()
+        .ok_or_else(|| AppError::NotFound("SSO is not configured or unreachable".to_string()))?;
     let authorization = service.authorization_url()?;
 
+    // A login attempt starts signed out: a renewal still in flight when the
+    // user's sessions are revoked must not save their identity again.
+    session.remove(crate::auth::session::SESSION_USER_ID_KEY);
     session.renew();
     session
         .insert(OIDC_STATE_KEY, authorization.state)
@@ -374,14 +427,25 @@ async fn handle_sso_callback(
         .clone()
         .ok_or_else(|| AppError::Unauthorized("SSO callback is missing a code".to_string()))?;
 
-    let identity = service.exchange_code(code, pkce_verifier, nonce).await?;
-    if !is_valid_email(&identity.email) {
+    let (identity, trusted_mfa) = service.exchange_code(code, pkce_verifier, nonce).await?;
+    if !crate::protocol::is_valid_email(&identity.email) {
         return Err(AppError::Forbidden(
             "SSO provider returned an invalid email address".to_string(),
         ));
     }
+    // Bounded by OIDC_ADMIN_GROUPS, so the cookie cannot grow with whatever
+    // the provider sends. Re-decided at confirmation, in case the mapping
+    // changed in between.
+    let matched_admin_groups = service.link_policy().matched_admin_groups(&identity.groups);
+    let matched_group_roles = service.link_policy().matched_group_roles(&identity.groups);
     let result =
         match UsersService::find_or_provision_oidc(pool, &identity, service.link_policy()).await? {
+            OidcOutcome::SignedIn(user)
+                if !trusted_mfa
+                    && crate::services::TwoFactorService::is_enabled(pool, user.id).await? =>
+            {
+                CallbackResult::NeedsCode(user)
+            }
             OidcOutcome::SignedIn(user) => CallbackResult::SignedIn(user),
             OidcOutcome::ConfirmWithPassword(user) => CallbackResult::NeedsPassword(PendingLink {
                 issuer: identity.issuer,
@@ -389,6 +453,8 @@ async fn handle_sso_callback(
                 email: identity.email,
                 email_verified: identity.email_verified,
                 user_id: user.id,
+                matched_admin_groups,
+                matched_group_roles: Some(matched_group_roles),
             }),
         };
     Ok(result)
@@ -397,11 +463,13 @@ async fn handle_sso_callback(
 #[cfg_attr(feature = "openapi", utoipa::path(
     get,
     path = "/auth/sso/callback",
+    operation_id = "auth.ssoCallback",
     tag = "Auth",
     params(SsoCallbackQuery),
     responses(
         (status = 200, description = "SSO login completed", body = AuthResponse),
-        (status = 302, description = "Browser redirect to the dashboard, the login page, or the account-link page"),
+        (status = 202, description = "The account has two-factor sign-in on, so `POST /auth/login/two-factor` completes it", body = super::two_factor::TwoFactorChallengeResponse),
+        (status = 302, description = "Browser redirect to the dashboard, the login page (its two-factor step included), or the account-link page"),
         (status = 401, description = "Invalid or expired callback", body = crate::error::ErrorResponse),
         (status = 403, description = "Identity is not permitted", body = crate::error::ErrorResponse),
         (status = 404, description = "SSO is not configured", body = crate::error::ErrorResponse),
@@ -409,20 +477,18 @@ async fn handle_sso_callback(
     ),
     security(()),
 ))]
-/// GET /auth/sso/callback
 /// Validate the provider response, resolve or provision the local account, and
 /// establish the normal Rustrak session.
 pub async fn sso_callback(
     req: HttpRequest,
     pool: web::Data<DbPool>,
-    oidc: web::Data<Option<OidcService>>,
+    oidc: web::Data<OidcState>,
     session: Session,
     query: web::Query<SsoCallbackQuery>,
 ) -> AppResult<HttpResponse> {
     let service = oidc
-        .as_ref()
-        .as_ref()
-        .ok_or_else(|| AppError::NotFound("SSO is not configured".to_string()))?;
+        .service()
+        .ok_or_else(|| AppError::NotFound("SSO is not configured or unreachable".to_string()))?;
 
     let wants_html = req
         .headers()
@@ -430,7 +496,7 @@ pub async fn sso_callback(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|accept| accept.contains("text/html"));
 
-    match handle_sso_callback(pool.get_ref(), service, &session, &query).await {
+    match handle_sso_callback(pool.get_ref(), &service, &session, &query).await {
         Ok(CallbackResult::NeedsPassword(pending)) => {
             session
                 .insert(OIDC_PENDING_LINK_KEY, pending)
@@ -446,8 +512,21 @@ pub async fn sso_callback(
                 ))
             }
         }
+        Ok(CallbackResult::NeedsCode(user)) => {
+            super::two_factor::start_pending_sign_in(&session, &user)?;
+            if wants_html {
+                Ok(HttpResponse::Found()
+                    .insert_header((actix_web::http::header::LOCATION, "/login?step=two-factor"))
+                    .finish())
+            } else {
+                Ok(
+                    HttpResponse::Accepted().json(super::two_factor::TwoFactorChallengeResponse {
+                        two_factor_required: true,
+                    }),
+                )
+            }
+        }
         Ok(CallbackResult::SignedIn(user)) => {
-            session.renew();
             auth::set_user_session(&session, user.id)?;
             if wants_html {
                 Ok(HttpResponse::Found()
@@ -471,15 +550,21 @@ pub async fn sso_callback(
 }
 
 fn pending_link(session: &Session) -> AppResult<PendingLink> {
+    // A value that no longer deserializes is a link started before an upgrade
+    // changed this struct. The session is server-side, so it is ours, just
+    // stale: the browser has to start the login again, which is the same
+    // answer as "nothing pending" and not a server error.
     session
         .get::<PendingLink>(OIDC_PENDING_LINK_KEY)
-        .map_err(|e| AppError::Internal(format!("Failed to read SSO session: {e}")))?
+        .ok()
+        .flatten()
         .ok_or_else(|| AppError::NotFound("No SSO account link is pending".to_string()))
 }
 
 #[cfg_attr(feature = "openapi", utoipa::path(
     get,
     path = "/auth/sso/link",
+    operation_id = "auth.ssoLink",
     tag = "Auth",
     responses(
         (status = 200, description = "The account waiting for its password", body = SsoLinkResponse),
@@ -487,16 +572,11 @@ fn pending_link(session: &Session) -> AppResult<PendingLink> {
     ),
     security(()),
 ))]
-/// GET /auth/sso/link
 /// The account an SSO login matched, shown while its owner confirms.
-pub async fn sso_link(
-    oidc: web::Data<Option<OidcService>>,
-    session: Session,
-) -> AppResult<HttpResponse> {
+pub async fn sso_link(oidc: web::Data<OidcState>, session: Session) -> AppResult<HttpResponse> {
     let service = oidc
-        .as_ref()
-        .as_ref()
-        .ok_or_else(|| AppError::NotFound("SSO is not configured".to_string()))?;
+        .service()
+        .ok_or_else(|| AppError::NotFound("SSO is not configured or unreachable".to_string()))?;
     let pending = pending_link(&session)?;
     Ok(HttpResponse::Ok().json(SsoLinkResponse {
         email: pending.email,
@@ -507,37 +587,72 @@ pub async fn sso_link(
 #[cfg_attr(feature = "openapi", utoipa::path(
     post,
     path = "/auth/sso/link",
+    operation_id = "auth.confirmSsoLink",
     tag = "Auth",
     request_body = ConfirmSsoLinkRequest,
     responses(
         (status = 200, description = "Identity linked and signed in", body = AuthResponse),
-        (status = 401, description = "Wrong password", body = crate::error::ErrorResponse),
+        (status = 202, description = "Password accepted; the account has two-factor sign-in on, so send it again with `code`. Nothing is linked yet", body = super::two_factor::TwoFactorChallengeResponse),
+        (status = 401, description = "Wrong password or code", body = crate::error::ErrorResponse),
+        (status = 429, description = "Five wrong codes for this account in the last fifteen minutes; `Retry-After` says when to try again", body = crate::error::ErrorResponse),
         (status = 404, description = "No link is pending", body = crate::error::ErrorResponse),
         (status = 409, description = "The identity belongs to another account", body = crate::error::ErrorResponse),
     ),
     security(()),
 ))]
-/// POST /auth/sso/link
 /// Link the pending SSO identity to its account once the account's password
 /// is given, and sign in. A wrong password keeps the link pending for a retry.
+/// An account with two-factor sign-in also needs its code.
 pub async fn confirm_sso_link(
     pool: web::Data<DbPool>,
+    oidc: web::Data<OidcState>,
+    limiter: web::Data<crate::services::TwoFactorLimiter>,
+    config: web::Data<crate::config::Config>,
     session: Session,
     req: web::Json<ConfirmSsoLinkRequest>,
 ) -> AppResult<HttpResponse> {
+    let service = oidc
+        .service()
+        .ok_or_else(|| AppError::NotFound("SSO is not configured or unreachable".to_string()))?;
     let pending = pending_link(&session)?;
-    let identity = auth::OidcIdentity {
+    if let Some(answer) = super::two_factor::second_factor_for_link(
+        pool.get_ref(),
+        &limiter,
+        &config,
+        pending.user_id,
+        &req.password,
+        req.code.as_deref(),
+    )
+    .await?
+    {
+        return Ok(answer);
+    }
+    let identity = crate::models::user::OidcIdentity {
         issuer: pending.issuer,
         subject: pending.subject,
         email: pending.email,
         email_verified: pending.email_verified,
+        groups: Vec::new(),
     };
-    let user =
-        UsersService::confirm_oidc_link(pool.get_ref(), &identity, pending.user_id, &req.password)
-            .await?;
+    // Decided now, not at the callback: the operator may have changed the
+    // mapping, or turned SSO off, while this link waited for a password.
+    let policy = service.link_policy();
+    let role = policy.role_from_matched(&pending.matched_admin_groups);
+    let (mapping, matched_roles) = match &pending.matched_group_roles {
+        Some(matched) => (policy.group_roles.as_slice(), policy.still_mapped(matched)),
+        None => (&[][..], Vec::new()),
+    };
+    let user = UsersService::confirm_oidc_link(
+        pool.get_ref(),
+        &identity,
+        pending.user_id,
+        &req.password,
+        role,
+        (mapping, &matched_roles),
+    )
+    .await?;
 
     session.remove(OIDC_PENDING_LINK_KEY);
-    session.renew();
     auth::set_user_session(&session, user.id)?;
     Ok(HttpResponse::Ok().json(AuthResponse { user: user.into() }))
 }
@@ -556,13 +671,13 @@ fn take_session_value(session: &Session, key: &str) -> AppResult<String> {
 #[cfg_attr(feature = "openapi", utoipa::path(
     post,
     path = "/auth/logout",
+    operation_id = "auth.logout",
     tag = "Auth",
     responses(
         (status = 204, description = "Logged out"),
     ),
     security(("session_cookie" = [])),
 ))]
-/// POST /auth/logout
 /// Clear session
 pub async fn logout(session: Session) -> impl Responder {
     auth::clear_session(&session);
@@ -572,6 +687,7 @@ pub async fn logout(session: Session) -> impl Responder {
 #[cfg_attr(feature = "openapi", utoipa::path(
     get,
     path = "/auth/me",
+    operation_id = "auth.getCurrentUser",
     tag = "Auth",
     responses(
         (status = 200, description = "Current user", body = UserResponse),
@@ -579,7 +695,6 @@ pub async fn logout(session: Session) -> impl Responder {
     ),
     security(("session_cookie" = [])),
 ))]
-/// GET /auth/me
 /// Get current authenticated user
 pub async fn get_current_user(user: AuthenticatedUser) -> impl Responder {
     HttpResponse::Ok().json(UserResponse::from(user.0))
@@ -598,14 +713,17 @@ pub struct UpdatePreferencesRequest {
     pub language: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_optional_field")]
     pub timezone: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_field")]
+    pub clock_24h: Option<Option<bool>>,
 }
 
-fn deserialize_optional_field<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+fn deserialize_optional_field<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
 {
     use serde::Deserialize as _;
-    Ok(Some(Option::<String>::deserialize(deserializer)?))
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
 }
 
 /// Whether `value` is shaped like a BCP-47 language tag.
@@ -640,6 +758,7 @@ fn is_time_zone_name(value: &str) -> bool {
 #[cfg_attr(feature = "openapi", utoipa::path(
     patch,
     path = "/auth/me",
+    operation_id = "auth.updateCurrentUser",
     tag = "Auth",
     request_body = UpdatePreferencesRequest,
     responses(
@@ -649,7 +768,6 @@ fn is_time_zone_name(value: &str) -> bool {
     ),
     security(("session_cookie" = [])),
 ))]
-/// PATCH /auth/me
 /// Update the current user's presentation preferences
 pub async fn update_current_user(
     user: AuthenticatedUser,
@@ -660,21 +778,27 @@ pub async fn update_current_user(
 
     // Only a present, non-null value is checked. Absent leaves the column
     // alone and `null` clears it, and neither is a value to validate.
-    if let Some(Some(language)) = body.language.as_ref() {
-        if !is_language_tag(language) {
-            return Err(AppError::Validation("Invalid language tag".to_string())
-                .with_field("language", FieldErrorCode::Invalid));
-        }
+    if let Some(Some(language)) = body.language.as_ref()
+        && !is_language_tag(language)
+    {
+        return Err(AppError::Validation("Invalid language tag".to_string())
+            .with_field("language", FieldErrorCode::Invalid));
     }
-    if let Some(Some(timezone)) = body.timezone.as_ref() {
-        if !is_time_zone_name(timezone) {
-            return Err(AppError::Validation("Invalid timezone name".to_string())
-                .with_field("timezone", FieldErrorCode::Invalid));
-        }
+    if let Some(Some(timezone)) = body.timezone.as_ref()
+        && !is_time_zone_name(timezone)
+    {
+        return Err(AppError::Validation("Invalid timezone name".to_string())
+            .with_field("timezone", FieldErrorCode::Invalid));
     }
 
-    UsersService::update_preferences(pool.get_ref(), user.0.id, body.language, body.timezone)
-        .await?;
+    UsersService::update_preferences(
+        pool.get_ref(),
+        user.0.id,
+        body.language,
+        body.timezone,
+        body.clock_24h,
+    )
+    .await?;
 
     let updated = UsersService::get_by_id(pool.get_ref(), user.0.id)
         .await?
@@ -686,6 +810,7 @@ pub async fn update_current_user(
 #[cfg_attr(feature = "openapi", utoipa::path(
     post,
     path = "/auth/me/password",
+    operation_id = "auth.changePassword",
     tag = "Auth",
     request_body = ChangePasswordRequest,
     responses(
@@ -695,13 +820,15 @@ pub async fn update_current_user(
     ),
     security(("session_cookie" = [])),
 ))]
-/// POST /auth/me/password
-/// Change the current user's password
+/// Change the current user's password. Every other session of the user ends;
+/// this one continues under a new id.
 pub async fn change_password(
     user: AuthenticatedUser,
     pool: web::Data<DbPool>,
+    session: Session,
     body: web::Json<ChangePasswordRequest>,
 ) -> AppResult<HttpResponse> {
+    let user_id = user.0.id;
     UsersService::change_password(
         pool.get_ref(),
         user.0,
@@ -709,6 +836,7 @@ pub async fn change_password(
         &body.new_password,
     )
     .await?;
+    auth::set_user_session(&session, user_id)?;
     Ok(HttpResponse::NoContent().finish())
 }
 
@@ -716,7 +844,6 @@ pub async fn change_password(
 #[derive(OpenApi)]
 #[openapi(
     paths(
-        register,
         accept_invitation,
         get_invitation,
         login,
@@ -731,7 +858,6 @@ pub async fn change_password(
         change_password
     ),
     components(schemas(
-        crate::models::CreateUserRequest,
         crate::models::LoginRequest,
         crate::models::ChangePasswordRequest,
         crate::models::AcceptInvitation,
@@ -747,14 +873,16 @@ pub async fn change_password(
 )]
 pub struct AuthApi;
 
-/// Configure auth routes
 pub fn configure(cfg: &mut web::ServiceConfig) {
     cfg.service(
         web::scope("/auth")
-            .route("/register", web::post().to(register))
             .route("/accept-invitation", web::post().to(accept_invitation))
             .route("/invitation/{token}", web::get().to(get_invitation))
             .route("/login", web::post().to(login))
+            .route(
+                "/login/two-factor",
+                web::post().to(super::two_factor::complete_sign_in),
+            )
             .route("/sso/config", web::get().to(sso_config))
             .route("/sso/start", web::post().to(sso_start))
             .route("/sso/callback", web::get().to(sso_callback))
@@ -763,6 +891,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
             .route("/logout", web::post().to(logout))
             .route("/me", web::get().to(get_current_user))
             .route("/me", web::patch().to(update_current_user))
-            .route("/me/password", web::post().to(change_password)),
+            .route("/me/password", web::post().to(change_password))
+            .configure(super::two_factor::configure_me),
     );
 }

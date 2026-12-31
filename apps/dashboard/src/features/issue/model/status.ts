@@ -1,4 +1,8 @@
-import type { Issue, IssuePriority } from '@rustrak/client';
+import type {
+  IssuePriority,
+  IssueResponse,
+  IssueStatus,
+} from '@rustrak/client';
 
 /**
  * Presentation metadata for an issue indicator (#165).
@@ -33,7 +37,7 @@ const SUBSTATUS_KEYS: Record<string, string> = {
  * Unresolved (the common case) stays neutral; only resolved earns an accent.
  */
 export function statusDisplay(
-  issue: Pick<Issue, 'status' | 'substatus'>,
+  issue: Pick<IssueResponse, 'status' | 'substatus'>,
 ): IssueIndicator {
   const substatusKey = issue.substatus
     ? SUBSTATUS_KEYS[issue.substatus]
@@ -41,24 +45,34 @@ export function statusDisplay(
 
   switch (issue.status) {
     case 'resolved':
-      return { labelKey: 'issueStatus.resolved', dot: 'bg-emerald-500' };
+      return { labelKey: 'issueStatus.resolved', dot: 'bg-success' };
     case 'ignored':
       return {
         labelKey: substatusKey ?? 'issueStatus.ignored',
-        dot: 'bg-muted-foreground/40',
+        dot: 'bg-fg-disabled',
       };
     default:
       return {
         labelKey: substatusKey ?? 'issueStatus.unresolved',
-        dot: 'bg-muted-foreground',
+        dot: 'bg-fg-subtle',
       };
   }
 }
 
+/**
+ * The tag tone for an issue's status, the same on every screen: open is the
+ * one that asks for attention; resolved and archived are both done with.
+ */
+export const STATUS_TONE = {
+  unresolved: 'warning',
+  resolved: 'neutral',
+  ignored: 'neutral',
+} as const satisfies Record<IssueStatus, string>;
+
 const PRIORITY_META: Record<IssuePriority, IssueIndicator> = {
-  high: { labelKey: 'issueStatus.high', dot: 'bg-red-500' },
-  medium: { labelKey: 'issueStatus.medium', dot: 'bg-amber-500' },
-  low: { labelKey: 'issueStatus.low', dot: 'bg-sky-500' },
+  high: { labelKey: 'issueStatus.high', dot: 'bg-sev-error' },
+  medium: { labelKey: 'issueStatus.medium', dot: 'bg-sev-warning' },
+  low: { labelKey: 'issueStatus.low', dot: 'bg-chart-1' },
 };
 
 /**
@@ -71,4 +85,35 @@ export function priorityDisplay(
     return null;
   }
   return PRIORITY_META[priority] ?? null;
+}
+
+/** Sentry's archive conditions, in minutes, events and users. */
+export interface SnoozeDetails {
+  ignoreDuration?: number;
+  ignoreCount?: number;
+  ignoreWindow?: number;
+  ignoreUserCount?: number;
+  ignoreUserWindow?: number;
+}
+
+/** What Archive sends, on one issue or several. */
+export type ArchiveChange =
+  | {
+      status: 'ignored';
+      substatus: 'archived_until_escalating' | 'archived_forever';
+    }
+  | {
+      status: 'ignored';
+      statusDetails: SnoozeDetails;
+    }
+  | { status: 'unresolved' };
+
+/**
+ * Archive, or unarchive an archived issue. Sentry's Archive button archives
+ * until escalating: the issue comes back by itself when it gets worse.
+ */
+export function toggleArchive(status: IssueStatus): ArchiveChange {
+  return status === 'ignored'
+    ? { status: 'unresolved' }
+    : { status: 'ignored', substatus: 'archived_until_escalating' };
 }

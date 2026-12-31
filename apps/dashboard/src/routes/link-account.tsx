@@ -1,11 +1,11 @@
+import { Button, Text, Wordmark } from '@rustrak/ui';
+import { noop, useQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { useTranslations } from 'use-intl';
-import { getSsoLink } from '@/features/user/api/queries';
-import { translator } from '@/shared/i18n/intl';
+import { userQueries } from '@/features/user/api/queries';
+import { useTranslations } from '@/shared/i18n/use-translations';
 import { Link } from '@/shared/ui/components/link';
 import { OutageScreen } from '@/shared/ui/components/outage-screen';
-import { RustrakWordmark } from '@/shared/ui/components/rustrak-wordmark';
-import { Button } from '@/shared/ui/components/shadcn/button';
+import { AuthScreenLoading } from './-components/auth-screen-loading';
 import { LinkAccountForm } from './-components/link-account-form';
 
 /**
@@ -14,50 +14,61 @@ import { LinkAccountForm } from './-components/link-account-form';
  * given, so this page only asks for that password.
  */
 export const Route = createFileRoute('/link-account')({
-  head: () => {
-    const t = translator('auth');
-    return { meta: [{ title: t('link.metaTitle') }] };
+  loader: ({ context: { queryClient } }) => {
+    void queryClient.query(userQueries.ssoLink()).catch(noop);
   },
-  loader: () => getSsoLink(),
   component: LinkAccountPage,
 });
 
 function LinkAccountPage() {
   const t = useTranslations('auth');
-  const result = Route.useLoaderData();
+  return (
+    <>
+      <title>{t('link.metaTitle')}</title>
+      <LinkAccount />
+    </>
+  );
+}
 
-  if (!result.success && result.error.kind !== 'not_found') {
-    return <OutageScreen error={result.error} />;
+// `useQuery`, not a suspending read: `not_found` is an answer this page
+// renders (the link expired), not a failure for the boundary.
+function LinkAccount() {
+  const t = useTranslations('auth');
+  const link = useQuery(userQueries.ssoLink());
+
+  if (link.isPending) return <AuthScreenLoading />;
+  if (link.isError && link.error.error.kind !== 'not_found') {
+    return <OutageScreen error={link.error.error} />;
   }
 
   return (
-    <div className="min-h-screen bg-card flex items-center justify-center p-8 lg:p-12">
-      <div className="w-full max-w-[420px] space-y-10">
+    <main className="flex min-h-screen items-center justify-center bg-canvas p-8 lg:p-12">
+      <div className="flex w-full max-w-[25rem] flex-col gap-10">
         <div className="flex items-center">
-          <RustrakWordmark className="h-[22px] w-auto" />
+          <Wordmark className="h-[22px] w-auto text-fg" />
         </div>
 
-        {result.success ? (
+        {link.data ? (
           <LinkAccountForm
-            email={result.data.email}
-            provider={result.data.provider_name}
+            email={link.data.email}
+            provider={link.data.provider_name}
           />
         ) : (
-          <div className="space-y-6">
-            <div className="space-y-2">
-              <h1 className="text-3xl font-bold tracking-tight">
+          <div className="flex flex-col gap-6">
+            <div className="flex flex-col gap-1">
+              <h1 className="text-fg text-page-title">
                 {t('link.expiredTitle')}
               </h1>
-              <p className="text-muted-foreground">
+              <Text render={<p />} tone="muted">
                 {t('link.expiredDescription')}
-              </p>
+              </Text>
             </div>
-            <Button nativeButton={false} render={<Link href="/login" />}>
+            <Button variant="primary" render={<Link href="/login" />}>
               {t('link.backToLogin')}
             </Button>
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
 }

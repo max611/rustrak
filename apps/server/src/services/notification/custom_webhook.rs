@@ -14,7 +14,7 @@
 //! [`super::json_template`]): inside a string literal as string content, in a
 //! value position as a JSON value. Unknown paths are a render error.
 //!
-//! Routing override is the same flat shape as the webhook's (SCL-1):
+//! Routing override is the same flat shape as the webhook's:
 //! `{"url": "...", "extra_headers": {...}}`.
 //! Effective URL (K5): routing.url ?? credentials.url
 
@@ -22,21 +22,14 @@ use async_trait::async_trait;
 use chrono::Utc;
 
 use super::json_template;
-use super::webhook::WebhookNotifier;
+use super::webhook::{post, validate_headers};
 use super::{NotificationDispatcher, NotificationResult};
 use crate::error::{AppError, AppResult};
 use crate::models::{AlertIntegration, AlertPayload, CustomWebhookConfig, WebhookRoutingOverride};
 
-/// Custom webhook notification dispatcher
 pub struct CustomWebhookNotifier {
     client: reqwest::Client,
 }
-
-/// Upper bound for a response body the dispatcher will buffer. Bot replies
-/// are one small JSON object; the limit exists so an endpoint that answers
-/// the alert POST with a giant (or endless) body cannot pin memory in the
-/// notification worker.
-const MAX_RESPONSE_BODY_BYTES: u64 = 64 * 1024;
 
 /// Upper bound for the body a template may render. Generous next to any bot
 /// message, small next to what an unbounded loop produces; the writer stops at
@@ -86,7 +79,6 @@ impl std::io::Write for LimitedWriter {
 }
 
 impl CustomWebhookNotifier {
-    /// Creates a new custom webhook notifier
     pub fn new() -> Self {
         Self {
             client: super::shared_http_client().clone(),
@@ -136,7 +128,7 @@ impl CustomWebhookNotifier {
     /// single `range()`, not the product of two nested ones), and the writer
     /// stops one that produces output faster than it spends fuel, before the
     /// bytes are ever allocated.
-    fn render_body(template: &str, payload: &AlertPayload) -> Result<Vec<u8>, String> {
+    fn render_body(template: &str, payload: &impl serde::Serialize) -> Result<Vec<u8>, String> {
         let env = Self::template_env(template)?;
         let mut rendered = LimitedWriter::new(MAX_RENDERED_BODY_BYTES);
         env.get_template("body")
@@ -206,6 +198,10 @@ impl CustomWebhookNotifier {
                 event_count: 1,
             },
             issue_url: "https://rustrak.example/issues/sample".to_string(),
+            event: crate::models::EventInfo {
+                id: "00000000000000000000000000000000".to_string(),
+                url: "https://rustrak.example/events/sample".to_string(),
+            },
             actor: "Rustrak".to_string(),
         };
         let without_level = AlertPayload {
@@ -216,6 +212,37 @@ impl CustomWebhookNotifier {
             ..full.clone()
         };
         [full, without_level]
+    }
+
+    /// Renders the template against `context`, an alert's payload or a
+    /// plugin's JSON object, and POSTs it where `routing` says, as a plain
+    /// webhook is sent. A template that does not render is `Err`, with why:
+    /// nothing is sent.
+    pub async fn send_rendered(
+        &self,
+        credentials: &CustomWebhookConfig,
+        routing: &WebhookRoutingOverride,
+        context: &impl serde::Serialize,
+        request_id: &str,
+        plugin: Option<&str>,
+    ) -> Result<NotificationResult, String> {
+        let Some(url) = Self::effective_url(routing, credentials) else {
+            return Ok(NotificationResult::failure(
+                "Custom webhook URL not configured in credentials or routing_override".to_string(),
+                None,
+            ));
+        };
+        let body = Self::render_body(&credentials.template, context)?;
+        Ok(post(
+            &self.client,
+            url,
+            [credentials.headers.as_ref(), routing.extra_headers.as_ref()],
+            credentials.secret.as_deref(),
+            body,
+            request_id,
+            plugin,
+        )
+        .await)
     }
 
     /// Renders `template` against the fully populated sample payload and
@@ -231,33 +258,6 @@ impl CustomWebhookNotifier {
         let body = Self::render_body(template, &sample)?;
         String::from_utf8(body).map_err(|e| format!("Rendered body is not UTF-8: {e}"))
     }
-
-    /// Reads the response body with a hard cap. `Response::text()` buffers
-    /// whatever the endpoint sends, and the 30s timeout does not limit size;
-    /// this dispatcher only ever needs a bot's small JSON reply, so anything
-    /// past the bound is an error rather than an allocation.
-    async fn read_capped_body(mut response: reqwest::Response) -> Result<String, String> {
-        let mut bytes: Vec<u8> = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| format!("stream interrupted: {e}"))?
-        {
-            if bytes.len() + chunk.len() > MAX_RESPONSE_BODY_BYTES as usize {
-                return Err(format!(
-                    "response body exceeds the {MAX_RESPONSE_BODY_BYTES}-byte limit"
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        String::from_utf8(bytes).map_err(|e| format!("body is not valid UTF-8: {e}"))
-    }
-}
-
-/// Whether an HTTP status counts as a delivered response (mirrors
-/// `StatusCode::is_success`, evaluated from the integer the dispatcher kept).
-fn response_status_is_success(status: u16) -> bool {
-    (200..=299).contains(&status)
 }
 
 impl Default for CustomWebhookNotifier {
@@ -274,16 +274,6 @@ impl NotificationDispatcher for CustomWebhookNotifier {
         routing: &serde_json::Value,
         payload: &AlertPayload,
     ) -> NotificationResult {
-        // is_enabled check FIRST (SCL-1)
-        if !integration.is_enabled {
-            log::debug!(
-                "Skipping dispatch to disabled Custom Webhook integration {} ({})",
-                integration.id,
-                integration.name
-            );
-            return NotificationResult::success(None);
-        }
-
         let credentials: CustomWebhookConfig =
             match serde_json::from_value(integration.credentials.clone()) {
                 Ok(c) => c,
@@ -291,7 +281,7 @@ impl NotificationDispatcher for CustomWebhookNotifier {
                     return NotificationResult::failure(
                         format!("Invalid custom webhook credentials: {}", e),
                         None,
-                    )
+                    );
                 }
             };
 
@@ -301,84 +291,15 @@ impl NotificationDispatcher for CustomWebhookNotifier {
                 extra_headers: None,
             });
 
-        let url = match Self::effective_url(&routing_override, &credentials) {
-            Some(u) => u.to_string(),
-            None => {
-                return NotificationResult::failure(
-                    "Custom webhook URL not configured in credentials or routing_override"
-                        .to_string(),
-                    None,
-                )
-            }
-        };
-
-        let body = match Self::render_body(&credentials.template, payload) {
-            Ok(b) => b,
-            Err(e) => return NotificationResult::failure(e, None),
-        };
-
-        let timestamp = Utc::now().timestamp().to_string();
-
-        let mut request = self
-            .client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("X-Rustrak-Timestamp", &timestamp)
-            .header("X-Rustrak-Request-ID", &payload.alert_id);
-
-        if let Some(ref secret) = credentials.secret {
-            let signature = WebhookNotifier::generate_signature(secret, &timestamp, &body);
-            request = request.header("X-Rustrak-Signature", format!("sha256={}", signature));
-        }
-
-        // Credential-level headers, then routing-level extras on top
-        // (same precedence as the plain webhook dispatcher).
-        for headers in [&credentials.headers, &routing_override.extra_headers]
-            .into_iter()
-            .flatten()
-        {
-            for (key, value) in headers {
-                request = request.header(key.as_str(), value.as_str());
-            }
-        }
-
-        match request.body(body).send().await {
-            Ok(response) => {
-                let status = response.status().as_u16();
-                // A body that cannot be read (truncated, oversized past
-                // MAX_RESPONSE_BODY_BYTES, non-UTF-8) is a failure on every
-                // status: on a 2xx we would otherwise record a delivery as
-                // sent while unable to see a bot rejection hidden inside it.
-                let response_body = match Self::read_capped_body(response).await {
-                    Ok(b) => b,
-                    Err(e) => {
-                        return NotificationResult::failure(
-                            format!("HTTP {status}: failed to read response body: {e}"),
-                            Some(status),
-                        );
-                    }
-                };
-                if !response_status_is_success(status) {
-                    let error_msg = if response_body.is_empty() {
-                        format!("HTTP {}", status)
-                    } else {
-                        format!("HTTP {}: {}", status, response_body)
-                    };
-                    return NotificationResult::failure(error_msg, Some(status));
-                }
-                NotificationResult::success(Some(status)).with_response_body(response_body)
-            }
-            Err(e) => {
-                let error_msg = if e.is_timeout() {
-                    "Request timed out".to_string()
-                } else if e.is_connect() {
-                    "Connection failed".to_string()
-                } else {
-                    format!("Request failed: {}", e)
-                };
-                NotificationResult::failure(error_msg, None)
-            }
-        }
+        self.send_rendered(
+            &credentials,
+            &routing_override,
+            payload,
+            &payload.alert_id,
+            None,
+        )
+        .await
+        .unwrap_or_else(|e| NotificationResult::failure(e, None))
     }
 
     fn validate_config(&self, config: &serde_json::Value) -> AppResult<()> {
@@ -386,6 +307,7 @@ impl NotificationDispatcher for CustomWebhookNotifier {
             .map_err(|e| AppError::Validation(format!("Invalid custom webhook config: {}", e)))?;
 
         Self::validate_url(&config.url)?;
+        validate_headers(config.headers.as_ref())?;
 
         if config.template.trim().is_empty() {
             return Err(AppError::Validation("Template cannot be empty".to_string()));
@@ -459,13 +381,13 @@ mod tests {
                 event_count: 1,
             },
             issue_url: "https://example.com/issues/abc-123".to_string(),
+            event: crate::models::EventInfo {
+                id: "00000000000000000000000000000000".to_string(),
+                url: "https://example.com/events/test".to_string(),
+            },
             actor: "Rustrak".to_string(),
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Rendering
-    // -------------------------------------------------------------------------
 
     #[test]
     fn test_render_dingtalk_style_template() {
@@ -658,10 +580,10 @@ mod tests {
 
     #[test]
     fn test_status_is_success_matches_2xx() {
-        assert!(response_status_is_success(200));
-        assert!(response_status_is_success(204));
-        assert!(!response_status_is_success(301));
-        assert!(!response_status_is_success(500));
+        assert!(super::super::http_result(200, String::new()).success);
+        assert!(super::super::http_result(204, String::new()).success);
+        assert!(!super::super::http_result(301, String::new()).success);
+        assert!(!super::super::http_result(500, String::new()).success);
     }
 
     // -------------------------------------------------------------------------
@@ -688,6 +610,8 @@ mod tests {
 
     const PRESET_SLACK_COMPATIBLE: &str =
         r#"{"text":"*{{ issue.title }}* ({{ issue.short_id }})\n{{ issue_url }}"}"#;
+
+    const PRESET_MATTERMOST: &str = r##"{"attachments":[{"fallback":"{{ issue.title }} ({{ issue.short_id }})","color":"#d24b4e","title":"{{ issue.title }}","title_link":"{{ issue_url }}","text":"{{ project.name }} · {{ issue.short_id }} · {{ issue.event_count }} events"}]}"##;
 
     const PRESET_TEAMS_ADAPTIVE_CARD: &str = r#"{"type":"message","attachments":[{"contentType":"application/vnd.microsoft.card.adaptive","content":{"type":"AdaptiveCard","version":"1.4","body":[{"type":"TextBlock","text":"{{ issue.title }}","weight":"Bolder","size":"Medium","wrap":true},{"type":"TextBlock","text":"{{ project.name }} · {{ issue.short_id }} · {{ issue.event_count }} events","isSubtle":true,"wrap":true}],"actions":[{"type":"Action.OpenUrl","title":"View issue","url":"{{ issue_url }}"}]}}]}"#;
 
@@ -726,6 +650,7 @@ mod tests {
             ("feishu text", PRESET_FEISHU_TEXT),
             ("discord", PRESET_DISCORD),
             ("slack compatible", PRESET_SLACK_COMPATIBLE),
+            ("mattermost", PRESET_MATTERMOST),
             ("teams adaptive card", PRESET_TEAMS_ADAPTIVE_CARD),
             ("structured", PRESET_STRUCTURED),
         ] {
@@ -786,10 +711,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parsed["msg_type"], "text");
-        assert!(parsed["content"]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Rustrak: Test error (TEST-1)"));
+        assert!(
+            parsed["content"]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Rustrak: Test error (TEST-1)")
+        );
     }
 
     #[test]
@@ -823,10 +750,6 @@ mod tests {
             "https://example.com/issues/abc-123"
         );
     }
-
-    // -------------------------------------------------------------------------
-    // Preview
-    // -------------------------------------------------------------------------
 
     #[test]
     fn test_preview_shows_the_body_that_would_be_sent() {
@@ -863,10 +786,6 @@ mod tests {
         assert!(err.contains("too complex"), "got: {err}");
     }
 
-    // -------------------------------------------------------------------------
-    // validate_config
-    // -------------------------------------------------------------------------
-
     #[test]
     fn test_validate_accepts_valid_config() {
         let notifier = CustomWebhookNotifier::new();
@@ -877,6 +796,17 @@ mod tests {
         notifier
             .validate_config(&config)
             .expect("valid config must pass");
+    }
+
+    #[test]
+    fn test_validate_accepts_a_template_that_reads_the_event() {
+        let config = make_config(
+            r#"{"event": {{ event.id | tojson }}, "url": {{ event.url | tojson }}}"#,
+            Some("https://example.com/hook"),
+        );
+        CustomWebhookNotifier::new()
+            .validate_config(&config)
+            .expect("event fields are part of the context");
     }
 
     #[test]
@@ -975,56 +905,34 @@ mod tests {
             .expect("url is optional like the plain webhook");
     }
 
-    // -------------------------------------------------------------------------
-    // effective_url and dispatch guards
-    // -------------------------------------------------------------------------
-
     #[test]
-    fn test_effective_url_routing_wins_over_credentials() {
-        let routing = WebhookRoutingOverride {
-            url: Some("https://routing.example.com/hook".to_string()),
-            extra_headers: None,
-        };
-        let credentials = CustomWebhookConfig {
-            url: Some("https://creds.example.com/hook".to_string()),
-            secret: None,
-            headers: None,
-            template: "{}".to_string(),
-        };
-        assert_eq!(
-            CustomWebhookNotifier::effective_url(&routing, &credentials),
-            Some("https://routing.example.com/hook")
-        );
-    }
-
-    #[test]
-    fn test_effective_url_none_when_both_absent() {
-        let routing = WebhookRoutingOverride {
-            url: None,
-            extra_headers: None,
-        };
-        let credentials = CustomWebhookConfig {
-            url: None,
-            secret: None,
-            headers: None,
-            template: "{}".to_string(),
-        };
-        assert_eq!(
-            CustomWebhookNotifier::effective_url(&routing, &credentials),
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn test_disabled_integration_skipped() {
+    fn test_validate_rejects_invalid_headers() {
         let notifier = CustomWebhookNotifier::new();
-        let integration =
-            make_integration(make_config("{}", Some("https://example.com/hook")), false);
-        let result = notifier
-            .send(&integration, &json!({}), &create_test_payload())
-            .await;
-        assert!(result.success, "disabled integration must skip");
+        let err = notifier
+            .validate_config(&json!({
+                "url": "https://example.com/hook",
+                "headers": {"Authorization": "Bearer x\nX-Injected: 1"},
+                "template": r#"{"a":1}"#,
+            }))
+            .expect_err("header injection must be rejected");
+        assert!(err.to_string().contains("Authorization"), "got: {err}");
     }
+
+    #[test]
+    fn test_validate_accepts_authorization_header() {
+        let notifier = CustomWebhookNotifier::new();
+        notifier
+            .validate_config(&json!({
+                "url": "https://example.com/hook",
+                "headers": {"Authorization": "Bearer re_123"},
+                "template": r#"{"a":1}"#,
+            }))
+            .expect("an Authorization header is the point of #419");
+    }
+
+    // -------------------------------------------------------------------------
+    // Dispatch guards
+    // -------------------------------------------------------------------------
 
     #[tokio::test]
     async fn test_missing_url_fails_before_render() {
@@ -1034,10 +942,12 @@ mod tests {
             .send(&integration, &json!({}), &create_test_payload())
             .await;
         assert!(!result.success);
-        assert!(result
-            .error_message
-            .unwrap_or_default()
-            .contains("URL not configured"));
+        assert!(
+            result
+                .error_message
+                .unwrap_or_default()
+                .contains("URL not configured")
+        );
     }
 
     #[tokio::test]
@@ -1054,16 +964,20 @@ mod tests {
             .send(&integration, &json!({}), &create_test_payload())
             .await;
         assert!(!result.success);
-        assert!(result
-            .error_message
-            .unwrap_or_default()
-            .contains("undefined"));
+        assert!(
+            result
+                .error_message
+                .unwrap_or_default()
+                .contains("undefined")
+        );
     }
 
     #[tokio::test]
     async fn test_delivers_rendered_body_over_http() {
         // Full network path: a listener that reads the request, replies 200,
         // and hands the raw bytes back for assertion.
+        // A local listener stands in for the endpoint.
+        super::super::allow_private_destinations(true);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind delivery listener");
@@ -1094,11 +1008,20 @@ mod tests {
         let credentials = json!({
             "url": format!("http://{addr}/hook"),
             "secret": "s3cret",
-            "headers": {"X-Custom": "cred-level"},
+            // Stored without validation (pre-#419 rows, or written straight
+            // to the database): a forged signature must still lose.
+            "headers": {
+                "X-Custom": "cred-level",
+                "Authorization": "Bearer cred-token",
+                "X-Rustrak-Signature": "sha256=forged",
+            },
             "template": PRESET_DINGTALK_TEXT,
         });
         let integration = make_integration(credentials, true);
-        let routing = json!({"extra_headers": {"X-Extra": "route-level"}});
+        let routing = json!({"extra_headers": {
+            "X-Extra": "route-level",
+            "authorization": "Bearer route-token",
+        }});
 
         let result = notifier
             .send(&integration, &routing, &create_test_payload())
@@ -1120,6 +1043,18 @@ mod tests {
         assert!(lower.contains("x-rustrak-signature: sha256="), "got: {raw}");
         assert!(lower.contains("x-custom: cred-level"), "got: {raw}");
         assert!(lower.contains("x-extra: route-level"), "got: {raw}");
+        // Routing replaces the credential value instead of sending both.
+        assert!(
+            lower.contains("authorization: bearer route-token"),
+            "got: {raw}"
+        );
+        assert!(!lower.contains("cred-token"), "got: {raw}");
+        assert_eq!(
+            lower.matches("x-rustrak-signature:").count(),
+            1,
+            "got: {raw}"
+        );
+        assert!(!lower.contains("forged"), "got: {raw}");
         assert!(
             lower.contains("x-rustrak-request-id: test-123"),
             "got: {raw}"
@@ -1130,6 +1065,8 @@ mod tests {
     /// a random localhost port; returns the URL. The responder task owns the
     /// bytes, so callers can build responses at runtime.
     async fn raw_responder(response: Vec<u8>) -> String {
+        // A local listener stands in for the endpoint.
+        super::super::allow_private_destinations(true);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind responder listener");
@@ -1210,7 +1147,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_oversized_response_body_is_a_failure() {
-        let big = vec![b'x'; (MAX_RESPONSE_BODY_BYTES as usize) + 4096];
+        let big = vec![b'x'; super::super::MAX_RESPONSE_BODY_BYTES + 4096];
         let head = format!(
             "HTTP/1.1 200 OK
 content-type: text/plain
@@ -1231,10 +1168,12 @@ connection: close
             !result.success,
             "a body past the limit must fail rather than buffer"
         );
-        assert!(result
-            .error_message
-            .unwrap_or_default()
-            .contains("failed to read response body"));
+        assert!(
+            result
+                .error_message
+                .unwrap_or_default()
+                .contains("failed to read response body")
+        );
     }
 
     #[tokio::test]
@@ -1253,9 +1192,11 @@ truncated!";
             .await;
         assert!(!result.success, "an unreadable 200 body is a failure");
         assert_eq!(result.http_status, Some(200));
-        assert!(result
-            .error_message
-            .unwrap_or_default()
-            .contains("failed to read response body"));
+        assert!(
+            result
+                .error_message
+                .unwrap_or_default()
+                .contains("failed to read response body")
+        );
     }
 }

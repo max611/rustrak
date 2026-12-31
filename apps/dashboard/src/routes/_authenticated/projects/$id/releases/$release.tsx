@@ -1,177 +1,243 @@
-import { createFileRoute, notFound } from '@tanstack/react-router';
-import { useTranslations } from 'use-intl';
-import { IssueListCard } from '@/features/issue/ui/components/issue-list-card';
-import { getProject } from '@/features/project/api/queries';
+import type { ReleaseSummary } from '@rustrak/client';
+import { formatFilterQuery, RailBlock, Skeleton } from '@rustrak/ui';
+import { noop, useQuery, useSuspenseQuery } from '@tanstack/react-query';
+import { createFileRoute } from '@tanstack/react-router';
+import { useDeferredValue } from 'react';
+import { ISSUE_FILTER_VARIANTS } from '@/features/issue/model/issue-table';
+import { projectQueries } from '@/features/project/api/queries';
+import { releaseQueries } from '@/features/release/api/queries';
+import { useTranslations } from '@/shared/i18n/use-translations';
 import {
-  getAllReleaseHealthRows,
-  getNewIssuesForRelease,
-} from '@/features/release/api/queries';
-import { ReleaseEnvironmentCards } from '@/features/release/ui/components/release-environment-cards';
-import { translator } from '@/shared/i18n/intl';
-import { loadAll } from '@/shared/lib/results';
-import { searchString } from '@/shared/lib/search-params';
-import { LoadFailure } from '@/shared/ui/components/load-failure';
+  apiPeriod,
+  lastPeriod,
+  overviewInterval,
+  PERIOD_CHOICES,
+  type PeriodChoice,
+  periodChoice,
+} from '@/shared/lib/period';
+import { searchOneOf, searchString } from '@/shared/lib/search-params';
 import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from '@/shared/ui/components/shadcn/card';
+  DetailBody,
+  DetailMain,
+  DetailRail,
+} from '@/shared/ui/components/detail-layout';
+import { PageLoading } from '@/shared/ui/components/page-loading';
+import { usePageTrail } from '@/shared/ui/hooks/use-page-trail';
+import { ReleaseFilters } from './-components/release-filters';
+import {
+  NewIssuesPanel,
+  ReleaseDetails,
+  ReleaseEnvironments,
+  ReleaseHeader,
+  ReleaseKpis,
+  SessionsPanel,
+} from './-components/release-panels';
 
-/** The release from the path, or `null` if it is not a decodable one. */
-function decodeRelease(raw: string): string | null {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return null;
-  }
+interface ReleaseSearch {
+  environment?: string;
+  period?: PeriodChoice;
+}
+
+/**
+ * The page's reads for a URL, built once for the loader and the components so
+ * both name the same cache entries.
+ *
+ * `version` comes already decoded by the router, which treats an undecodable
+ * `%zz` as no match: decoding again would turn a literal `%20` into a space.
+ */
+function releaseReads(
+  projectId: number,
+  version: string,
+  search: ReleaseSearch,
+) {
+  const choice = search.period ?? lastPeriod.read(periodChoice);
+  const period = apiPeriod(choice);
+  const { environment } = search;
+  const interval = overviewInterval(period);
+  return {
+    choice,
+    interval,
+    release: releaseQueries.detail(projectId, version, {
+      environment,
+      period,
+    }),
+    // The project's own health, the average the release is read against.
+    project: releaseQueries.sessionSummary(projectId, { period, environment }),
+    series: releaseQueries.sessionTimeseries(projectId, {
+      period,
+      interval,
+      environment,
+      release: version,
+    }),
+    newIssues: releaseQueries.newIssues(projectId, version, { limit: 8 }),
+    environments: releaseQueries.healthRows(projectId, version, period),
+  };
 }
 
 export const Route = createFileRoute(
   '/_authenticated/projects/$id/releases/$release',
 )({
-  validateSearch: (search: Record<string, unknown>) => ({
+  validateSearch: (search: Record<string, unknown>): ReleaseSearch => ({
     environment: searchString(search.environment),
+    period: searchOneOf(search.period, PERIOD_CHOICES),
   }),
-  loader: async ({ params }) => {
-    const projectId = Number.parseInt(params.id, 10);
-    const releaseVersion = decodeRelease(params.release);
-
-    // A malformed escape is not a release this instance has ever seen, so it
-    // is the same answer as one that was never reported. `decodeURIComponent`
-    // throws `URIError` on `%zz`, and letting that reach the router turns a
-    // wrong address into the application-error screen.
-    if (releaseVersion === null) throw notFound();
-
-    // Started here, awaited below. It is kept *out* of `loadAll` because the
-    // page does not need it: the environment cards are the release's real
-    // content and stand on their own, so its failure degrades this one panel
-    // instead of the page -- and it degrades to a failure, never to "no new
-    // issues introduced in this release", which is a statement about the
-    // release we did not obtain.
-    //
-    // Kept out of `loadAll` but not out of the same round-trip: awaiting it
-    // after `loadAll` resolved would isolate the failure and serialise the
-    // request, when only the first was wanted.
-    const newIssuesPromise = getNewIssuesForRelease(
-      projectId,
-      releaseVersion,
-      10,
-    );
-
-    const loaded = await loadAll([
-      getProject(projectId),
-      getAllReleaseHealthRows(projectId, releaseVersion),
-    ]);
-
-    // Both early exits drain the in-flight request above, so a transport-level
-    // failure on a promise nothing is waiting for cannot surface as an
-    // unhandled rejection.
-    if (!loaded.success) {
-      void newIssuesPromise.catch(() => undefined);
-      return { loaded, newIssues: null, releaseVersion };
-    }
-
-    // No health rows at all means the release in the URL was never reported.
-    // Distinct from the failure above, which is why the check stays after it —
-    // and before the second await, so a wrong address does not wait on a
-    // request whose answer it will not use.
-    if (loaded.data[1].length === 0) {
-      void newIssuesPromise.catch(() => undefined);
-      throw notFound();
-    }
-
-    const newIssues = await newIssuesPromise;
-
-    return { loaded, newIssues, releaseVersion };
+  loaderDeps: ({ search }) => search,
+  // The page waits for the release; the panels around it land on their own.
+  loader: ({ context: { queryClient }, params, deps }) => {
+    const projectId = params.id;
+    const reads = releaseReads(projectId, params.release, deps);
+    void queryClient.query(reads.release).catch(noop);
+    void queryClient.query(reads.project).catch(noop);
+    void queryClient.query(reads.series).catch(noop);
+    void queryClient.query(reads.newIssues).catch(noop);
+    void queryClient.query(reads.environments).catch(noop);
+    // The environment filter's choices.
+    void queryClient.query(projectQueries.environments(projectId)).catch(noop);
   },
-  head: ({ loaderData }) => {
-    const t = translator('projectPages');
-
-    if (!loaderData?.loaded.success) {
-      return { meta: [{ title: t('projectNotFound') }] };
-    }
-
-    const [project] = loaderData.loaded.data;
-    return {
-      meta: [
-        {
-          title: t('releaseDetail.meta.title', {
-            release: loaderData.releaseVersion,
-            project: project.name,
-          }),
-        },
-        {
-          name: 'description',
-          content: t('releaseDetail.meta.description', {
-            release: loaderData.releaseVersion,
-          }),
-        },
-      ],
-    };
-  },
+  pendingComponent: ReleaseLoading,
   component: ReleaseDetailPage,
 });
 
+/**
+ * The page follows its scope a beat behind: a new environment or window
+ * keeps the release on screen, dimmed, until its figures for the new scope
+ * are in. The filters read the live address.
+ */
 function ReleaseDetailPage() {
-  const t = useTranslations('projectPages');
-  const { id } = Route.useParams();
-  const { environment } = Route.useSearch();
-  const { loaded, newIssues, releaseVersion } = Route.useLoaderData();
-  const projectId = Number.parseInt(id, 10);
-
-  if (!loaded.success) {
-    return (
-      <LoadFailure error={loaded.error} title={t('releaseDetail.loadFailed')} />
-    );
-  }
-
-  const [project, rows] = loaded.data;
-
-  const visibleRows = environment
-    ? rows.filter((row) => row.environment === environment)
-    : rows;
+  const tPages = useTranslations('projectPages');
+  const params = Route.useParams();
+  const live = Route.useSearch();
+  const search = useDeferredValue(live);
+  const projectId = params.id;
+  const { data: release } = useSuspenseQuery(
+    releaseReads(projectId, params.release, search).release,
+  );
+  const project = useQuery(projectQueries.detail(projectId)).data;
+  usePageTrail([{ label: release.version, mono: true }]);
 
   return (
-    <div className="flex flex-col h-[calc(100vh-64px)] overflow-auto">
-      <div className="shrink-0 w-full px-4 md:px-8 py-4 md:py-6 border-b">
-        <h1 className="text-lg font-semibold font-mono">{releaseVersion}</h1>
-        <p className="text-sm text-muted-foreground mt-0.5">
-          {t('releaseDetail.subtitle', { project: project.name })}
-        </p>
-      </div>
+    <>
+      {project ? (
+        <title>
+          {tPages('releaseDetail.meta.title', {
+            release: release.version,
+            project: project.name,
+          })}
+        </title>
+      ) : null}
+      <ReleaseScreen
+        release={release}
+        search={search}
+        loading={search !== live}
+      />
+    </>
+  );
+}
 
-      <div className="flex-1 w-full px-4 md:px-8 py-4 md:py-6 flex flex-col gap-4">
-        <ReleaseEnvironmentCards rows={visibleRows} />
+/** The same page while the release loads, its panels skeleton. */
+function ReleaseLoading() {
+  return (
+    <PageLoading>
+      <ReleaseScreen search={Route.useSearch()} loading={false} />
+    </PageLoading>
+  );
+}
 
-        {newIssues?.success ? (
-          <IssueListCard
+function ReleaseScreen({
+  release,
+  search,
+  loading,
+}: {
+  release?: ReleaseSummary;
+  /** The scope the figures are read for. */
+  search: ReleaseSearch;
+  loading: boolean;
+}) {
+  const t = useTranslations('releases.detail');
+  const params = Route.useParams();
+  const live = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const projectId = params.id;
+  const reads = releaseReads(projectId, params.release, search);
+  const { interval } = reads;
+  // The skeleton reads nothing: an observer that unmounts mid-flight cancels
+  // the loader's request, and the page would ask again.
+  const idle = { enabled: !!release, subscribed: !!release };
+  const project = useQuery({ ...reads.project, ...idle });
+  const series = useQuery({ ...reads.series, ...idle });
+  const newIssues = useQuery({ ...reads.newIssues, ...idle });
+  const environments = useQuery({ ...reads.environments, ...idle });
+
+  const issuesHref = `/projects/${projectId}/issues?${new URLSearchParams({
+    view: 'all',
+    q: formatFilterQuery(
+      [{ id: 'release', value: [params.release] }],
+      '',
+      ISSUE_FILTER_VARIANTS,
+    ),
+  })}`;
+
+  return (
+    <div className="flex h-full flex-col">
+      <ReleaseHeader
+        release={release}
+        scope={
+          <ReleaseFilters
             projectId={projectId}
-            issues={newIssues.data}
-            title={t('releaseDetail.newIssues')}
-            emptyMessage={t('releaseDetail.newIssuesEmpty')}
+            held={!release}
+            scope={{
+              environment: live.environment,
+              period: live.period ?? lastPeriod.read(periodChoice),
+            }}
+            onChange={(change) =>
+              navigate({
+                search: (prev) => ({
+                  ...prev,
+                  ...('environment' in change
+                    ? { environment: change.environment }
+                    : {}),
+                  ...(change.period ? { period: change.period } : {}),
+                }),
+                replace: true,
+              })
+            }
           />
-        ) : (
-          newIssues && (
-            <Card size="sm">
-              <CardHeader>
-                <CardTitle className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                  {t('releaseDetail.newIssues')}
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                {/* A 404 from this endpoint alone is not grounds for replacing
-                    a release page that already rendered its health cards. */}
-                <LoadFailure
-                  error={newIssues.error}
-                  title={t('releaseDetail.loadNewIssuesFailed')}
-                  notFoundOnMissing={false}
-                />
-              </CardContent>
-            </Card>
-          )
-        )}
-      </div>
+        }
+      />
+
+      {/* The issue page's shape: the release's figures and what it broke
+          in the reading column, its facts in the rail beside it. */}
+      <DetailBody busy={loading}>
+        <DetailMain>
+          {release ? (
+            <ReleaseKpis release={release} project={project} />
+          ) : (
+            <Skeleton className="h-[7.25rem] rounded-2xl" />
+          )}
+          <SessionsPanel read={series} intervalHours={interval} />
+          <NewIssuesPanel
+            projectId={projectId}
+            read={newIssues}
+            issuesHref={issuesHref}
+          />
+        </DetailMain>
+        <DetailRail>
+          <RailBlock title={t('details')}>
+            {release ? (
+              <ReleaseDetails release={release} />
+            ) : (
+              <div className="flex flex-col gap-3">
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-2/3" />
+              </div>
+            )}
+          </RailBlock>
+          <RailBlock title={t('environments')}>
+            <ReleaseEnvironments read={environments} />
+          </RailBlock>
+        </DetailRail>
+      </DetailBody>
     </div>
   );
 }

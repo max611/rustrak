@@ -1,22 +1,41 @@
-use super::span::{insert_span_rows, SpanRow};
-use super::{clamp, clamp_opt, extract_timestamp, is_stale, relay_level, Processor, ProcessorCtx};
+use super::ProcessorCtx;
+use super::span::{SpanRow, encode_span_rows, insert_span_rows, text};
+use crate::db::payload::{Column, Encoder, NO_DATA};
+use crate::digest::performance::Detection;
 use crate::error::{AppError, AppResult};
-use crate::services::gen_ai::{extract_gen_ai_columns, GenAiColumns};
+use crate::models::SpanColumns;
+use crate::protocol::{clamp, extract_timestamp, is_stale, relay_level};
+use crate::services::gen_ai::{GenAiColumns, extract_gen_ai_columns, is_ai_span};
+use crate::services::n_plus_one::Trace;
+use crate::services::web_vitals::{PageVitals, Targets, Vital, event_browser};
 use bytes::Bytes;
 use uuid::Uuid;
 
 pub struct TransactionProcessor;
 
-impl Processor for TransactionProcessor {
-    type Input = Bytes;
-
+impl TransactionProcessor {
     /// Store a transaction payload into the dedicated `transactions` table.
     /// Does NOT create an issue, grouping, or source-map rewrite.
-    async fn process(&self, work: Bytes, ctx: &ProcessorCtx) -> AppResult<()> {
+    pub async fn process(&self, work: Bytes, ctx: &ProcessorCtx) -> AppResult<()> {
+        self.process_and_collect(work, ctx, false).await.map(|_| ())
+    }
+
+    /// [`Self::process`], and with `detect`, what N+1 detection reads of the
+    /// transaction it stored: `None` for a retry already stored, or one with
+    /// too few queries to hold an N+1. Collecting is a copy of the spans;
+    /// the detection itself runs later ([`crate::digest::performance`]).
+    pub async fn process_and_collect(
+        &self,
+        work: Bytes,
+        ctx: &ProcessorCtx,
+        detect: bool,
+    ) -> AppResult<Option<Detection>> {
         // Reject malformed payloads instead of persisting a null-data row.
-        // The ingest route propagates this error so the SDK can retry the envelope.
+        // The pipeline drops just this item (`drop_malformed_item`).
         let mut data: serde_json::Value = serde_json::from_slice(&work)
             .map_err(|e| AppError::Validation(format!("Invalid transaction JSON: {}", e)))?;
+        crate::services::request_normalization::normalize_request(&mut data);
+        ctx.scrub.value(crate::pii::Item::Event, &mut data);
 
         // Relay drops a transaction from before 1970, and removes such spans.
         if is_stale(&data, "timestamp") || is_stale(&data, "start_timestamp") {
@@ -27,6 +46,9 @@ impl Processor for TransactionProcessor {
         if let Some(spans) = data.get_mut("spans").and_then(|s| s.as_array_mut()) {
             spans.retain(|span| !is_stale(span, "start_timestamp") && !is_stale(span, "timestamp"));
         }
+        if !ctx.keep_ai_spans {
+            strip_ai_data(&mut data);
+        }
 
         let timestamp = extract_timestamp(&data, "timestamp").unwrap_or(ctx.ingested_at);
         let start_timestamp = extract_timestamp(&data, "start_timestamp");
@@ -35,6 +57,9 @@ impl Processor for TransactionProcessor {
 
         // Denormalize the trace context (contexts.trace.*) into queryable columns
         // — mirrors Relay, which surfaces op/status/span_id for performance views.
+        if let Some(trace) = data.pointer_mut("/contexts/trace") {
+            default_op(trace);
+        }
         let trace = data.get("contexts").and_then(|c| c.get("trace"));
         let trace_id = trace_str(trace, "trace_id", 64);
         let span_id = trace_str(trace, "span_id", 32);
@@ -66,88 +91,85 @@ impl Processor for TransactionProcessor {
         let release = extract_str(&data, "release", 200);
         let environment = extract_str(&data, "environment", 64);
         let server_name = extract_str(&data, "server_name", 255);
-        let level = data
-            .get("level")
-            .and_then(|v| v.as_str())
-            .and_then(relay_level)
-            .unwrap_or("info");
+        let level = data.get("level").and_then(relay_level).unwrap_or("info");
         let sdk = data.get("sdk").unwrap_or(&serde_json::Value::Null);
         let sdk_name = extract_str(sdk, "name", 255);
         let sdk_version = extract_str(sdk, "version", 255);
 
-        let id = Uuid::new_v4();
+        // Time-ordered: a random id dirties a page of the primary-key index per row.
+        let id = Uuid::now_v7();
 
-        // Parent transaction + its extracted spans are written in one DB
-        // transaction, and a retry with the same event id is a no-op.
-        let mut tx = ctx.pool.begin().await?;
+        // A page load's vitals, the ones Sentry's Web Vitals reads from a
+        // transaction (`span.op:pageload`).
+        // The page load span's attributes: what the vitals were about.
+        let attributes = data
+            .pointer("/contexts/trace/data")
+            .unwrap_or(&serde_json::Value::Null);
+        let vitals = match (op.as_deref(), &span_id) {
+            (Some("pageload"), Some(span_id)) => Some(PageVitals {
+                page: transaction_name.clone(),
+                browser: event_browser(&data),
+                environment: non_empty(&environment).map(str::to_string),
+                release: non_empty(&release).map(str::to_string),
+                trace_id: trace_id.clone(),
+                span_id: span_id.clone(),
+                pageload_span_id: Some(span_id.clone()),
+                transaction_id: Some(id),
+                timestamp,
+                vitals: Vital::from_measurements(&data["measurements"]),
+                targets: Targets::read(attributes, "", None),
+                url: data
+                    .pointer("/request/url")
+                    .and_then(|url| url.as_str())
+                    .map(str::to_string),
+                connection: attributes["effectiveConnectionType"]
+                    .as_str()
+                    .map(str::to_string),
+            }),
+            _ => None,
+        };
 
-        let inserted = sqlx::query(
-            r#"
-            INSERT INTO transactions (
-                id, event_id, project_id,
-                transaction_name,
-                trace_id, span_id, parent_span_id, op, status, source,
-                start_timestamp, timestamp, duration_ms,
-                platform, environment, release, server_name,
-                sdk_name, sdk_version, level,
-                data, remote_addr, ingested_at
-            ) VALUES (
-                $1, $2, $3,
-                $4,
-                $5, $6, $7, $8, $9, $10,
-                $11, $12, $13,
-                $14, $15, $16, $17,
-                $18, $19, $20,
-                $21, $22, $23
-            )
-            ON CONFLICT (project_id, event_id) DO NOTHING
-            "#,
-        )
-        .bind(id)
-        .bind(ctx.event_id)
-        .bind(ctx.project_id)
-        .bind(&transaction_name)
-        .bind(trace_id.as_deref())
-        .bind(span_id.as_deref())
-        .bind(parent_span_id.as_deref())
-        .bind(op.as_deref())
-        .bind(status.as_deref())
-        .bind(source)
-        .bind(start_timestamp)
-        .bind(timestamp)
-        .bind(duration_ms)
-        .bind(&platform)
-        .bind(&environment)
-        .bind(&release)
-        .bind(server_name)
-        .bind(sdk_name)
-        .bind(sdk_version)
-        .bind(level)
-        .bind(sqlx::types::Json(&data))
-        .bind(ctx.remote_addr.as_deref())
-        .bind(ctx.ingested_at)
-        .execute(&mut *tx)
-        .await?;
-
-        if inserted.rows_affected() == 0 {
-            return Ok(());
+        // The spans are stored once, as `spans` rows the transaction endpoint
+        // rebuilds them from. They stay in the payload when there are none
+        // (`[]` has no row to come back from) or one is not
+        // `SpanColumns::compactable`.
+        let mut spans = data.as_object_mut().and_then(|d| d.remove("spans"));
+        // Before the payload keeps them or the rows take them, so both agree.
+        if let Some(serde_json::Value::Array(spans)) = &mut spans {
+            spans.iter_mut().for_each(default_op);
         }
+        let apart = matches!(&spans, Some(serde_json::Value::Array(s))
+            if !s.is_empty() && s.iter().all(SpanColumns::compactable));
+        if let (false, Some(spans)) = (apart, &spans) {
+            data["spans"] = spans.clone();
+        }
+
+        // Everything is encoded before the write's transaction begins:
+        // nothing is read or compressed under SQLite's write lock. The
+        // payload is taken before the AI root below normalizes its copy.
+        let payload = Encoder::current(&ctx.pool, Column::Transactions)
+            .await?
+            .encode(data.to_string().as_bytes());
 
         // Extract each span into the indexed `spans` table. Mirrors Relay's span
         // extraction (DataCategory::SpanIndexed): individually queryable rows
         // linked to the parent transaction. A span inherits the transaction's
-        // trace_id when it doesn't carry its own. The parent transaction was
-        // already serialized above, so the spans can be moved out of `data`.
-        let spans = data
-            .get_mut("spans")
-            .and_then(|s| s.as_array_mut())
-            .map(std::mem::take)
-            .unwrap_or_default();
+        // trace_id when it doesn't carry its own.
+        let spans = match spans {
+            Some(serde_json::Value::Array(spans)) => spans,
+            _ => Vec::new(),
+        };
+        // Before the rows take the spans.
+        let trace = detect
+            .then(|| Trace::from_transaction(&data, &spans))
+            .flatten();
         let mut rows: Vec<SpanRow> = spans
             .into_iter()
-            .map(|span| {
+            .enumerate()
+            .map(|(position, span)| {
                 span_row(
                     span,
+                    position,
                     id,
                     trace_id.as_deref(),
                     non_empty(&platform),
@@ -197,6 +219,8 @@ impl Processor for TransactionProcessor {
                     gen_ai,
                     parent_span_id: parent_span_id.clone(),
                     description: Some(transaction_name.clone()),
+                    description_id: None,
+                    query_shape: None,
                     status: status.clone(),
                     // The root is its own segment.
                     segment_id: Some(root_span_id.clone()),
@@ -216,100 +240,160 @@ impl Processor for TransactionProcessor {
             }
         }
 
+        let rows = encode_span_rows(&ctx.pool, ctx.project_id, ctx.keep_ai_spans, rows).await?;
+
+        // Parent transaction + its extracted spans are written in one DB
+        // transaction, and a retry with the same event id is a no-op.
+        let mut tx = ctx.pool.begin().await?;
+
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO transactions (
+                id, event_id, project_id,
+                transaction_name,
+                trace_id, span_id, parent_span_id, op, status, source,
+                start_timestamp, timestamp, duration_ms,
+                platform, environment, release, server_name,
+                sdk_name, sdk_version, level,
+                data, payload, remote_addr, ingested_at
+            ) VALUES (
+                $1, $2, $3,
+                $4,
+                $5, $6, $7, $8, $9, $10,
+                $11, $12, $13,
+                $14, $15, $16, $17,
+                $18, $19, $20,
+                $21, $22, $23, $24
+            )
+            ON CONFLICT (project_id, event_id) DO NOTHING
+            "#,
+        )
+        .bind(id)
+        .bind(ctx.event_id)
+        .bind(ctx.project_id)
+        .bind(&transaction_name)
+        .bind(trace_id.as_deref())
+        .bind(span_id.as_deref())
+        .bind(parent_span_id.as_deref())
+        .bind(op.as_deref())
+        .bind(status.as_deref())
+        .bind(source)
+        .bind(start_timestamp)
+        .bind(timestamp)
+        .bind(duration_ms)
+        .bind(&platform)
+        .bind(&environment)
+        .bind(&release)
+        .bind(server_name)
+        .bind(sdk_name)
+        .bind(sdk_version)
+        .bind(level)
+        .bind(NO_DATA)
+        .bind(payload)
+        .bind(ctx.remote_addr.as_deref())
+        .bind(ctx.ingested_at)
+        .execute(&mut *tx)
+        .await?;
+
+        if inserted.rows_affected() == 0 {
+            return Ok(None);
+        }
+
         insert_span_rows(&mut tx, ctx.project_id, rows).await?;
+        if let Some(vitals) = vitals {
+            vitals.insert(&mut tx, ctx.project_id).await?;
+        }
 
         tx.commit().await?;
 
-        Ok(())
+        Ok(trace.map(|trace| Detection {
+            project_id: ctx.project_id,
+            transaction_id: id,
+            event_id: ctx.event_id,
+            transaction: transaction_name,
+            timestamp,
+            duration_ms,
+            platform,
+            environment,
+            release,
+            trace_id,
+            ingested_at: ctx.ingested_at,
+            trace,
+        }))
     }
 }
 
-/// The `spans` row for one child of a transaction. Takes the span by value:
-/// gen_ai normalization mutates its `data` attributes bag, which is stored.
+/// With agents off, the AI spans and an AI root's attributes are left out of
+/// the stored payload too: the `spans` rows are not the only copy, and the
+/// transaction endpoint returns this one.
+fn strip_ai_data(data: &mut serde_json::Value) {
+    let ai = |span: &serde_json::Value| {
+        is_ai_span(
+            span.get("data").unwrap_or(&serde_json::Value::Null),
+            span.get("op").and_then(|op| op.as_str()),
+        )
+    };
+    if let Some(spans) = data.get_mut("spans").and_then(|s| s.as_array_mut()) {
+        spans.retain(|span| !ai(span));
+    }
+    if let Some(trace) = data.pointer_mut("/contexts/trace")
+        && ai(trace)
+        && let Some(trace) = trace.as_object_mut()
+    {
+        trace.remove("data");
+    }
+}
+
+/// A transaction's child span. It carries its own trace_id only rarely and
+/// inherits the transaction's. `spans.platform/release/environment` come from
+/// the transaction: the agents dashboard filters `spans` directly, so leaving
+/// them NULL would drop every transaction-embedded AI span from an
+/// environment-filtered view.
 fn span_row(
-    mut span: serde_json::Value,
+    span: serde_json::Value,
+    position: usize,
     transaction_id: Uuid,
     txn_trace_id: Option<&str>,
-    // The parent transaction's scope. `spans.platform/release/environment`
-    // were originally documented as "standalone spans only, a child inherits
-    // from its transaction row" — true for a JOIN, but the agents dashboard
-    // filters `spans` directly, so leaving them NULL drops every
-    // transaction-embedded AI span from an environment-filtered view.
     platform: Option<&str>,
     release: Option<&str>,
     environment: Option<&str>,
 ) -> SpanRow {
-    let span_id = trace_str(Some(&span), "span_id", 32);
-    let parent_span_id = trace_str(Some(&span), "parent_span_id", 32);
-    // Relay: span `op` max_chars = 128. `description` is TEXT.
-    let op = trace_str(Some(&span), "op", 128);
-    let description = span
-        .get("description")
-        .and_then(|v| v.as_str())
+    let mut row = SpanRow::from_span(span, position);
+    row.transaction_id = Some(transaction_id);
+    row.trace_id = row.trace_id.or_else(|| txn_trace_id.map(str::to_string));
+    // The transaction's scope is read from the transaction
+    // (`span_scope!`), not repeated on each of its spans. An AI span keeps
+    // a copy: the agents pages filter `spans` by environment, through
+    // indexes that hold it. A database query keeps the environment, for
+    // the same reason on the Queries tab.
+    // Any other span keeps none, not even one it names itself: a span in
+    // a transaction is of that transaction's, as it was when each was
+    // stamped with it, and as Relay makes its platform.
+    let own = row.is_ai();
+    row.platform = platform.filter(|_| own).map(str::to_string);
+    row.release = release.filter(|_| own).map(str::to_string);
+    row.environment = environment
+        .filter(|_| own || row.query_shape.is_some())
         .map(str::to_string);
-    let status = trace_str(Some(&span), "status", 32);
-    let segment_id = trace_str(Some(&span), "segment_id", 32);
-    let is_segment = span
-        .get("is_segment")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    row
+}
 
-    // A span carries its own trace_id only rarely; inherit the transaction's.
-    let trace_id =
-        trace_str(Some(&span), "trace_id", 64).or_else(|| txn_trace_id.map(str::to_string));
-
-    let start_timestamp = extract_timestamp(&span, "start_timestamp");
-    let timestamp = extract_timestamp(&span, "timestamp");
-    let duration_ms = match (start_timestamp, timestamp) {
-        (Some(st), Some(ts)) => (ts - st)
-            .num_microseconds()
-            .map(|us| (us as f64 / 1000.0).max(0.0)),
-        _ => None,
-    };
-    // Relay's exclusive_time is already in milliseconds.
-    let exclusive_time_ms = span.get("exclusive_time").and_then(|v| v.as_f64());
-
-    let tags = span.get("tags").cloned();
-
-    // gen_ai.* normalization, on the span's own `data` attributes bag —
-    // same shared function `SpanProcessor` calls for standalone spans, so
-    // a transaction-embedded LLM-call child span is normalized identically.
-    let gen_ai = match span.get_mut("data") {
-        Some(span_data) => extract_gen_ai_columns(span_data, op.as_deref()),
-        None => GenAiColumns::default(),
-    };
-
-    SpanRow {
-        transaction_id: Some(transaction_id),
-        span_id,
-        trace_id,
-        start_timestamp,
-        timestamp,
-        duration_ms,
-        exclusive_time_ms,
-        op,
-        gen_ai,
-        parent_span_id,
-        description,
-        status,
-        segment_id,
-        is_segment,
-        platform: platform.map(str::to_string),
-        release: release.map(str::to_string),
-        environment: environment.map(str::to_string),
-        tags,
-        data: span,
+/// Gives a span or trace context with no `op` the one Relay gives it,
+/// `"default"` (relay-event-normalization/src/transactions/processor.rs).
+/// No `op` is an absent key, a null or a value that is not a string, which
+/// Relay's parser empties; an empty string is an `op`.
+fn default_op(span: &mut serde_json::Value) {
+    if let Some(span) = span.as_object_mut()
+        && !span.get("op").is_some_and(|op| op.is_string())
+    {
+        span.insert("op".to_string(), "default".into());
     }
 }
 
 /// Extracts a top-level string field from the payload, defaulting to empty.
 /// `None` for the empty string `extract_str` returns when a field is absent.
 fn non_empty(value: &str) -> Option<&str> {
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
+    if value.is_empty() { None } else { Some(value) }
 }
 
 fn extract_str(data: &serde_json::Value, key: &str, max_chars: usize) -> String {
@@ -323,11 +407,5 @@ fn extract_str(data: &serde_json::Value, key: &str, max_chars: usize) -> String 
 /// Returns `None` for a missing trace, missing key, or non-string value —
 /// so the column stays NULL rather than storing `""`.
 fn trace_str(trace: Option<&serde_json::Value>, key: &str, max_chars: usize) -> Option<String> {
-    clamp_opt(
-        trace
-            .and_then(|t| t.get(key))
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-        max_chars,
-    )
+    trace.and_then(|t| text(t, key, max_chars))
 }

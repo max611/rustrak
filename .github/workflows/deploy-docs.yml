@@ -44,6 +44,8 @@ jobs:
   # bump. Only a changed version field means a docs release, so confirm it here
   # rather than deploying on every edit to that file.
   changed:
+    # Only for the original project: a fork has no credentials for it.
+    if: github.repository == 'rustrak/rustrak'
     runs-on: ubuntu-latest
     outputs:
       deploy: ${{ steps.check.outputs.deploy }}
@@ -105,13 +107,12 @@ jobs:
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 24
+          node-version-file: .nvmrc
 
       - run: pnpm install --frozen-lockfile
 
-      # The API reference renders this at build time from apps/docs/public/.
-      - name: Copy OpenAPI spec into docs
-        run: cp apps/server/openapi.json apps/docs/public/openapi.json
+      # Mermaid diagrams are drawn to SVG at build time in a headless browser.
+      - run: pnpm --filter docs exec playwright install --with-deps chromium
 
       - name: Build docs
         run: pnpm build:docs
@@ -119,8 +120,23 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: apps/docs/out
+          path: apps/docs/dist
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      # Tell Bing, Yandex and the other IndexNow engines what the site now holds,
+      # instead of waiting for their next crawl. Bing's index is also what
+      # ChatGPT and Copilot search. Google does not take IndexNow; it reads the
+      # sitemap. The key is public by design: it is the file named after it in
+      # apps/docs/public/. A failed ping must never fail a deploy that worked.
+      - name: Ping IndexNow
+        continue-on-error: true
+        run: |
+          KEY=$(ls apps/docs/public | sed -nE 's/^([0-9a-f]{32})\.txt$/\1/p')
+          URLS=$(grep -o '<loc>[^<]*' apps/docs/dist/sitemap.xml | sed 's/<loc>//' | jq -R . | jq -sc .)
+          curl -fsS -X POST https://api.indexnow.org/indexnow \
+            -H 'Content-Type: application/json; charset=utf-8' \
+            -d "{\"host\":\"rustrak.dev\",\"key\":\"$KEY\",\"urlList\":$URLS}" \
+            -w '\nIndexNow: HTTP %{http_code}\n'

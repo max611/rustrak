@@ -1,212 +1,288 @@
-import type {
-  OffsetPaginatedResponse,
-  Result,
-  RustrakError,
-  Span,
-} from '@rustrak/client';
-import { Ok } from '@rustrak/client';
+import {
+  SegmentedControl,
+  SegmentedItem,
+  Skeleton,
+  Waterfall,
+} from '@rustrak/ui';
+import { noop, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute, notFound } from '@tanstack/react-router';
-import { ArrowLeft } from 'lucide-react';
-import { useTranslations } from 'use-intl';
-import { getSpan, listSpans } from '@/features/agent-trace/api/queries';
+import type { ReactNode } from 'react';
+import { useFormatter, useLocale } from 'use-intl';
+import { agentQueries } from '@/features/agent-trace/api/queries';
+import { conversationHref } from '@/features/agent-trace/model/conversation';
 import {
   resolveSelectedSpan,
   summarizeTrace,
+  waterfallSpans,
 } from '@/features/agent-trace/model/trace-summary';
-import { AgentTraceWaterfall } from '@/features/agent-trace/ui/components/agent-trace-waterfall';
+import { AgentGraphView } from '@/features/agent-trace/ui/components/agent-graph';
 import { SpanDetailPane } from '@/features/agent-trace/ui/components/span-detail-pane';
-import { TraceSummaryBadges } from '@/features/agent-trace/ui/components/trace-summary-badges';
-import { getProject } from '@/features/project/api/queries';
-import { translator } from '@/shared/i18n/intl';
-import { loadAll } from '@/shared/lib/results';
-import { searchString } from '@/shared/lib/search-params';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { searchOneOf, searchString } from '@/shared/lib/search-params';
 import { Link } from '@/shared/ui/components/link';
-import { LoadFailure } from '@/shared/ui/components/load-failure';
-
-const PER_PAGE = 100;
-
-/**
- * A trace can hold more spans than one page: the totals and the waterfall are
- * only correct over the whole trace, so pull the remaining pages too.
- */
-async function collectAllSpans(
-  projectId: number,
-  traceId: string,
-  firstPage: OffsetPaginatedResponse<Span>,
-): Promise<Result<Span[], RustrakError>> {
-  if (firstPage.total_pages <= 1) {
-    return Ok(firstPage.items);
-  }
-
-  const rest = await Promise.all(
-    Array.from({ length: firstPage.total_pages - 1 }, (_, i) =>
-      listSpans(projectId, {
-        trace_id: traceId,
-        per_page: PER_PAGE,
-        page: i + 2,
-      }),
-    ),
-  );
-
-  const spans = [...firstPage.items];
-
-  for (const page of rest) {
-    // A missing page is not an empty page: the waterfall's timings are only
-    // correct over the whole trace, so a partial set would draw a plausible
-    // and wrong picture.
-    if (!page.success) {
-      return page;
-    }
-    spans.push(...page.data.items);
-  }
-
-  return Ok(spans);
-}
-
-function _formatDuration(ms: number | null): string {
-  if (ms == null) return '—';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  return `${(ms / 1000).toFixed(2)}s`;
-}
+import { PageLoading } from '@/shared/ui/components/page-loading';
+import { useDuration } from '@/shared/ui/hooks/use-duration';
+import { usePageTrail } from '@/shared/ui/hooks/use-page-trail';
 
 export const Route = createFileRoute(
   '/_authenticated/projects/$id/agents/$traceId',
 )({
   validateSearch: (search: Record<string, unknown>) => ({
     span: searchString(search.span),
+    view: searchOneOf(search.view, ['graph'] as const),
   }),
   loaderDeps: ({ search }) => ({ span: search.span }),
-  loader: async ({ params, deps }) => {
-    const projectId = Number.parseInt(params.id, 10);
-    const { traceId } = params;
-
-    const loaded = await loadAll([
-      getProject(projectId),
-      listSpans(projectId, { trace_id: traceId, per_page: PER_PAGE }),
-    ]);
-
-    if (!loaded.success) return { failure: loaded.error, trace: null };
-
-    const collected = await collectAllSpans(projectId, traceId, loaded.data[1]);
-
-    if (!collected.success) return { failure: collected.error, trace: null };
-
-    const spans = collected.data;
-
-    if (spans.length === 0) throw notFound();
-
-    const { selectedSpanId, requestedMissing } = resolveSelectedSpan(
-      spans,
-      deps.span,
+  // The trace is the page. A span named in the address is started beside
+  // it; the default one is chosen from the spans, so it is started as soon
+  // as they land rather than once the page has rendered them.
+  loader: ({ context: { queryClient }, params, deps }) => {
+    const projectId = params.id;
+    const span = (spanId: string) =>
+      queryClient.query(agentQueries.span(projectId, spanId));
+    const trace = queryClient.query(
+      agentQueries.trace(projectId, params.traceId),
     );
-
-    // Only the selected span: attributes are the one part of a span that is
-    // never trimmed server-side, so they are pulled one at a time.
-    const selected =
-      selectedSpanId != null ? await getSpan(projectId, selectedSpanId) : null;
-
-    return {
-      failure: null,
-      trace: {
-        spans,
-        summary: summarizeTrace(spans),
-        selectedSpanId,
-        requestedMissing,
-        selected,
-      },
-    };
+    if (deps.span != null) {
+      void span(deps.span).catch(noop);
+      void trace.catch(noop);
+    } else {
+      void trace
+        .then((spans) => {
+          const { selectedSpanId } = resolveSelectedSpan(spans, undefined);
+          if (selectedSpanId) void span(selectedSpanId).catch(noop);
+        })
+        .catch(noop);
+    }
   },
-  head: ({ params }) => {
-    const t = translator('projectPages');
-    return {
-      meta: [{ title: t('trace.meta.title', { traceId: params.traceId }) }],
-    };
-  },
+  pendingComponent: AgentTraceLoading,
   component: AgentTraceDetailPage,
 });
 
 function AgentTraceDetailPage() {
   const t = useTranslations('projectPages');
-  const { id, traceId } = Route.useParams();
-  const { failure, trace } = Route.useLoaderData();
-  const projectId = Number.parseInt(id, 10);
-
-  if (failure !== null || trace === null) {
-    return (
-      <LoadFailure
-        error={
-          failure ?? {
-            kind: 'unknown',
-            message: t('trace.loadFailed'),
-          }
-        }
-        title={t('trace.loadFailed')}
-      />
-    );
-  }
-
-  const { spans, summary, selectedSpanId, requestedMissing, selected } = trace;
+  const { id: projectId, traceId } = Route.useParams();
+  const view = Route.useSearch({ select: (search) => search.view });
+  const tAgents = useTranslations('agents');
+  const tCommon = useTranslations('common');
+  const locale = useLocale();
+  const duration = useDuration();
+  const format = useFormatter();
+  const navigate = Route.useNavigate();
+  const spanParam = Route.useSearch({ select: (search) => search.span });
+  usePageTrail([{ label: traceId.slice(0, 8), mono: true }]);
+  const { data: spans } = useSuspenseQuery(
+    agentQueries.trace(projectId, traceId),
+  );
+  if (spans.length === 0) throw notFound();
+  const summary = summarizeTrace(spans);
+  const { selectedSpanId, requestedMissing } = resolveSelectedSpan(
+    spans,
+    spanParam,
+  );
+  const selected = useQuery({
+    ...agentQueries.span(projectId, selectedSpanId ?? ''),
+    enabled: selectedSpanId != null,
+  });
+  const conversation = spans.find(
+    (span) => span.gen_ai_conversation_id,
+  )?.gen_ai_conversation_id;
+  // In the order they ran: a handoff reads left to right.
+  const agents = [
+    ...new Set(
+      [...spans]
+        .sort((a, b) =>
+          (a.start_timestamp ?? '').localeCompare(b.start_timestamp ?? ''),
+        )
+        .flatMap((span) =>
+          span.gen_ai_agent_name ? [span.gen_ai_agent_name] : [],
+        ),
+    ),
+  ];
+  const facts: [string, ReactNode][] = [
+    [
+      tAgents('columns.duration'),
+      summary.duration == null ? '—' : duration(summary.duration),
+    ],
+    [tAgents('columns.llmCalls'), format.number(summary.llmCallCount)],
+    [tAgents('columns.tools'), format.number(summary.toolCallCount)],
+    [tAgents('columns.tokens'), format.number(summary.totalTokens)],
+    [
+      tAgents('columns.errors'),
+      <span
+        className={summary.errorCount > 0 ? 'text-sev-error-fg' : undefined}
+      >
+        {format.number(summary.errorCount)}
+      </span>,
+    ],
+    [
+      tAgents('columns.started'),
+      summary.startedAt == null
+        ? '—'
+        : format.dateTime(new Date(summary.startedAt), 'precise'),
+    ],
+  ];
 
   return (
-    <div className="flex flex-col h-[calc(100vh-64px)]">
-      <div className="shrink-0 w-full px-4 md:px-8 py-4 md:py-6 border-b">
-        <Link
-          href={`/projects/${projectId}/agents`}
-          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors mb-3"
-        >
-          <ArrowLeft className="size-4" />
-          {t('trace.backLink')}
-        </Link>
-        <h1 className="font-mono text-lg font-semibold break-all">
-          {summary.agentName || t('trace.unnamed')}
-        </h1>
-        <TraceSummaryBadges summary={summary} />
-
-        <p className="mt-1 text-xs text-muted-foreground font-mono truncate">
-          {traceId}
-        </p>
-      </div>
-
-      {/* Two panes on a wide screen, stacked on a narrow one. The details
-          panel scrolls independently: a long prompt must not push the
-          waterfall out of view, since reading them side by side is the point. */}
-      <div className="flex-1 min-h-0 w-full px-4 md:px-8 py-4 md:py-6 flex flex-col lg:flex-row gap-4 overflow-auto lg:overflow-hidden">
-        {/* min-w-0 lets this pane shrink below its content's intrinsic width —
-    without it a long span label makes the pane grow and push the details
-    panel out of the clipped container instead of truncating. */}
-        <section className="rounded-lg border flex flex-col min-h-0 min-w-0 lg:flex-1">
-          <div className="border-b px-4 py-2.5 flex items-center justify-between shrink-0">
-            <h2 className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-              {t('trace.spans')}
-            </h2>
-            <span className="text-xs text-muted-foreground">
-              {t('spanCount', { count: spans.length })}
+    <div className="flex h-full flex-col">
+      <title>{t('trace.meta.title', { traceId })}</title>
+      <header className="shrink-0 border-border-divider border-b px-page-gutter pt-6 pb-5">
+        <div className="flex min-w-0 flex-col gap-3">
+          <div className="flex min-w-0 flex-col gap-1">
+            <h1 className="break-words text-fg text-page-title">
+              {agents.length ? agents.join(' → ') : t('trace.unnamed')}
+            </h1>
+            <span className="truncate font-mono text-fg-subtle text-mono-sm">
+              {traceId}
             </span>
           </div>
-          <div className="p-3 lg:overflow-auto">
-            <AgentTraceWaterfall
-              spans={spans}
-              projectId={projectId}
-              traceId={traceId}
-              selectedSpanId={selectedSpanId}
-            />
-          </div>
-        </section>
+          <dl className="flex flex-wrap gap-x-6 gap-y-2 text-meta">
+            {facts.map(([label, value]) => (
+              <div key={label} className="flex items-baseline gap-1.5">
+                <dt className="text-fg-subtle">{label}</dt>
+                <dd className="text-fg tabular-nums">{value}</dd>
+              </div>
+            ))}
+            {summary.models.length ? (
+              <div className="flex items-baseline gap-1.5">
+                <dt className="text-fg-subtle">{tAgents('trace.models')}</dt>
+                <dd className="font-mono text-fg text-mono-sm">
+                  {summary.models.join(', ')}
+                </dd>
+              </div>
+            ) : null}
+            {conversation ? (
+              <div className="flex items-baseline gap-1.5">
+                <dt className="text-fg-subtle">
+                  {tAgents('trace.conversation')}
+                </dt>
+                <dd>
+                  <Link
+                    href={conversationHref(projectId, conversation)}
+                    className="font-mono text-fg-secondary text-mono-sm hover:text-fg hover:underline"
+                  >
+                    {conversation}
+                  </Link>
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+        </div>
+      </header>
 
-        <section className="rounded-lg border flex flex-col min-h-0 lg:w-[480px] lg:shrink-0">
-          <div className="border-b px-4 py-2.5 shrink-0">
-            <h2 className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-              {t('trace.spanDetail')}
-            </h2>
+      {/* Two panes on a wide screen, stacked on a narrow one. The detail
+          scrolls on its own: a long prompt must not push the waterfall out of
+          view, since reading them side by side is the point. */}
+      <div className="flex min-h-0 flex-1 max-lg:flex-col max-lg:overflow-y-auto">
+        <main className="min-w-0 flex-1 lg:overflow-y-auto">
+          <div className="px-page-gutter pt-5 pb-8">
+            <section className="flex min-w-0 flex-col rounded-2xl border border-border-subtle bg-surface">
+              <header className="flex items-center justify-between gap-3 px-5 pt-4 pb-3">
+                <div className="flex items-baseline gap-3">
+                  <h2 className="text-card-title text-fg">
+                    {t('trace.spans')}
+                  </h2>
+                  <span className="text-fg-subtle text-meta">
+                    {t('spanCount', { count: spans.length })}
+                  </span>
+                </div>
+                <SegmentedControl
+                  aria-label={tAgents('graph.viewLabel')}
+                  value={view ?? 'waterfall'}
+                  onValueChange={(next) =>
+                    navigate({
+                      search: (prev) => ({
+                        ...prev,
+                        view: next === 'graph' ? 'graph' : undefined,
+                      }),
+                      replace: true,
+                      resetScroll: false,
+                    })
+                  }
+                >
+                  <SegmentedItem value="waterfall">
+                    {tAgents('graph.waterfall')}
+                  </SegmentedItem>
+                  <SegmentedItem value="graph">
+                    {tAgents('graph.graph')}
+                  </SegmentedItem>
+                </SegmentedControl>
+              </header>
+              {view === 'graph' ? (
+                <AgentGraphView spans={spans} />
+              ) : (
+                <Waterfall
+                  locale={locale}
+                  unfinishedLabel={tCommon('unfinished')}
+                  noSpansLabel={tCommon('noSpans')}
+                  noSpansHint={tCommon('noSpansHint')}
+                  resizeLabel={tCommon('resizeNameColumn')}
+                  spans={waterfallSpans(spans)}
+                  selectedId={selectedSpanId ?? null}
+                  onSelect={(span) =>
+                    navigate({
+                      search: (prev) => ({ ...prev, span: span?.id }),
+                      replace: true,
+                      resetScroll: false,
+                    })
+                  }
+                  label={tAgents('trace.waterfallOf', { traceId })}
+                />
+              )}
+            </section>
           </div>
-          <div className="p-4 lg:overflow-auto">
+        </main>
+        <aside className="border-border-divider bg-panel max-lg:border-t lg:w-[30rem] lg:shrink-0 lg:overflow-y-auto lg:border-l xl:w-[34rem]">
+          <div className="px-5 py-5">
             <SpanDetailPane
-              selected={selected}
+              selected={selectedSpanId == null ? null : selected}
               requestedMissing={requestedMissing}
             />
           </div>
-        </section>
+        </aside>
       </div>
     </div>
+  );
+}
+
+/**
+ * The trace's header and panes, with its agents, totals and spans still to
+ * come. The id is the address's, so it is real already.
+ */
+function AgentTraceLoading() {
+  const t = useTranslations('projectPages');
+  const { traceId } = Route.useParams();
+  return (
+    <PageLoading>
+      <div className="flex h-full flex-col">
+        <title>{t('trace.meta.title', { traceId })}</title>
+        <header className="shrink-0 border-border-divider border-b px-page-gutter pt-6 pb-5">
+          <div className="flex min-w-0 flex-col gap-3">
+            <div className="flex min-w-0 flex-col gap-1">
+              <Skeleton className="h-8 w-72" />
+              <span className="truncate font-mono text-fg-subtle text-mono-sm">
+                {traceId}
+              </span>
+            </div>
+            <Skeleton className="h-4 w-96 max-w-full" />
+          </div>
+        </header>
+        <div className="flex min-h-0 flex-1 max-lg:flex-col max-lg:overflow-y-auto">
+          <main className="min-w-0 flex-1 lg:overflow-y-auto">
+            <div className="px-page-gutter pt-5 pb-8">
+              <section className="flex min-w-0 flex-col gap-3 rounded-2xl border border-border-subtle bg-surface px-5 pt-4 pb-5">
+                <h2 className="text-card-title text-fg">{t('trace.spans')}</h2>
+                <Skeleton className="h-64 w-full" />
+              </section>
+            </div>
+          </main>
+          <aside className="border-border-divider bg-panel max-lg:border-t lg:w-[30rem] lg:shrink-0 lg:border-l xl:w-[34rem]">
+            <div className="flex flex-col gap-3 px-5 py-5">
+              <Skeleton className="h-6 w-48" />
+              <Skeleton className="h-40 w-full" />
+            </div>
+          </aside>
+        </div>
+      </div>
+    </PageLoading>
   );
 }

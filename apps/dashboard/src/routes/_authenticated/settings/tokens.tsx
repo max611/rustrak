@@ -1,70 +1,87 @@
+import {
+  ExternalLinkIcon,
+  SettingSection,
+  SettingsHeader,
+  SettingsListSkeleton,
+} from '@rustrak/ui';
+import { noop, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { BookOpen, ExternalLink } from 'lucide-react';
-import { useTranslations } from 'use-intl';
-import { listTokens } from '@/features/token/api/queries';
+import { projectQueries } from '@/features/project/api/queries';
+import { tokenQueries } from '@/features/token/api/queries';
 import { TokensList } from '@/features/token/ui/components/tokens-list/tokens-list';
-import { translator } from '@/shared/i18n/intl';
-import { Link } from '@/shared/ui/components/link';
-import { LoadFailure } from '@/shared/ui/components/load-failure';
+import { accessQueries } from '@/shared/api/permissions';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { editorCatalog } from '@/shared/lib/permission-matrix';
+import { PageLoading } from '@/shared/ui/components/page-loading';
+import { usePermissions } from '@/shared/ui/hooks/use-permissions';
+
+const projectsToPick = projectQueries.picker();
 
 export const Route = createFileRoute('/_authenticated/settings/tokens')({
-  head: () => {
-    const t = translator('settings');
-    return {
-      meta: [
-        { title: t('tokens.meta.title') },
-        { name: 'description', content: t('tokens.meta.description') },
-      ],
-    };
+  loader: ({ context: { queryClient } }) => {
+    void queryClient.query(tokenQueries.list()).catch(noop);
+    void queryClient.query(accessQueries.catalog()).catch(noop);
+    void queryClient.query(accessQueries.me()).catch(noop);
+    void queryClient.query(projectsToPick).catch(noop);
   },
-  loader: () => listTokens(),
+  pendingComponent: TokensLoading,
   component: TokensPage,
 });
 
 function TokensPage() {
   const t = useTranslations('settings');
-  const tokens = Route.useLoaderData();
-
-  if (!tokens.success) {
-    return (
-      <LoadFailure
-        error={tokens.error}
-        title={t('tokens.loadFailed')}
-        notFoundOnMissing={false}
-      />
-    );
-  }
+  const { data: tokens } = useSuspenseQuery(tokenQueries.list());
+  const canCreate = usePermissions().can('api-tokens', 'create');
+  // These only feed the new-token dialog: their failure must not take the list.
+  const { data: catalog } = useQuery(accessQueries.catalog());
+  // ponytail: the first 100 projects; past that a token is bound by the API.
+  const { data: projects } = useQuery(projectsToPick);
 
   return (
     <>
-      <div className="mb-6 md:mb-8">
-        <h1 className="text-xl md:text-2xl font-extrabold tracking-tight">
-          {t('tokens.title')}
-        </h1>
-        <p className="text-muted-foreground mt-1">{t('tokens.subtitle')}</p>
-      </div>
-
-      <Link
-        href="https://rustrak.github.io/rustrak/api-reference"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="mb-6 flex items-center gap-4 rounded-lg border bg-card px-5 py-4 transition-colors hover:bg-accent group"
-      >
-        <div className="flex size-10 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
-          <BookOpen className="size-5" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold leading-none">
-            {t('tokens.apiReference')}
+      <title>{t('tokens.meta.title')}</title>
+      <TokensList
+        tokens={tokens}
+        canCreate={canCreate}
+        catalog={catalog ? editorCatalog(catalog) : []}
+        projects={projects?.items ?? []}
+        title={t('tokens.title')}
+        subtitle={t('tokens.subtitle')}
+        footer={
+          <p className="mt-3 text-meta text-fg-subtle">
+            {t('tokens.apiReferenceDescription')}{' '}
+            <a
+              href="https://rustrak.dev/api-reference"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-fg-brand hover:underline"
+            >
+              {t('tokens.apiReference')}
+              <ExternalLinkIcon size="sm" aria-hidden="true" />
+            </a>
           </p>
-          <p className="text-muted-foreground mt-1 text-xs">
-            {t('tokens.apiReferenceDescription')}
-          </p>
-        </div>
-        <ExternalLink className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
-      </Link>
-
-      <TokensList initialTokens={tokens.data} />
+        }
+      />
     </>
+  );
+}
+
+function TokensLoading() {
+  const t = useTranslations('settings');
+  const tTokens = useTranslations('tokens');
+  return (
+    <PageLoading>
+      <title>{t('tokens.meta.title')}</title>
+      <SettingsHeader
+        title={t('tokens.title')}
+        description={t('tokens.subtitle')}
+      />
+      <SettingSection
+        title={tTokens('list.title')}
+        description={tTokens('list.description')}
+      >
+        <SettingsListSkeleton />
+      </SettingSection>
+    </PageLoading>
   );
 }

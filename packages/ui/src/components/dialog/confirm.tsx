@@ -1,13 +1,6 @@
 import { type ReactNode, useState } from 'react';
 import { Button } from '../button/button';
 import { Field, FieldLabel } from '../field/field';
-import type { IconComponent } from '../icon/icon';
-import {
-  DeleteIcon,
-  InfoIcon,
-  OkIcon,
-  WarningIcon,
-} from '../icon/icon-catalog';
 import { Input } from '../input/input';
 import {
   DialogBody,
@@ -28,68 +21,74 @@ import { createDialog } from './dialog-store';
  * -- is written with `createDialog`.
  */
 
-export interface ConfirmOptions {
+interface ConfirmBaseOptions {
   /** What will happen, subject included: "Delete the RUSTRAK-1042 issue". */
   title: string;
   /** What it takes with it and what can be recovered. This is what is read. */
   description?: ReactNode;
-  /** The disc's colour and icon. Red only when something is destroyed. */
+  /** Red only when something is destroyed: it colours the action. */
   tone?: DialogTone;
-  icon?: IconComponent;
   /** The action's label, in the title's own verb: "Delete". */
   confirmLabel?: string;
   cancelLabel?: string;
   /** What must be reviewed before deciding: figures, checks. */
   details?: ReactNode;
-  /**
-   * A word that must be typed to unlock the action. Only for what has no way
-   * back -- deleting a project, purging events --: it forces reading, which
-   * is the point.
-   */
-  phrase?: string;
 }
 
-const TONE_ICONS: Record<DialogTone, IconComponent> = {
-  brand: InfoIcon,
-  success: OkIcon,
-  warning: WarningIcon,
-  danger: DeleteIcon,
-};
+/**
+ * A word that must be typed to unlock the action. Only for what has no way
+ * back -- deleting a project, purging events --: it forces reading, which is
+ * the point. It comes with the words that ask for it, in the app's language.
+ */
+type ConfirmPhraseOptions =
+  | { phrase?: undefined; phraseLabel?: never; charactersLeft?: never }
+  | {
+      phrase: string;
+      /** The box's label, given the phrase drawn in mono: "Type {phrase} to continue". */
+      phraseLabel: (phrase: ReactNode) => ReactNode;
+      /** The footer's countdown while locked: "3 characters left". */
+      charactersLeft: (count: number) => string;
+    };
 
-function ConfirmContent({
-  title,
-  description,
-  tone = 'danger',
-  icon,
-  confirmLabel = 'Confirm',
-  cancelLabel = 'Cancel',
-  details,
-  phrase,
-  close,
-}: ConfirmOptions & { close: (result?: boolean) => void }) {
+export type ConfirmOptions = ConfirmBaseOptions & ConfirmPhraseOptions;
+
+function ConfirmContent(
+  options: ConfirmOptions & { close: (result?: boolean) => void },
+) {
+  const {
+    title,
+    description,
+    tone = 'danger',
+    confirmLabel = 'Confirm',
+    cancelLabel = 'Cancel',
+    details,
+    close,
+  } = options;
   const [typed, setTyped] = useState('');
-  const locked = !!phrase && typed.trim() !== phrase;
-  const remaining = phrase == null ? 0 : phrase.length - typed.trim().length;
+  // Narrowed once: with a phrase, its two labels are there too.
+  const ask = options.phrase ? options : null;
+  const locked = ask !== null && typed.trim() !== ask.phrase;
+  const remaining = ask ? ask.phrase.length - typed.trim().length : 0;
 
   return (
     <>
       <DialogHeader
         title={title}
         description={description}
-        icon={icon ?? TONE_ICONS[tone]}
-        tone={tone}
         dismissible={false}
       />
 
-      {details || phrase ? (
-        <DialogBody inset>
+      {details || ask ? (
+        <DialogBody>
           {details}
-          {phrase ? (
+          {ask ? (
             // A `Field`, which is what ties the label to the box: written by
             // hand it would end in an `htmlFor` with no partner.
             <Field className="pt-3.5 first:pt-0">
               <FieldLabel>
-                Type <b className="font-mono text-fg">{phrase}</b> to continue
+                {ask.phraseLabel(
+                  <b className="font-mono text-fg">{ask.phrase}</b>,
+                )}
               </FieldLabel>
               <Input
                 value={typed}
@@ -106,7 +105,7 @@ function ConfirmContent({
 
       <DialogFooter
         hint={
-          locked ? `${Math.max(remaining, 0)} characters left` : 'Esc cancels'
+          locked && ask ? ask.charactersLeft(Math.max(remaining, 0)) : undefined
         }
       >
         {/* The modal's first focusable element, which is where Base UI puts
@@ -117,9 +116,9 @@ function ConfirmContent({
         >
           {cancelLabel}
         </DialogClose>
+        {/* No ⏎ hint: focus starts on the way out, so Enter is a no. */}
         <Button
           variant={tone === 'danger' ? 'danger-primary' : 'primary'}
-          shortcut={locked ? undefined : '⏎'}
           disabled={locked}
           onClick={() => close(true)}
         >
@@ -158,8 +157,6 @@ export async function confirm(options: ConfirmOptions): Promise<boolean> {
 export interface AlertOptions {
   title: string;
   description?: ReactNode;
-  tone?: DialogTone;
-  icon?: IconComponent;
   /** The label of the only way out. */
   closeLabel?: string;
   details?: ReactNode;
@@ -169,8 +166,6 @@ const alertDialog = createDialog<AlertOptions, void>(
   function AlertContent({
     title,
     description,
-    tone = 'brand',
-    icon,
     closeLabel = 'Got it',
     details,
     close,
@@ -180,12 +175,10 @@ const alertDialog = createDialog<AlertOptions, void>(
         <DialogHeader
           title={title}
           description={description}
-          icon={icon ?? TONE_ICONS[tone]}
-          tone={tone}
           dismissible={false}
         />
 
-        {details ? <DialogBody inset>{details}</DialogBody> : null}
+        {details ? <DialogBody>{details}</DialogBody> : null}
 
         <DialogFooter>
           <Button variant="primary" shortcut="⏎" onClick={() => close()}>

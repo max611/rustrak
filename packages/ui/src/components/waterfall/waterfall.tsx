@@ -1,9 +1,11 @@
 import {
   type CSSProperties,
+  createContext,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
+  useContext,
   useMemo,
   useRef,
   useState,
@@ -46,6 +48,10 @@ import { formatSpanDuration } from './format';
  * on the page: bar, duration and row tint at once. Not one hue per op: the
  * gutter already names the op, and the question a waterfall answers is "is
  * the time in the database, on the wire, or in us".
+ *
+ * An AI trace asks a different question -- "is the time in the agent, the
+ * model or a tool" -- so `gen_ai.*` spans get the four kinds every agent
+ * tracer draws: agent, LLM call, tool call and handoff.
  */
 const waterfall = tv({
   slots: {
@@ -75,6 +81,9 @@ const waterfall = tv({
      * The divider between names and time. A real control: it drags, it
      * takes the keyboard, and it clamps -- neither column may vanish.
      */
+    /* The rows and the divider that resizes them; the legend sits below,
+       so the divider ends where the rows do. */
+    body: 'relative',
     divider: [
       'absolute inset-y-0 z-20 w-1.5 -translate-x-1/2 cursor-ew-resize',
       '@max-2xl:hidden',
@@ -156,7 +165,7 @@ const waterfall = tv({
       '@max-2xl:px-1',
     ],
     legend: [
-      'flex shrink-0 flex-wrap items-center gap-4 ps-4 pe-4 pt-2.5',
+      'flex shrink-0 flex-wrap items-center gap-4 px-4 py-3',
       'text-fg-subtle text-mono-sm',
     ],
     legendItem: 'inline-flex items-center gap-1.5',
@@ -186,10 +195,28 @@ export interface WaterfallSpan {
   endMs: number;
   /** Anything other than `ok` or absent reads as failed. */
   status?: string;
+  /** Never sent its end: drawn at its start and labelled, not timed. */
+  unfinished?: boolean;
+  /**
+   * An AI span's kind as the server classified it (`agent`, `ai_client`,
+   * `tool`, `handoff`), which knows more `op` spellings than a prefix does:
+   * `ai.toolCall` is a tool. Read before `op` when present.
+   */
+  operationType?: string;
 }
 
-/** The three kinds time divides into, plus the one that broke. */
-type SpanKind = 'db' | 'http' | 'internal' | 'error';
+/**
+ * Where a span ends on the clock. One that never ended has no end to draw --
+ * its `endMs` is whatever the SDK sent -- so it ends where it started: it
+ * cannot stretch the ruler, claim time from a gap, or draw a length.
+ */
+function endOf(span: WaterfallSpan): number {
+  return span.unfinished ? span.startMs : span.endMs;
+}
+
+/** The kinds time divides into, plus the one that broke. */
+type SpanKind =
+  'db' | 'http' | 'internal' | 'agent' | 'llm' | 'tool' | 'handoff' | 'error';
 
 /*
  * A static map, never `bg-${kind}`: Tailwind extracts class names from the
@@ -199,15 +226,37 @@ const KIND_BAR: Record<SpanKind, string> = {
   db: 'bg-chart-1',
   http: 'bg-border-control',
   internal: 'bg-chart-3',
+  agent: 'bg-chart-1',
+  llm: 'bg-chart-4',
+  tool: 'bg-chart-5',
+  handoff: 'bg-fg-ghost',
   error: 'bg-sev-error',
+};
+
+const OPERATION_KIND: Record<string, SpanKind> = {
+  agent: 'agent',
+  ai_client: 'llm',
+  tool: 'tool',
+  handoff: 'handoff',
 };
 
 function spanKind(span: WaterfallSpan): SpanKind {
   if (span.status && span.status !== 'ok') return 'error';
+  const classified = span.operationType && OPERATION_KIND[span.operationType];
+  if (classified) return classified;
   const op = (span.op ?? '').toLowerCase();
+  if (op.startsWith('gen_ai.') || op.startsWith('ai.')) return aiKind(op);
   if (op.startsWith('db') || op.startsWith('cache')) return 'db';
   if (op.startsWith('http') || op.startsWith('resource')) return 'http';
   return 'internal';
+}
+
+/** An AI span the server did not classify, read from its `op` alone. */
+function aiKind(op: string): SpanKind {
+  if (op.includes('invoke_agent')) return 'agent';
+  if (op.includes('execute_tool')) return 'tool';
+  if (op.includes('handoff')) return 'handoff';
+  return 'llm';
 }
 
 /* --- The tree ------------------------------------------------------------- */
@@ -255,6 +304,11 @@ function buildTree(spans: WaterfallSpan[]): TreeNode[] {
     if (!visited.has(span.id)) roots.push({ span, children: [] });
   }
   return roots;
+}
+
+/** The latest time a node or any of its descendants is known to run to. */
+function reach(node: TreeNode): number {
+  return Math.max(endOf(node.span), ...node.children.map(reach));
 }
 
 function descendants(node: TreeNode): number {
@@ -327,8 +381,7 @@ function advance(frontier: number | null, ...ends: number[]): number {
  */
 /** One sibling, or a run of them folded into an autogroup. */
 type SiblingUnit =
-  | { unit: 'node'; node: TreeNode }
-  | { unit: 'run'; nodes: TreeNode[] };
+  { unit: 'node'; node: TreeNode } | { unit: 'run'; nodes: TreeNode[] };
 
 /**
  * Splits a sibling list into single nodes and autogroupable runs.
@@ -417,7 +470,7 @@ function flatten(nodes: TreeNode[], state: FlattenState): Row[] {
       });
     }
 
-    return advance(frontier, ...spans.map((s) => s.endMs));
+    return advance(frontier, ...spans.map(endOf));
   };
 
   /** Pushes one span and, when it is open, its children. Returns the frontier. */
@@ -445,7 +498,7 @@ function flatten(nodes: TreeNode[], state: FlattenState): Row[] {
       walk(node.children, depth + 1, [...guides, !last]);
     }
 
-    return advance(frontier, node.span.endMs);
+    return advance(frontier, reach(node));
   };
 
   const walk = (list: TreeNode[], depth: number, guides: boolean[]) => {
@@ -499,7 +552,18 @@ const toggleSet =
 
 /* --- The component -------------------------------------------------------- */
 
-export interface WaterfallProps {
+/**
+ * The hatched rows for unclaimed time between siblings, and what they are
+ * called: "missing instrumentation". The name comes with the switch, so a
+ * gap row can never render nameless.
+ */
+type MissingInstrumentationProps =
+  | { showMissingInstrumentation?: false; missingInstrumentationLabel?: string }
+  | { showMissingInstrumentation: true; missingInstrumentationLabel: string };
+
+export type WaterfallProps = WaterfallBaseProps & MissingInstrumentationProps;
+
+interface WaterfallBaseProps {
   spans: WaterfallSpan[];
   /**
    * The selected span, controlled: selection is a place the app may hold
@@ -513,25 +577,47 @@ export interface WaterfallProps {
    * app owns what it says.
    */
   renderDetail?: (span: WaterfallSpan) => ReactNode;
-  /** Surfaces the hatched rows for unclaimed time between siblings. */
-  showMissingInstrumentation?: boolean;
   /** Names the figure: "Waterfall of POST /checkout/summary". */
   label: string;
+  /** Stands for the duration of a span that never ended: "unfinished". */
+  unfinishedLabel: string;
+  /** The empty state's title and line: "No spans", "This trace carries no timing to draw." */
+  noSpansLabel: string;
+  noSpansHint: string;
+  /** Names the column splitter: "Resize the name column". */
+  resizeLabel: string;
+  /** BCP 47 tag the durations are written in; English without one. */
+  locale?: string;
   className?: string;
 }
+
+/**
+ * The waterfall's locale, for the duration beside every bar: read where it is
+ * drawn rather than handed down through each kind of row.
+ */
+const DurationLocale = createContext<string | undefined>(undefined);
 
 const MIN_SPLIT = 0.15;
 const MAX_SPLIT = 0.85;
 
-export function Waterfall({
-  spans,
-  selectedId,
-  onSelect,
-  renderDetail,
-  showMissingInstrumentation = false,
-  label,
-  className,
-}: WaterfallProps) {
+export function Waterfall(props: WaterfallProps) {
+  const {
+    spans,
+    selectedId,
+    onSelect,
+    renderDetail,
+    label,
+    unfinishedLabel,
+    noSpansLabel,
+    noSpansHint,
+    resizeLabel,
+    locale,
+    className,
+  } = props;
+  // The gap rows' name, or null when they are off.
+  const gapLabel = props.showMissingInstrumentation
+    ? props.missingInstrumentationLabel
+    : null;
   const rootRef = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
@@ -547,21 +633,30 @@ export function Waterfall({
       flatten(tree, {
         collapsed,
         openGroups,
-        showGaps: showMissingInstrumentation,
+        showGaps: gapLabel !== null,
       }),
-    [tree, collapsed, openGroups, showMissingInstrumentation],
+    [tree, collapsed, openGroups, gapLabel],
   );
 
   const start = Math.min(...spans.map((span) => span.startMs));
-  const end = Math.max(...spans.map((span) => span.endMs));
+  const end = Math.max(...spans.map(endOf));
   const total = Math.max(end - start, 1);
 
   const kinds = useMemo(() => {
     const present = new Set<SpanKind>();
     for (const span of spans) present.add(spanKind(span));
-    return (['db', 'internal', 'http', 'error'] as const).filter((kind) =>
-      present.has(kind),
-    );
+    return (
+      [
+        'agent',
+        'llm',
+        'tool',
+        'handoff',
+        'db',
+        'internal',
+        'http',
+        'error',
+      ] as const
+    ).filter((kind) => present.has(kind));
   }, [spans]);
 
   const toggleCollapsed = toggleSet(setCollapsed);
@@ -578,9 +673,9 @@ export function Waterfall({
         <div className={styles.empty()}>
           <EmptyIcon size="2xl" aria-hidden="true" className="text-fg-ghost" />
           <div className="flex flex-col gap-1">
-            <Text variant="card-title">No spans</Text>
+            <Text variant="card-title">{noSpansLabel}</Text>
             <Text variant="meta" tone="subtle">
-              This trace carries no timing to draw.
+              {noSpansHint}
             </Text>
           </div>
         </div>
@@ -639,58 +734,72 @@ export function Waterfall({
 
   const gutterWidth = `${split * 100}%`;
 
-  return (
+  const trace = (
     <figure
       ref={rootRef}
       style={{ '--wf-gutter': gutterWidth } as CSSProperties}
       className={styles.root({ className })}
       aria-label={label}
     >
-      <div className={styles.ruler()} aria-hidden="true">
-        <div className="w-(--wf-gutter) shrink-0 @max-2xl:hidden" />
-        <div className={styles.rulerTrack()}>
-          {[0, 0.25, 0.5, 0.75, 1].map((fraction) => (
-            <span key={fraction}>{formatSpanDuration(total * fraction)}</span>
-          ))}
+      <div className={styles.body()}>
+        <div className={styles.ruler()} aria-hidden="true">
+          <div className="w-(--wf-gutter) shrink-0 @max-2xl:hidden" />
+          <div className={styles.rulerTrack()}>
+            {[0, 0.25, 0.5, 0.75, 1].map((fraction) => (
+              <span key={fraction}>
+                {formatSpanDuration(total * fraction, locale)}
+              </span>
+            ))}
+          </div>
         </div>
-      </div>
 
-      <div role="tree" aria-label={label}>
-        {rows.map((row, rowIndex) =>
-          row.kind === 'gap' ? (
-            <GapRow key={row.id} row={row} start={start} total={total} />
-          ) : (
-            <SpanRow
-              key={row.id}
-              row={row}
-              start={start}
-              total={total}
-              tabStop={rowIndex === 0}
-              selected={row.kind === 'span' && selectedId === row.id}
-              onSelect={onSelect}
-              renderDetail={renderDetail}
-              onToggle={row.kind === 'group' ? toggleGroup : toggleCollapsed}
-              moveFocus={moveFocus}
-            />
-          ),
-        )}
-      </div>
+        <div role="tree" aria-label={label}>
+          {rows.map((row, rowIndex) =>
+            row.kind === 'gap' ? (
+              // Gap rows only exist while `gapLabel` is set.
+              gapLabel !== null && (
+                <GapRow
+                  key={row.id}
+                  row={row}
+                  start={start}
+                  total={total}
+                  label={gapLabel}
+                />
+              )
+            ) : (
+              <SpanRow
+                key={row.id}
+                row={row}
+                start={start}
+                total={total}
+                tabStop={rowIndex === 0}
+                selected={row.kind === 'span' && selectedId === row.id}
+                onSelect={onSelect}
+                renderDetail={renderDetail}
+                onToggle={row.kind === 'group' ? toggleGroup : toggleCollapsed}
+                moveFocus={moveFocus}
+                unfinishedLabel={unfinishedLabel}
+              />
+            ),
+          )}
+        </div>
 
-      {/* biome-ignore lint/a11y/useSemanticElements: a window splitter is
+        {/* biome-ignore lint/a11y/useSemanticElements: a window splitter is
           ARIA-only -- <hr> cannot drag, focus or resize anything */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize the name column"
-        aria-valuenow={Math.round(split * 100)}
-        aria-valuemin={MIN_SPLIT * 100}
-        aria-valuemax={MAX_SPLIT * 100}
-        tabIndex={0}
-        style={{ left: `calc(16px + (100% - 32px) * ${split})` }}
-        onPointerDown={onDividerPointerDown}
-        onKeyDown={onDividerKeyDown}
-        className={styles.divider()}
-      />
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={resizeLabel}
+          aria-valuenow={Math.round(split * 100)}
+          aria-valuemin={MIN_SPLIT * 100}
+          aria-valuemax={MAX_SPLIT * 100}
+          tabIndex={0}
+          style={{ left: `calc(16px + (100% - 32px) * ${split})` }}
+          onPointerDown={onDividerPointerDown}
+          onKeyDown={onDividerKeyDown}
+          className={styles.divider()}
+        />
+      </div>
 
       <div className={styles.legend()}>
         {kinds.map((kind) => (
@@ -704,6 +813,9 @@ export function Waterfall({
         ))}
       </div>
     </figure>
+  );
+  return (
+    <DurationLocale.Provider value={locale}>{trace}</DurationLocale.Provider>
   );
 }
 
@@ -754,10 +866,12 @@ function GapRow({
   row,
   start,
   total,
+  label,
 }: {
   row: Extract<Row, { kind: 'gap' }>;
   start: number;
   total: number;
+  label: string;
 }) {
   const left = ((row.startMs - start) / total) * 100;
   const width = ((row.endMs - row.startMs) / total) * 100;
@@ -773,7 +887,7 @@ function GapRow({
       <div className={styles.gutter()}>
         <RowGuides guides={row.guides} />
         <span className={styles.pillGap()} />
-        <span className={styles.gapLabel()}>missing instrumentation</span>
+        <span className={styles.gapLabel()}>{label}</span>
       </div>
       <div className={styles.track()}>
         <RowGridlines />
@@ -843,7 +957,7 @@ function RowBars({
             aria-hidden="true"
             style={{
               left: `${((span.startMs - start) / total) * 100}%`,
-              width: `${Math.max(((span.endMs - span.startMs) / total) * 100, 0.4)}%`,
+              width: `${Math.max(((endOf(span) - span.startMs) / total) * 100, 0.4)}%`,
             }}
             className={styles.bar({ className: KIND_BAR[kind] })}
           />
@@ -946,6 +1060,7 @@ function SpanRow({
   renderDetail,
   onToggle,
   moveFocus,
+  unfinishedLabel,
 }: {
   row: SpanRowData;
   start: number;
@@ -956,19 +1071,20 @@ function SpanRow({
   renderDetail?: (span: WaterfallSpan) => ReactNode;
   onToggle: (id: string) => void;
   moveFocus: (from: HTMLElement, delta: number | 'home' | 'end') => void;
+  unfinishedLabel: string;
 }) {
   const spans = row.kind === 'group' ? row.spans : [row.span];
   const rowStart = Math.min(...spans.map((s) => s.startMs));
-  const rowEnd = Math.max(...spans.map((s) => s.endMs));
+  const rowEnd = Math.max(...spans.map(endOf));
   const { failed, kind } = rowAppearance(row);
 
-  const left = ((rowStart - start) / total) * 100;
   // A 2 ms span in a 600 ms trace still has to be visible: it may be the
-  // one that threw.
+  // one that threw. One that starts at the very end slides back to show it.
   const width = Math.min(
     Math.max(((rowEnd - rowStart) / total) * 100, 0.6),
-    100 - left,
+    100,
   );
+  const left = Math.min(((rowStart - start) / total) * 100, 100 - width);
 
   const expandable = row.kind === 'group' || row.hasChildren;
   const isOpen = row.kind === 'span' && row.hasChildren && !row.collapsed;
@@ -1056,11 +1172,10 @@ function SpanRow({
         <DurationLabel
           left={left}
           width={width}
-          ms={
-            row.kind === 'group'
-              ? spans.reduce((acc, s) => acc + (s.endMs - s.startMs), 0)
-              : rowEnd - rowStart
-          }
+          ms={spans.reduce((acc, s) => acc + (endOf(s) - s.startMs), 0)}
+          // One member that never ended is the one worth looking at.
+          unfinished={spans.some((s) => s.unfinished)}
+          unfinishedLabel={unfinishedLabel}
           failed={failed}
         />
       </div>
@@ -1085,13 +1200,19 @@ function DurationLabel({
   left,
   width,
   ms,
+  unfinished,
+  unfinishedLabel,
   failed,
 }: {
   left: number;
   width: number;
   ms: number;
+  unfinished?: boolean;
+  /** Required whenever `unfinished` can be true. */
+  unfinishedLabel?: string;
   failed?: boolean;
 }) {
+  const locale = useContext(DurationLocale);
   const inside = left + width > 82;
   return (
     <span
@@ -1104,7 +1225,7 @@ function DurationLabel({
       }
       className={styles.duration()}
     >
-      {formatSpanDuration(ms)}
+      {unfinished ? unfinishedLabel : formatSpanDuration(ms, locale)}
     </span>
   );
 }

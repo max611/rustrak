@@ -1,21 +1,41 @@
-import type { EventDetail } from '@rustrak/client';
-import { Check, Copy } from 'lucide-react';
-import { useState } from 'react';
-import { toast } from 'sonner';
-import { useFormatter, useTranslations } from 'use-intl';
-import { isNonEmpty } from '@/features/event/lib/event-payload';
-import { copyToClipboard } from '@/shared/lib/clipboard';
-import { Button } from '@/shared/ui/components/shadcn/button';
+import type { EventDetailResponse } from '@rustrak/client';
+import { Button, CopyIcon, SelectedIcon } from '@rustrak/ui';
+import { useFormatter } from 'use-intl';
+import {
+  isNonEmpty,
+  keyValueRows,
+  requestScrubbed,
+} from '@/features/event/lib/event-payload';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { stripAnsi } from '@/shared/lib/ansi';
+import {
+  type MetaTree,
+  metaTreeAt,
+  nodeOf,
+  scrubbedIn,
+} from '@/shared/lib/meta';
+import { cn } from '@/shared/lib/utils';
+import { annotatedScalar } from '@/shared/ui/components/annotated-scalar';
+import { AnnotatedText } from '@/shared/ui/components/annotated-text';
+import { DataTree } from '@/shared/ui/components/data-tree';
+import { useCopy } from '@/shared/ui/hooks/use-copy';
 
 interface EventDetailsProps {
-  event: EventDetail;
+  event: EventDetailResponse;
 }
 
 interface DetailRowProps {
   label: string;
-  value: string | number | boolean | null | undefined;
+  /** An object or array is shown as a tree. */
+  value: unknown;
   mono?: boolean;
   copyable?: boolean;
+  /** What data scrubbing changed in the value and in it, from `_meta`. */
+  meta?: MetaTree;
+  /** Run on the text shown, after the ranges of `meta` cut it. */
+  clean?: (text: string) => string;
+  /** A name/value row: a value sent empty is still a value. */
+  keepEmpty?: boolean;
 }
 
 function DetailRow({
@@ -23,12 +43,32 @@ function DetailRow({
   value,
   mono = false,
   copyable = false,
+  meta,
+  clean,
+  keepEmpty = false,
 }: DetailRowProps) {
   const t = useTranslations('events');
   const common = useTranslations('common');
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopy(t('clipboardValueHint'));
 
-  if (value === null || value === undefined || value === '') return null;
+  const own = nodeOf(meta);
+  const scrubbed = Boolean(own?.rem?.length);
+  const empty = value === '' && !keepEmpty;
+  if ((value === null || value === undefined || empty) && !scrubbed) {
+    return null;
+  }
+  if (value !== null && typeof value === 'object') {
+    return (
+      <div className="flex items-start gap-4 border-border-divider border-b py-2 last:border-b-0">
+        <span className="w-1/4 shrink-0 text-body text-fg-muted">{label}</span>
+        <DataTree
+          value={value}
+          scalar={annotatedScalar(meta)}
+          className="min-w-0 flex-1"
+        />
+      </div>
+    );
+  }
 
   const displayValue =
     typeof value === 'boolean'
@@ -37,42 +77,30 @@ function DetailRow({
         : t('details.no')
       : String(value);
 
-  const handleCopy = async () => {
-    if (!(await copyToClipboard(displayValue))) {
-      toast.info(common('clipboardUnavailable'), {
-        description: t('clipboardValueHint'),
-      });
-      return;
-    }
-
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
   return (
-    <div className="flex items-start gap-4 py-2 border-b border-dotted last:border-b-0">
-      <span className="w-1/4 text-sm text-muted-foreground shrink-0">
-        {label}
-      </span>
-      <div className="flex-1 flex items-center gap-2 min-w-0">
+    <div className="flex items-start gap-4 border-border-divider border-b py-2 last:border-b-0">
+      <span className="w-1/4 shrink-0 text-body text-fg-muted">{label}</span>
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         <span
-          className={`text-sm break-all ${mono ? 'font-mono text-xs' : ''}`}
+          className={cn(
+            'break-all text-fg-secondary',
+            mono ? 'font-mono text-mono-sm' : 'text-body',
+          )}
         >
-          {displayValue}
+          <AnnotatedText
+            text={value == null ? null : displayValue}
+            meta={own}
+            clean={clean}
+          />
         </span>
         {copyable && (
           <Button
             variant="ghost"
-            size="sm"
-            onClick={handleCopy}
-            className="h-6 w-6 p-0 shrink-0"
-          >
-            {copied ? (
-              <Check className="size-3 text-primary" />
-            ) : (
-              <Copy className="size-3" />
-            )}
-          </Button>
+            size="xs"
+            icon={copied ? SelectedIcon : CopyIcon}
+            aria-label={common('copyLabel', { label })}
+            onClick={() => copy(displayValue)}
+          />
         )}
       </div>
     </div>
@@ -87,10 +115,10 @@ interface SectionProps {
 function Section({ title, children }: SectionProps) {
   return (
     <div className="space-y-2">
-      <h4 className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-        {title}
-      </h4>
-      <div className="bg-card rounded-lg border p-4">{children}</div>
+      <h4 className="text-column text-fg-meta">{title}</h4>
+      <div className="rounded-xl border border-border-subtle bg-panel p-4">
+        {children}
+      </div>
     </div>
   );
 }
@@ -101,11 +129,14 @@ interface EventPayload {
   request?: {
     method?: string;
     url?: string;
-    headers?: Record<string, string>;
-    env?: Record<string, string>;
-    query_string?: string;
+    headers?: unknown;
+    env?: unknown;
+    query_string?: unknown;
+    fragment?: string;
+    data?: unknown;
+    inferred_content_type?: string;
+    cookies?: unknown;
   };
-  modules?: Record<string, string>;
   extra?: Record<string, unknown>;
   transaction?: string;
   exception?: {
@@ -119,12 +150,14 @@ export function EventDetails({ event }: EventDetailsProps) {
   return (
     <div className="space-y-6">
       <KeyInformation event={event} payload={payload} />
-      <LogEntry logentry={payload.logentry} />
+      <LogEntry
+        logentry={payload.logentry}
+        meta={metaTreeAt(event.data._meta, ['logentry'])}
+      />
       <Deployment event={event} />
       <Sdk event={event} />
-      <RequestInfo request={payload.request} />
-      <Modules modules={payload.modules} />
-      <ExtraData extra={payload.extra} />
+      <RequestInfo request={payload.request} data={event.data} />
+      <ExtraData extra={payload.extra} data={event.data} />
     </div>
   );
 }
@@ -133,7 +166,7 @@ function KeyInformation({
   event,
   payload,
 }: {
-  event: EventDetail;
+  event: EventDetailResponse;
   payload: EventPayload;
 }) {
   const format = useFormatter();
@@ -170,28 +203,42 @@ function KeyInformation({
   );
 }
 
-function LogEntry({ logentry }: { logentry: EventPayload['logentry'] }) {
+function LogEntry({
+  logentry,
+  meta,
+}: {
+  logentry: EventPayload['logentry'];
+  meta: MetaTree | undefined;
+}) {
   const t = useTranslations('events');
-  if (!logentry?.message && !logentry?.formatted) return null;
+  if (!logentry?.message && !logentry?.formatted && !scrubbedIn(meta)) {
+    return null;
+  }
 
   return (
     <Section title={t('details.logEntry')}>
-      <DetailRow label={t('details.message')} value={logentry.message} />
-      <DetailRow label={t('details.formatted')} value={logentry.formatted} />
+      <DetailRow
+        label={t('details.message')}
+        value={logentry?.message}
+        meta={metaTreeAt(meta, ['message'])}
+        clean={stripAnsi}
+      />
+      <DetailRow
+        label={t('details.formatted')}
+        value={logentry?.formatted}
+        meta={metaTreeAt(meta, ['formatted'])}
+        clean={stripAnsi}
+      />
       <DetailRow
         label={t('details.params')}
-        value={
-          logentry.params == null
-            ? undefined
-            : JSON.stringify(logentry.params, null, 2)
-        }
-        mono
+        value={logentry?.params}
+        meta={metaTreeAt(meta, ['params'])}
       />
     </Section>
   );
 }
 
-function Deployment({ event }: { event: EventDetail }) {
+function Deployment({ event }: { event: EventDetailResponse }) {
   const t = useTranslations('events');
   return (
     <Section title={t('details.deployment')}>
@@ -203,7 +250,7 @@ function Deployment({ event }: { event: EventDetail }) {
   );
 }
 
-function Sdk({ event }: { event: EventDetail }) {
+function Sdk({ event }: { event: EventDetailResponse }) {
   const t = useTranslations('events');
   if (!event.sdk_name && !event.sdk_version) return null;
 
@@ -215,80 +262,186 @@ function Sdk({ event }: { event: EventDetail }) {
   );
 }
 
-function RequestInfo({ request }: { request: EventPayload['request'] }) {
+function RequestInfo({
+  request,
+  data,
+}: {
+  request: EventPayload['request'];
+  data: Record<string, unknown>;
+}) {
   const t = useTranslations('events');
-  if (!request?.method && !request?.url) return null;
+  const meta = metaTreeAt(data._meta, ['request']);
+  if (
+    !request?.method &&
+    !request?.url &&
+    request?.data == null &&
+    request?.cookies == null &&
+    request?.query_string == null &&
+    request?.fragment == null &&
+    !requestScrubbed(meta)
+  ) {
+    return null;
+  }
 
   return (
     <Section title={t('details.request')}>
-      <DetailRow label={t('details.method')} value={request.method} />
-      <DetailRow label={t('details.url')} value={request.url} mono />
       <DetailRow
-        label={t('details.queryString')}
-        value={request.query_string}
-        mono
+        label={t('details.method')}
+        value={request?.method}
+        meta={metaTreeAt(meta, ['method'])}
       />
-      <KeyValueGroup title={t('details.headers')} values={request.headers} />
-      <KeyValueGroup title={t('details.environment')} values={request.env} />
+      <DetailRow
+        label={t('details.url')}
+        value={request?.url}
+        mono
+        meta={metaTreeAt(meta, ['url'])}
+      />
+      <RequestBody
+        value={request?.data}
+        contentType={request?.inferred_content_type}
+        meta={metaTreeAt(meta, ['data'])}
+      />
+      <RequestPairs
+        title={t('details.queryString')}
+        values={request?.query_string}
+        meta={metaTreeAt(meta, ['query_string'])}
+      />
+      <DetailRow
+        label={t('details.fragment')}
+        value={request?.fragment}
+        mono
+        meta={metaTreeAt(meta, ['fragment'])}
+      />
+      <RequestPairs
+        title={t('details.cookies')}
+        values={request?.cookies}
+        meta={metaTreeAt(meta, ['cookies'])}
+      />
+      <KeyValueGroup
+        title={t('details.headers')}
+        values={request?.headers}
+        meta={metaTreeAt(data._meta, ['request', 'headers'])}
+      />
+      <KeyValueGroup
+        title={t('details.environment')}
+        values={request?.env}
+        meta={metaTreeAt(data._meta, ['request', 'env'])}
+      />
     </Section>
   );
+}
+
+/** Form bodies Sentry lists as name/value rows; any other is a tree. */
+const FORM_TYPES = new Set([
+  'application/x-www-form-urlencoded',
+  'multipart/form-data',
+]);
+
+/**
+ * The request's body, as Sentry shows it: a form as name/value rows, JSON
+ * or anything else as a tree, or the text the SDK sent.
+ */
+function RequestBody({
+  value,
+  contentType,
+  meta,
+}: {
+  value: unknown;
+  contentType: string | undefined;
+  meta: MetaTree | undefined;
+}) {
+  const t = useTranslations('events');
+  if (contentType && FORM_TYPES.has(contentType)) {
+    return (
+      <RequestPairs title={t('details.body')} values={value} meta={meta} />
+    );
+  }
+  return <DetailRow label={t('details.body')} value={value} mono meta={meta} />;
+}
+
+/**
+ * Name/value rows of an object or pairs; anything else, text an SDK sent
+ * or a value scrubbing took out whole, as one row.
+ */
+function RequestPairs({
+  title,
+  values,
+  meta,
+}: {
+  title: string;
+  values: unknown;
+  meta: MetaTree | undefined;
+}) {
+  if (values !== null && typeof values === 'object') {
+    return <KeyValueGroup title={title} values={values} meta={meta} />;
+  }
+  return <DetailRow label={title} value={values} mono meta={meta} />;
 }
 
 /** A titled run of name/value rows inside a section, when there are any. */
 function KeyValueGroup({
   title,
   values,
+  meta,
 }: {
   title: string;
-  values: Record<string, string> | undefined;
+  /** An object, or `[name, value]` pairs as Relay stores headers. */
+  values: unknown;
+  meta: MetaTree | undefined;
 }) {
-  if (!isNonEmpty(values)) return null;
+  const rows = keyValueRows(values);
+  if (rows.length === 0) return null;
 
   return (
     <div className="mt-4">
-      <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-2">
-        {title}
-      </p>
-      {Object.entries(values).map(([key, value]) => (
-        <DetailRow key={key} label={key} value={value} mono />
+      <p className="mb-2 text-column text-fg-meta">{title}</p>
+      {rows.map(({ key, value, at }) => (
+        <DetailRow
+          key={at.join('.')}
+          label={key}
+          value={value}
+          mono
+          keepEmpty
+          meta={metaTreeAt(meta, at)}
+        />
       ))}
     </div>
   );
 }
 
-function Modules({ modules }: { modules: EventPayload['modules'] }) {
-  const t = useTranslations('events');
-  if (!isNonEmpty(modules)) return null;
-
-  return (
-    <Section title={t('details.modules')}>
-      <div className="max-h-64 overflow-auto">
-        {Object.entries(modules).map(([name, version]) => (
-          <DetailRow key={name} label={name} value={version} mono />
-        ))}
-      </div>
-    </Section>
-  );
-}
-
-function ExtraData({ extra }: { extra: EventPayload['extra'] }) {
+function ExtraData({
+  extra,
+  data,
+}: {
+  extra: EventPayload['extra'];
+  data: Record<string, unknown>;
+}) {
   const t = useTranslations('events');
   if (!isNonEmpty(extra)) return null;
 
   return (
     <Section title={t('details.extraData')}>
-      {Object.entries(extra).map(([key, value]) => (
-        <DetailRow
-          key={key}
-          label={key}
-          value={
-            typeof value === 'object'
-              ? JSON.stringify(value, null, 2)
-              : String(value)
-          }
-          mono={typeof value === 'object'}
-        />
-      ))}
+      {Object.entries(extra).map(([key, value]) => {
+        const meta = metaTreeAt(data._meta, ['extra', key]);
+        return (
+          <DetailRow
+            key={key}
+            label={key}
+            // An explicit null is a value the SDK sent, not a missing field,
+            // unless scrubbing took it out.
+            value={
+              value === null
+                ? nodeOf(meta)?.rem?.length
+                  ? null
+                  : 'null'
+                : typeof value === 'object'
+                  ? value
+                  : String(value)
+            }
+            meta={meta}
+          />
+        );
+      })}
     </Section>
   );
 }

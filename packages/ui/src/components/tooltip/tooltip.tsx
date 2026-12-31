@@ -5,7 +5,7 @@ import { tv } from '../../lib/tv';
 
 const popup = tv({
   base: [
-    'flex h-7 max-w-64 items-center gap-2 rounded-md px-2.5',
+    'flex min-h-7 max-w-64 items-center gap-2 rounded-md px-2.5 py-1',
     'border border-border-tooltip bg-surface-tooltip',
     'text-control text-fg-on-tooltip shadow-tooltip',
     popTransition,
@@ -62,12 +62,10 @@ export function Tooltip({
   disabled,
   ...rest
 }: TooltipProps) {
-  if (disabled) {
-    return children;
-  }
-
+  // Disabled stays in the tree: unwrapping the child would remount it, and a
+  // collapsing sidebar row would lose its transition mid-flight.
   return (
-    <BaseTooltip.Root>
+    <BaseTooltip.Root disabled={disabled}>
       {/* `rest` goes to Base UI's trigger, which merges it into the child. */}
       <BaseTooltip.Trigger delay={delay} render={children} {...rest} />
       <BaseTooltip.Portal>

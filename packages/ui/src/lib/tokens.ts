@@ -17,9 +17,12 @@ export const colorTokens = [
   'black',
   'canvas',
   'panel',
+  'aside',
+  'surface-code',
   'surface',
   'surface-raised',
   'surface-hover',
+  'surface-picker',
   'surface-active',
   'surface-selected',
   'surface-chip',
@@ -72,6 +75,8 @@ export const colorTokens = [
   'chart-3',
   'chart-4',
   'chart-5',
+  'chart-6',
+  'chart-7',
   'chart-muted',
   'ring',
   'ring-subtle',
@@ -95,6 +100,7 @@ export const textTokens = [
   'column',
   'badge',
   'tag',
+  'tab',
   'kbd',
   'numeric',
   'numeric-lg',
@@ -108,8 +114,8 @@ export const spacingTokens = [
   'chip',
   'topbar',
   'wordmark',
-  'subheader',
   'tab',
+  'frame',
   'sidebar',
   'sidebar-rail',
   'nav-item',
@@ -121,11 +127,13 @@ export const spacingTokens = [
   'row-head',
   'page-gutter',
   'search',
-  'toast',
+  'setting-control',
+  'setting-control-wide',
   'dialog-sm',
   'dialog-md',
   'dialog-lg',
   'dialog-xl',
+  'avatar-xs',
   'avatar',
   'avatar-lg',
   'badge',
@@ -136,6 +144,10 @@ export const spacingTokens = [
   'icon-lg',
   'icon-xl',
   'icon-2xl',
+  'icon-3xl',
+  'tab-bar',
+  'safe-top',
+  'safe-bottom',
 ] as const;
 
 export const radiusTokens = [
@@ -145,6 +157,8 @@ export const radiusTokens = [
   'md',
   'lg',
   'xl',
+  '2xl',
+  '3xl',
   'pill',
 ] as const;
 
@@ -161,12 +175,3 @@ export const easeTokens = ['linear', 'standard', 'entrance', 'exit'] as const;
 export const shadowTokens = ['raised', 'tooltip', 'overlay', 'dialog'] as const;
 
 export const fontTokens = ['sans', 'mono'] as const;
-
-export type ColorToken = (typeof colorTokens)[number];
-export type TextToken = (typeof textTokens)[number];
-export type SpacingToken = (typeof spacingTokens)[number];
-export type RadiusToken = (typeof radiusTokens)[number];
-export type DurationToken = (typeof durationTokens)[number];
-export type EaseToken = (typeof easeTokens)[number];
-export type ShadowToken = (typeof shadowTokens)[number];
-export type FontToken = (typeof fontTokens)[number];

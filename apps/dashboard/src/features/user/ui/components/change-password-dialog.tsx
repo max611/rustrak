@@ -1,32 +1,19 @@
-import { zodResolver } from '@hookform/resolvers/zod';
-import { useState, useTransition } from 'react';
-import { useForm } from 'react-hook-form';
-import { toast } from 'sonner';
-import { useTranslations } from 'use-intl';
-import { z } from 'zod';
-import { changePassword } from '@/features/user/api/mutations';
-import { applyServerFieldErrors } from '@/shared/lib/form-errors';
-import { PasswordInput } from '@/shared/ui/components/password-input';
-import { Button } from '@/shared/ui/components/shadcn/button';
 import {
+  Button,
   Dialog,
+  DialogBody,
   DialogClose,
-  DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/shared/ui/components/shadcn/dialog';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-  FormRootError,
-} from '@/shared/ui/components/shadcn/form';
+} from '@rustrak/ui';
+import { useMutation } from '@tanstack/react-query';
+import { useState } from 'react';
+import { toast } from 'sonner';
+import { z } from 'zod';
+import { userMutations } from '@/features/user/api/mutations';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { applyServerFieldErrors } from '@/shared/lib/form-errors';
+import { revalidateLogic, useAppForm } from '@/shared/ui/components/app-form';
 
 type ChangePasswordFormData = {
   current_password: string;
@@ -51,11 +38,14 @@ export function ChangePasswordDialog() {
   const t = useTranslations('settings');
   const globalT = useTranslations();
   const [open, setOpen] = useState(false);
-  const [isPending, startTransition] = useTransition();
+  const change = useMutation(userMutations.changePassword());
+  const isPending = change.isPending;
 
-  const form = useForm<ChangePasswordFormData>({
-    resolver: zodResolver(
-      z
+  const form = useAppForm({
+    defaultValues: EMPTY,
+    validationLogic: revalidateLogic(),
+    validators: {
+      onDynamic: z
         .object({
           current_password: z
             .string()
@@ -67,8 +57,8 @@ export function ChangePasswordDialog() {
           path: ['confirm_password'],
           message: t('account.password.mismatch'),
         }),
-    ),
-    defaultValues: EMPTY,
+    },
+    onSubmit: ({ value }) => onSubmit(value),
   });
 
   // Typed passwords must not survive the dialog closing, whichever way it closes.
@@ -84,88 +74,81 @@ export function ChangePasswordDialog() {
     else if (!isPending) close();
   };
 
-  const onSubmit = (data: ChangePasswordFormData) => {
-    startTransition(async () => {
-      const result = await changePassword({
+  function onSubmit(data: ChangePasswordFormData) {
+    change.mutate(
+      {
         current_password: data.current_password,
         new_password: data.new_password,
-      });
-
-      if (!result.success) {
-        applyServerFieldErrors(form, result.error, {
-          labels: {
-            current_password: t('account.password.current'),
-            new_password: t('account.password.new'),
-          },
-          t: globalT,
-        });
-        return;
-      }
-
-      close();
-      toast.success(t('account.password.changed'));
-    });
-  };
+      },
+      {
+        onSuccess: () => {
+          close();
+          toast.success(t('account.password.changed'));
+        },
+        onError: (error) =>
+          applyServerFieldErrors(form, error.error, {
+            labels: {
+              current_password: t('account.password.current'),
+              new_password: t('account.password.new'),
+            },
+            messages: {
+              current_password: {
+                incorrect: t('account.password.incorrect'),
+              },
+            },
+            t: globalT,
+          }),
+      },
+    );
+  }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogTrigger render={<Button variant="outline" />}>
+    <>
+      <Button onClick={() => setOpen(true)}>
         {t('account.password.change')}
-      </DialogTrigger>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t('account.password.change')}</DialogTitle>
-          <DialogDescription>
-            {t('account.password.dialogDescription')}
-          </DialogDescription>
-        </DialogHeader>
+      </Button>
+      <Dialog open={open} onOpenChange={onOpenChange} size="md">
+        <DialogHeader
+          title={t('account.password.change')}
+          description={t('account.password.dialogDescription')}
+        />
 
-        <Form {...form}>
-          <form
-            noValidate
-            onSubmit={form.handleSubmit(onSubmit)}
-            className="space-y-4"
-          >
-            {FIELDS.map(([name, label, autoComplete]) => (
-              <FormField
-                key={name}
-                control={form.control}
-                name={name}
-                render={({ field }) => (
-                  <FormItem className="space-y-2">
-                    <FormLabel>{t(`account.password.${label}`)}</FormLabel>
-                    <FormControl>
-                      <PasswordInput
-                        autoComplete={autoComplete}
-                        disabled={isPending}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            ))}
+        <form.AppForm>
+          <form.Form className="flex min-h-0 flex-col">
+            <DialogBody className="flex flex-col gap-4">
+              {FIELDS.map(([name, label, autoComplete]) => (
+                <form.AppField key={name} name={name}>
+                  {(field) => (
+                    <field.PasswordField
+                      label={t(`account.password.${label}`)}
+                      autoComplete={autoComplete}
+                      disabled={isPending}
+                    />
+                  )}
+                </form.AppField>
+              ))}
 
-            {/* Where a failure that named no field of this form lands. */}
-            <FormRootError />
+              <form.RootError />
+            </DialogBody>
 
             <DialogFooter>
               <DialogClose
                 disabled={isPending}
-                render={<Button variant="outline" type="button" />}
-              >
-                {t('account.password.cancel')}
-              </DialogClose>
-              <Button type="submit" disabled={isPending}>
+                render={
+                  <Button variant="secondary">
+                    {t('account.password.cancel')}
+                  </Button>
+                }
+              />
+              <Button type="submit" variant="primary" loading={isPending}>
                 {isPending
                   ? t('account.password.submitting')
                   : t('account.password.submit')}
               </Button>
             </DialogFooter>
-          </form>
-        </Form>
-      </DialogContent>
-    </Dialog>
+          </form.Form>
+        </form.AppForm>
+      </Dialog>
+    </>
   );
 }

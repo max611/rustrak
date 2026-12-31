@@ -1,36 +1,27 @@
-import { zodResolver } from '@hookform/resolvers/zod';
-import type { Project, RateLimits } from '@rustrak/client';
-import { useMemo, useTransition } from 'react';
-import { useForm } from 'react-hook-form';
+import type { ProjectResponse } from '@rustrak/client';
+import { SettingRow, SettingSection } from '@rustrak/ui';
+import { useSelector } from '@tanstack/react-form';
+import { useMutation } from '@tanstack/react-query';
+import { useMemo, useRef } from 'react';
 import { toast } from 'sonner';
-import { useTranslations } from 'use-intl';
 import { z } from 'zod';
-import { deleteProject, updateProject } from '@/features/project/api/mutations';
+import { projectMutations } from '@/features/project/api/mutations';
 import {
   projectNameField,
   projectSlugField,
 } from '@/features/project/model/fields';
+import { useTranslations } from '@/shared/i18n/use-translations';
 import type { Translate } from '@/shared/lib/error-copy';
-import { describeError } from '@/shared/lib/error-copy';
-import {
-  applyServerFieldErrors,
-  SERVER_ERROR_PATH,
-} from '@/shared/lib/form-errors';
+import { applyServerFieldErrors } from '@/shared/lib/form-errors';
+import { useAppForm } from '@/shared/ui/components/app-form';
 import { PlatformPicker } from '@/shared/ui/components/platform-picker';
-import { SettingRow, SettingSection } from '@/shared/ui/components/setting-row';
-import { Form, FormRootError } from '@/shared/ui/components/shadcn/form';
 import { useRouter } from '@/shared/ui/hooks/use-router';
+import { useToastFailure } from '@/shared/ui/hooks/use-toast-failure';
+import { AutoResolveSettings } from '../auto-resolve-settings';
 import { DangerZone } from './danger-zone';
-import { RateLimitSettings } from './rate-limit-settings';
 import { SavableRow } from './savable-row';
 
-/**
- * The same rules the create form uses, imported rather than restated.
- *
- * This form had none at all before: it was raw `useState`, so a one-character
- * name reached the server and came back as a toast, and a server-named field
- * had no input to attach itself to.
- */
+/** The same rules the create form uses, imported rather than restated. */
 function buildGeneralSettingsSchema(t: Translate) {
   return z.object({
     name: projectNameField(t),
@@ -38,124 +29,123 @@ function buildGeneralSettingsSchema(t: Translate) {
   });
 }
 
-export type GeneralSettingsFormData = z.infer<
-  ReturnType<typeof buildGeneralSettingsSchema>
->;
-
 interface GeneralSettingsFormProps {
-  project: Project;
-  serverLimits: RateLimits | null;
+  project: ProjectResponse;
+  /** `project:update`. */
+  canUpdate: boolean;
+  /** `project:delete`: without it there is no danger zone. */
+  canDelete: boolean;
 }
 
 export function GeneralSettingsForm({
   project,
-  serverLimits,
+  canUpdate,
+  canDelete,
 }: GeneralSettingsFormProps) {
   const t = useTranslations('projects');
   const formT = useTranslations();
+  const toastFailure = useToastFailure();
   const router = useRouter();
-  const [isPending, startTransition] = useTransition();
+  const update = useMutation(projectMutations.update(project.id));
+  const remove = useMutation(projectMutations.delete());
+  const isPending = update.isPending;
 
   const generalSettingsSchema = useMemo(
     () => buildGeneralSettingsSchema(t),
     [t],
   );
 
-  const form = useForm<GeneralSettingsFormData>({
-    resolver: zodResolver(generalSettingsSchema),
+  // Each row saves on its own, so each field carries its own rule: a
+  // form-level schema would mark the slug red when only the name was saved.
+  const form = useAppForm({
     defaultValues: { name: project.name, slug: project.slug },
   });
+  // Fields whose current error came from the server, not the schema.
+  const serverMarked = useRef(new Set<string>());
 
-  const name = form.watch('name');
-  const slug = form.watch('slug');
+  const name = useSelector(form.store, (state) => state.values.name);
+  const slug = useSelector(form.store, (state) => state.values.slug);
   const hasNameChanges = name !== project.name;
   const hasSlugChanges = slug !== project.slug;
 
   const handleSaveName = () => {
-    // Each row saves one field, so validate that field alone. Submitting the
-    // whole form would mark the slug red for a name the user never touched.
-    void form.trigger('name').then((valid) => {
-      if (!valid || !hasNameChanges) return;
+    void Promise.resolve(form.validateField('name', 'submit')).then(
+      (errors) => {
+        if (errors.length > 0 || !hasNameChanges) return;
 
-      startTransition(async () => {
-        const trimmed = form.getValues('name').trim();
-        const result = await updateProject(project.id, { name: trimmed });
-
-        if (!result.success) {
-          reportFailure(result.error, t('toasts.updateNameFailed'));
-          return;
-        }
-
-        // Keep the field on the value that was actually persisted, otherwise
-        // stray whitespace leaves the Save button looking permanently dirty.
-        form.setValue('name', trimmed);
-        clearFailure();
-        toast.success(t('toasts.nameUpdated'));
-        router.refresh();
-      });
-    });
+        const trimmed = form.getFieldValue('name').trim();
+        update.mutate(
+          { name: trimmed },
+          {
+            onSuccess: () => {
+              // Keep the field on the value that was actually persisted,
+              // otherwise stray whitespace leaves the Save button looking
+              // permanently dirty.
+              form.setFieldValue('name', trimmed);
+              clearFailure();
+              toast.success(t('toasts.nameUpdated'));
+            },
+            onError: (error) =>
+              reportFailure(error.error, t('toasts.updateNameFailed')),
+          },
+        );
+      },
+    );
   };
 
   const handleSaveSlug = () => {
-    void form.trigger('slug').then((valid) => {
-      if (!valid || !hasSlugChanges) return;
+    void Promise.resolve(form.validateField('slug', 'submit')).then(
+      (errors) => {
+        if (errors.length > 0 || !hasSlugChanges) return;
 
-      startTransition(async () => {
-        const result = await updateProject(project.id, {
-          slug: form.getValues('slug').trim(),
-        });
-
-        if (!result.success) {
-          reportFailure(result.error, t('toasts.updateSlugFailed'));
-          return;
-        }
-
-        // The server slugifies the input, so echo back what it actually
-        // stored rather than the raw text: typing "My API" must leave the
-        // field showing "my-api", not a value that was never persisted.
-        form.setValue('slug', result.data.slug);
-        clearFailure();
-        toast.success(t('toasts.slugUpdated'));
-        router.refresh();
-      });
-    });
+        update.mutate(
+          { slug: form.getFieldValue('slug').trim() },
+          {
+            onSuccess: (updated) => {
+              // The server slugifies the input, so echo back what it actually
+              // stored rather than the raw text: typing "My API" must leave the
+              // field showing "my-api", not a value that was never persisted.
+              form.setFieldValue('slug', updated.slug);
+              clearFailure();
+              toast.success(t('toasts.slugUpdated'));
+            },
+            onError: (error) =>
+              reportFailure(error.error, t('toasts.updateSlugFailed')),
+          },
+        );
+      },
+    );
   };
 
   const handlePlatformChange = (platform: string) => {
     if (!platform || platform === project.platform) return;
 
-    startTransition(async () => {
-      const result = await updateProject(project.id, { platform });
-
-      if (!result.success) {
-        // The picker is not a registered field, so this one has nowhere to go
-        // but the form-level slot; `reportFailure` puts it there.
-        reportFailure(result.error, t('toasts.updatePlatformFailed'));
-        return;
-      }
-
-      clearFailure();
-      toast.success(t('toasts.platformUpdated'));
-      router.refresh();
-    });
+    update.mutate(
+      { platform },
+      {
+        onSuccess: () => {
+          clearFailure();
+          toast.success(t('toasts.platformUpdated'));
+        },
+        // The picker is not a form field, so this one has nowhere to go but
+        // the form-level slot; `reportFailure` puts it there.
+        onError: (error) =>
+          reportFailure(error.error, t('toasts.updatePlatformFailed')),
+      },
+    );
   };
 
-  const handleRemoveProject = async () => {
-    const result = await deleteProject(project.id);
-
-    if (!result.success) {
-      // Toast only, deliberately. The Danger Zone sits outside the `<Form>`
-      // wrapper, so a form-level message raised here renders up in Project
+  const handleRemoveProject = () =>
+    remove.mutate(project.id, {
+      // Toast only, deliberately. The Danger Zone sits outside the form's
+      // section, so a form-level message raised here renders up in Project
       // Details, nowhere near the button that was pressed.
-      toast.error(t('toasts.deleteProjectFailed'), {
-        description: describeError(result.error, formT),
-      });
-      return;
-    }
-
-    toast.success(t('toasts.deleted'));
-    router.push('/projects');
-  };
+      onError: (error) => toastFailure(t('toasts.deleteProjectFailed'), error),
+      onSuccess: () => {
+        toast.success(t('toasts.deleted', { count: 1 }));
+        router.push('/projects');
+      },
+    });
 
   /**
    * Put a failure where the user can act on it: on the input the server named,
@@ -169,6 +159,7 @@ export function GeneralSettingsForm({
       labels: { name: t('fields.name'), slug: t('fields.slug') },
       t: formT,
     });
+    serverMarked.current = new Set(applied.marked);
 
     if (applied.formLevel) {
       toast.error(title, { description: applied.formLevel });
@@ -176,62 +167,69 @@ export function GeneralSettingsForm({
   }
 
   /**
-   * Drop the form-level message once something has succeeded.
-   *
-   * `applyServerFieldErrors` clears this slot on its way in, so a *second*
-   * failure replaces the first. A success calls nothing, and react-hook-form
-   * only clears `root` inside `handleSubmit`, which this form never uses. So
-   * without this the red "Failed to update platform" from an outage sits under
-   * the section forever, next to a toast saying the platform was updated.
+   * Drop the form-level message once something has succeeded. A success
+   * calls nothing else, so without this the red "Failed to update platform"
+   * from an outage sits under the section next to a toast saying the platform
+   * was updated.
    */
   function clearFailure() {
-    form.clearErrors(SERVER_ERROR_PATH);
+    form.setErrorMap({ onDynamic: undefined });
   }
 
   /**
    * Drop a server-supplied error the moment the user edits the value it was
-   * about.
-   *
-   * Each row saves on its own button rather than through `handleSubmit`, so
-   * `formState.isSubmitted` never turns true and react-hook-form's
-   * `reValidateMode: 'onChange'` never engages. Without this, "Project name is
-   * already taken." stays under an input the user has already corrected, and
-   * the only way to find out it is stale is to press Save again.
+   * about. Each row saves on its own rather than through a submit, so the
+   * schema never re-runs on change; without this, "Project name is already
+   * taken." stays under an input the user has already corrected.
    */
   function clearServerError(field: 'name' | 'slug') {
-    if (form.getFieldState(field).error?.type === 'server') {
-      form.clearErrors(field);
-    }
+    if (!serverMarked.current.delete(field)) return;
+    form.setFieldMeta(field, (meta) => ({
+      ...meta,
+      errorMap: { ...meta.errorMap, onDynamic: undefined },
+    }));
   }
 
   return (
-    <div className="max-w-3xl">
-      <Form {...form}>
+    <div>
+      <form.AppForm>
         <SettingSection title={t('projectDetails')}>
-          <SavableRow
-            form={form}
+          <form.AppField
             name="name"
-            title={t('nameTitle')}
-            description={t('nameDescription')}
-            placeholder={t('namePlaceholder')}
-            isPending={isPending}
-            hasChanges={hasNameChanges}
-            onSave={handleSaveName}
-            onEdit={() => clearServerError('name')}
-          />
+            validators={{ onSubmit: generalSettingsSchema.shape.name }}
+          >
+            {() => (
+              <SavableRow
+                title={t('nameTitle')}
+                description={t('nameDescription')}
+                placeholder={t('namePlaceholder')}
+                isPending={isPending}
+                readOnly={!canUpdate}
+                hasChanges={hasNameChanges}
+                onSave={handleSaveName}
+                onEdit={() => clearServerError('name')}
+              />
+            )}
+          </form.AppField>
 
-          <SavableRow
-            form={form}
+          <form.AppField
             name="slug"
-            title={t('fields.slug')}
-            description={t('slugDescription')}
-            placeholder="project-slug"
-            className="font-mono"
-            isPending={isPending}
-            hasChanges={hasSlugChanges}
-            onSave={handleSaveSlug}
-            onEdit={() => clearServerError('slug')}
-          />
+            validators={{ onSubmit: generalSettingsSchema.shape.slug }}
+          >
+            {() => (
+              <SavableRow
+                title={t('fields.slug')}
+                description={t('slugDescription')}
+                placeholder="project-slug"
+                className="font-mono"
+                isPending={isPending}
+                readOnly={!canUpdate}
+                hasChanges={hasSlugChanges}
+                onSave={handleSaveSlug}
+                onEdit={() => clearServerError('slug')}
+              />
+            )}
+          </form.AppField>
 
           <SettingRow
             title={t('fields.platform')}
@@ -240,18 +238,23 @@ export function GeneralSettingsForm({
             <PlatformPicker
               value={project.platform}
               onValueChange={handlePlatformChange}
-              disabled={isPending}
+              disabled={isPending || !canUpdate}
             />
           </SettingRow>
 
-          {/* Where a failure that named no field of this form lands. */}
-          <FormRootError />
+          <form.RootError />
         </SettingSection>
-      </Form>
+      </form.AppForm>
 
-      <RateLimitSettings project={project} serverLimits={serverLimits} />
+      <AutoResolveSettings project={project} readOnly={!canUpdate} />
 
-      <DangerZone project={project} onRemove={handleRemoveProject} />
+      {canDelete ? (
+        <DangerZone
+          project={project}
+          onRemove={handleRemoveProject}
+          isPending={remove.isPending}
+        />
+      ) : null}
     </div>
   );
 }

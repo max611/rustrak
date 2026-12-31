@@ -1,6 +1,6 @@
 //! Fixtures for the anonymous telemetry tests.
 
-use rustrak::telemetry::{ConfigFacts, Counters, Report, Rss, Volume};
+use rustrak::telemetry::{ConfigFacts, Counters, Plugins, Report, Rss, Volume};
 
 /// A fully populated report with recognisable values.
 pub fn sample_report() -> Report {
@@ -33,7 +33,11 @@ pub fn sample_report() -> Report {
             transactions_24h: 0,
             sessions_24h: 0,
             logs_24h: 0,
+            github_projects: 0,
+            github_auto_create_projects: 0,
+            auto_resolve_projects: 0,
         },
+        plugins: Plugins::default(),
         health: Counters::new().snapshot_and_reset(),
         config: ConfigFacts {
             ssl_proxy: true,
@@ -41,7 +45,10 @@ pub fn sample_report() -> Report {
             smtp_configured: false,
             session_secret_set: true,
             alert_providers: vec!["slack".to_string()],
+            github_connected: false,
             quota_customized: true,
+            plugin_registry: true,
+            plugin_registry_custom_keys: false,
         },
     }
 }

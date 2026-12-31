@@ -1,4 +1,4 @@
-import type { RustrakError, User } from '@rustrak/client';
+import type { RustrakError, UserResponse } from '@rustrak/client';
 import { describe, expect, it, vi } from 'vitest';
 import { type CurrentUser, createSessionStore } from './session';
 
@@ -11,7 +11,7 @@ import { type CurrentUser, createSessionStore } from './session';
  * each: asking once per guard, and remembering an answer a retry could change.
  */
 
-const alice = { id: 1, email: 'alice@example.com' } as unknown as User;
+const alice = { id: 1, email: 'alice@example.com' } as unknown as UserResponse;
 
 function unreachable(): RustrakError {
   return {
@@ -138,6 +138,30 @@ describe('createSessionStore', () => {
     expect(store.peek()).toEqual({ state: 'anonymous' });
     await store.ensure();
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  // A sign-out asks again, and a sign-in can land before that answer does.
+  // The late 401 is older than the session the sign-in proved.
+  it('drops an answer a sign-in has already overtaken', async () => {
+    let answer!: (session: CurrentUser) => void;
+    const store = createSessionStore(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+
+    store.clear();
+    const late = store.ensure();
+    store.set({ state: 'authenticated', user: alice });
+    answer({ state: 'anonymous' });
+    await late;
+
+    expect(store.peek()).toEqual({ state: 'authenticated', user: alice });
+    expect(await store.ensure()).toEqual({
+      state: 'authenticated',
+      user: alice,
+    });
   });
 
   it('tells subscribers when the answer changes', async () => {

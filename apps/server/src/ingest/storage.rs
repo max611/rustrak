@@ -1,4 +1,4 @@
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::{self, Write as _};
@@ -11,52 +11,34 @@ use uuid::Uuid;
 use crate::error::{AppError, AppResult};
 use crate::ingest::EventMetadata;
 
-/// Default base directory for pending events
-const DEFAULT_INGEST_DIR: &str = "/tmp/rustrak/ingest";
 const PENDING_EVENT_VERSION: u8 = 1;
 const ORPHANED_TEMPORARY_FILE_GRACE: Duration = Duration::from_secs(300);
 const BASE64_WRITE_CHUNK_SIZE: usize = 48 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EventStorageLocation {
-    Project,
-    Legacy,
-}
-
 #[derive(Debug, Deserialize, Serialize)]
-struct PendingEventRecord {
+struct PendingEventRecord<'a> {
     version: u8,
     metadata: EventMetadata,
-    event_data: String,
+    /// Borrowed from the bytes read: base64 has no escapes, so the payload
+    /// is not copied a second time before it is decoded.
+    #[serde(borrow)]
+    event_data: std::borrow::Cow<'a, str>,
 }
 
-/// Gets the legacy file path for an event_id.
-pub fn get_event_path(base_dir: &Path, event_id: &str) -> AppResult<PathBuf> {
-    let uuid = Uuid::parse_str(event_id)
-        .map_err(|_| AppError::Validation("Invalid event_id format".to_string()))?;
-    Ok(base_dir.join(format!("{}.json", uuid.as_simple())))
-}
-
-fn get_event_metadata_path(base_dir: &Path, event_id: &str) -> AppResult<PathBuf> {
-    Ok(get_event_path(base_dir, event_id)?.with_extension("meta.json"))
-}
-
-fn get_pending_event_path(base_dir: &Path, event_id: &str) -> AppResult<PathBuf> {
-    Ok(get_event_path(base_dir, event_id)?.with_extension("pending.json"))
-}
-
-fn get_project_event_path(base_dir: &Path, project_id: i32, event_id: &str) -> AppResult<PathBuf> {
-    let uuid = Uuid::parse_str(event_id)
-        .map_err(|_| AppError::Validation("Invalid event_id format".to_string()))?;
-    Ok(base_dir.join(format!("project-{project_id}-{}.json", uuid.as_simple())))
-}
-
-fn get_project_pending_event_path(
+/// Where an accepted event waits for its digest. Only this layout was ever
+/// written by a released version that recorded the metadata a replay needs
+/// (v0.14.7 on); earlier releases wrote bare payloads nothing could replay.
+pub(crate) fn pending_event_path(
     base_dir: &Path,
     project_id: i32,
     event_id: &str,
 ) -> AppResult<PathBuf> {
-    Ok(get_project_event_path(base_dir, project_id, event_id)?.with_extension("pending.json"))
+    let uuid = Uuid::parse_str(event_id)
+        .map_err(|_| AppError::Validation("Invalid event_id format".to_string()))?;
+    Ok(base_dir.join(format!(
+        "project-{project_id}-{}.pending.json",
+        uuid.as_simple()
+    )))
 }
 
 fn same_event_id(left: &str, right: &str) -> bool {
@@ -66,37 +48,22 @@ fn same_event_id(left: &str, right: &str) -> bool {
 fn validate_pending_record(
     record: PendingEventRecord,
     event_id: &str,
-    project_id: Option<i32>,
+    project_id: i32,
 ) -> AppResult<Vec<u8>> {
     if record.version != PENDING_EVENT_VERSION
         || !same_event_id(&record.metadata.event_id, event_id)
-        || project_id.is_some_and(|id| record.metadata.project_id != id)
+        || record.metadata.project_id != project_id
     {
         return Err(AppError::Internal(
             "Invalid pending event record identity".to_string(),
         ));
     }
     STANDARD
-        .decode(record.event_data)
+        .decode(record.event_data.as_bytes())
         .map_err(|e| AppError::Internal(format!("Invalid pending event payload: {}", e)))
 }
 
-async fn read_pending_record(
-    path: &Path,
-    event_id: &str,
-    project_id: Option<i32>,
-) -> AppResult<Vec<u8>> {
-    let bytes = fs::read(path)
-        .await
-        .map_err(|e| AppError::Internal(format!("Failed to read event file: {}", e)))?;
-    decode_pending_record(&bytes, event_id, project_id)
-}
-
-fn decode_pending_record(
-    bytes: &[u8],
-    event_id: &str,
-    project_id: Option<i32>,
-) -> AppResult<Vec<u8>> {
+fn decode_pending_record(bytes: &[u8], event_id: &str, project_id: i32) -> AppResult<Vec<u8>> {
     let record: PendingEventRecord = serde_json::from_slice(bytes)
         .map_err(|e| AppError::Internal(format!("Invalid pending event record: {}", e)))?;
     validate_pending_record(record, event_id, project_id)
@@ -177,6 +144,22 @@ fn write_pending_record(
     writer.write_all(br#""}"#)?;
     writer.flush()?;
     drop(writer);
+    fsync(file)
+}
+
+/// `fsync(2)`: the record reaches the drive, as SQLite's own commits and
+/// checkpoints do. Not `File::sync_all`, which on macOS is `F_FULLFSYNC`, a
+/// full flush of the drive's cache: it took ~4 ms an event and serialized
+/// every request behind the disk (~250 events/s for the whole server), for a
+/// guarantee stronger than the database the event is then committed to. On
+/// Linux the two are the same call.
+#[cfg(unix)]
+fn fsync(file: &std::fs::File) -> io::Result<()> {
+    nix::unistd::fsync(file).map_err(io::Error::from)
+}
+
+#[cfg(not(unix))]
+fn fsync(file: &std::fs::File) -> io::Result<()> {
     file.sync_all()
 }
 
@@ -220,9 +203,7 @@ fn publish_pending_file(
                     }
                 };
                 match serde_json::from_slice::<PendingEventRecord>(&existing) {
-                    Ok(existing) => {
-                        validate_pending_record(existing, event_id, Some(project_id)).is_ok()
-                    }
+                    Ok(existing) => validate_pending_record(existing, event_id, project_id).is_ok(),
                     Err(_) => false,
                 }
             };
@@ -261,10 +242,7 @@ fn publish_pending_file(
         }
         Err(e) => {
             let _ = std::fs::remove_file(temporary_path);
-            return Err(AppError::Internal(format!(
-                "Failed to publish ingest file: {}",
-                e
-            )));
+            return Err(AppError::from_io("Failed to publish ingest file", e));
         }
     }
 
@@ -293,20 +271,21 @@ fn write_pending_record_atomically(
         Ok(file) => file,
         Err(e) => {
             let _ = std::fs::remove_file(&temporary_path);
-            return Err(AppError::Internal(format!(
-                "Failed to write temporary ingest file: {}",
-                e
-            )));
+            return Err(AppError::from_io(
+                "Failed to write temporary ingest file",
+                e,
+            ));
         }
     };
     if let Err(e) = write_pending_record(&mut temporary_file, metadata, event_data) {
         let _ = std::fs::remove_file(&temporary_path);
-        return Err(AppError::Internal(format!(
-            "Failed to write temporary ingest file: {}",
-            e
-        )));
+        return Err(AppError::from_io(
+            "Failed to write temporary ingest file",
+            e,
+        ));
     }
     drop(temporary_file);
+    crate::failpoint!("ingest.after_fsync_before_link");
     publish_pending_file(path, &temporary_path, event_id, project_id)
 }
 
@@ -321,68 +300,10 @@ fn sync_parent_directory(path: &Path) -> AppResult<()> {
     if let Some(parent) = path.parent() {
         let directory = std::fs::File::open(parent)
             .map_err(|e| AppError::Internal(format!("Failed to open ingest directory: {}", e)))?;
-        directory
-            .sync_all()
+        fsync(&directory)
             .map_err(|e| AppError::Internal(format!("Failed to sync ingest directory: {}", e)))?;
     }
     Ok(())
-}
-
-fn write_legacy_atomically(path: &Path, bytes: &[u8]) -> AppResult<()> {
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| AppError::Internal("Invalid ingest file path".to_string()))?;
-    let temporary_path = path.with_file_name(format!(".{file_name}.tmp-{}", Uuid::new_v4()));
-    let mut temporary_file = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary_path)
-    {
-        Ok(file) => file,
-        Err(e) => {
-            let _ = std::fs::remove_file(&temporary_path);
-            return Err(AppError::Internal(format!(
-                "Failed to write temporary ingest file: {}",
-                e
-            )));
-        }
-    };
-    if let Err(e) = temporary_file.write_all(bytes) {
-        let _ = std::fs::remove_file(&temporary_path);
-        return Err(AppError::Internal(format!(
-            "Failed to write temporary ingest file: {}",
-            e
-        )));
-    }
-    if let Err(e) = temporary_file.sync_all() {
-        let _ = std::fs::remove_file(&temporary_path);
-        return Err(AppError::Internal(format!(
-            "Failed to sync temporary ingest file: {}",
-            e
-        )));
-    }
-    if let Err(e) = std::fs::rename(&temporary_path, path) {
-        let _ = std::fs::remove_file(&temporary_path);
-        return Err(AppError::Internal(format!(
-            "Failed to publish ingest file: {}",
-            e
-        )));
-    }
-    sync_parent_directory(path)
-}
-
-/// Saves an event using the legacy, unscoped path.
-pub async fn store_event(base_dir: &Path, event_id: &str, event_data: &[u8]) -> AppResult<PathBuf> {
-    prepare_ingest_dir(base_dir).await?;
-    let path = get_event_path(base_dir, event_id)?;
-    let bytes = event_data.to_vec();
-    let write_path = path.clone();
-    on_blocking_pool("legacy event store", move || {
-        write_legacy_atomically(&write_path, &bytes)
-    })
-    .await?;
-    Ok(path)
 }
 
 /// Saves an event and the metadata needed to recover it after a worker restart.
@@ -392,17 +313,34 @@ pub async fn store_event_with_metadata(
     event_data: &[u8],
     metadata: &EventMetadata,
 ) -> AppResult<PathBuf> {
+    store_event_bytes(
+        base_dir,
+        event_id,
+        bytes::Bytes::copy_from_slice(event_data),
+        metadata,
+    )
+    .await
+}
+
+/// [`store_event_with_metadata`] for a payload already in a [`bytes::Bytes`]
+/// (the request body): handed to the blocking thread by reference count,
+/// never copied.
+pub async fn store_event_bytes(
+    base_dir: &Path,
+    event_id: &str,
+    event_data: bytes::Bytes,
+    metadata: &EventMetadata,
+) -> AppResult<PathBuf> {
     if !same_event_id(&metadata.event_id, event_id) {
         return Err(AppError::Validation(
             "Event metadata does not match event_id".to_string(),
         ));
     }
-    let path = get_project_event_path(base_dir, metadata.project_id, event_id)?;
-    let pending_path = path.with_extension("pending.json");
+    let path = pending_event_path(base_dir, metadata.project_id, event_id)?;
+    let pending_path = path.clone();
     let base_dir = base_dir.to_path_buf();
     let event_id = event_id.to_string();
     let metadata = metadata.clone();
-    let event_data = event_data.to_vec();
     on_blocking_pool("event store", move || {
         // The directory was created at startup (`prepare_ingest_dir`); the
         // retry below covers it disappearing since. Creating it again on
@@ -441,135 +379,65 @@ pub async fn store_event_with_metadata(
     Ok(path)
 }
 
-/// Reads an event from the legacy filesystem path.
-pub async fn read_event(base_dir: &Path, event_id: &str) -> AppResult<Vec<u8>> {
-    let path = get_event_path(base_dir, event_id)?;
-    let pending_path = get_pending_event_path(base_dir, event_id)?;
-    match fs::try_exists(&pending_path).await {
-        Ok(true) => read_pending_record(&pending_path, event_id, None).await,
-        Ok(false) => fs::read(&path)
-            .await
-            .map_err(|e| AppError::Internal(format!("Failed to read event file: {}", e))),
-        Err(e) => Err(AppError::Internal(format!(
-            "Failed to read event file: {}",
-            e
-        ))),
-    }
-}
-
-pub(crate) async fn read_event_with_location(
+/// The payload of a pending event, or `None` when no file holds it: its
+/// digest finished and deleted it, which a replay reads as already handled.
+pub async fn read_event(
     base_dir: &Path,
     project_id: i32,
     event_id: &str,
-) -> AppResult<(Vec<u8>, EventStorageLocation)> {
-    let project_pending_path = get_project_pending_event_path(base_dir, project_id, event_id)?;
-    if let Some(bytes) = read_if_present(&project_pending_path).await? {
-        return Ok((
-            decode_pending_record(&bytes, event_id, Some(project_id))?,
-            EventStorageLocation::Project,
-        ));
-    }
-
-    let project_path = get_project_event_path(base_dir, project_id, event_id)?;
-    if let Some(bytes) = read_if_present(&project_path).await? {
-        return Ok((bytes, EventStorageLocation::Project));
-    }
-
-    let legacy_pending_path = get_pending_event_path(base_dir, event_id)?;
-    if let Some(bytes) = read_if_present(&legacy_pending_path).await? {
-        return Ok((
-            decode_pending_record(&bytes, event_id, Some(project_id))?,
-            EventStorageLocation::Legacy,
-        ));
-    }
-
-    let legacy_path = get_event_path(base_dir, event_id)?;
-    match fs::read(&legacy_path).await {
-        Ok(bytes) => Ok((bytes, EventStorageLocation::Legacy)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(AppError::Internal(format!(
-            "{MISSING_EVENT_FILE}: {}",
-            event_id
-        ))),
-        Err(e) => Err(AppError::Internal(format!(
-            "Failed to read event file: {}",
-            e
-        ))),
-    }
-}
-
-/// Prefix of the error an event read reports when no copy of the event exists
-/// at any location. The recovery worker reads it as "already handled": the
-/// file it listed a moment ago was finished and deleted by the task that
-/// owned it, which is not a failure to replay.
-pub(crate) const MISSING_EVENT_FILE: &str = "Event file not found";
-
-/// Whether an error is the event-file-missing case described at
-/// [`MISSING_EVENT_FILE`].
-pub(crate) fn is_missing_event_file(error: &AppError) -> bool {
-    matches!(error.kind(), AppError::Internal(message) if message.starts_with(MISSING_EVENT_FILE))
-}
-
-pub async fn read_event_for_project(
-    base_dir: &Path,
-    project_id: i32,
-    event_id: &str,
-) -> AppResult<Vec<u8>> {
-    Ok(read_event_with_location(base_dir, project_id, event_id)
+) -> AppResult<Option<Vec<u8>>> {
+    let path = pending_event_path(base_dir, project_id, event_id)?;
+    read_if_present(&path)
         .await?
-        .0)
+        .map(|bytes| decode_pending_record(&bytes, event_id, project_id))
+        .transpose()
 }
 
-/// Deletes an event from the legacy filesystem path.
-pub async fn delete_event(base_dir: &Path, event_id: &str) -> AppResult<()> {
-    delete_paths(vec![
-        get_event_path(base_dir, event_id)?,
-        get_event_metadata_path(base_dir, event_id)?,
-        get_pending_event_path(base_dir, event_id)?,
-    ])
-    .await
+/// What reading a pending event's file found.
+pub(crate) enum PendingRead {
+    /// No file: its digest finished and deleted it.
+    Missing,
+    /// The record, and the metadata it was stored with.
+    Event(EventMetadata, Vec<u8>),
+    /// The read failed (permissions, a directory, I/O): kept, retried.
+    CannotOpen(String),
+    /// A record of a version this release does not read: kept for one that does.
+    OtherVersion,
+    /// Not a readable record of this event. Records are published by an
+    /// atomic rename, so it never becomes readable later.
+    Unreadable(String),
 }
 
-pub(crate) async fn delete_event_at(
-    base_dir: &Path,
-    project_id: i32,
-    event_id: &str,
-    location: EventStorageLocation,
-) -> AppResult<()> {
-    delete_paths(event_paths_at(base_dir, project_id, event_id, location)?).await
+/// Reads and classifies a pending event's file, blocking: the digest calls
+/// it from its prep threads, which a hop to the blocking pool would double.
+pub(crate) fn read_pending(base_dir: &Path, project_id: i32, event_id: Uuid) -> PendingRead {
+    let event_id = event_id.simple().to_string();
+    let path = match pending_event_path(base_dir, project_id, &event_id) {
+        Ok(path) => path,
+        Err(e) => return PendingRead::Unreadable(e.to_string()),
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return PendingRead::Missing,
+        Err(e) => return PendingRead::CannotOpen(e.to_string()),
+    };
+    match serde_json::from_slice::<PendingEventRecord>(&bytes) {
+        // Written by another release (a later one, before a downgrade).
+        Ok(record) if record.version != PENDING_EVENT_VERSION => PendingRead::OtherVersion,
+        Ok(record) => {
+            let metadata = record.metadata.clone();
+            match validate_pending_record(record, &event_id, project_id) {
+                Ok(payload) => PendingRead::Event(metadata, payload),
+                Err(e) => PendingRead::Unreadable(e.to_string()),
+            }
+        }
+        Err(e) => PendingRead::Unreadable(e.to_string()),
+    }
 }
 
-/// Every path an event's durable copy may occupy at `location`.
-pub(crate) fn event_paths_at(
-    base_dir: &Path,
-    project_id: i32,
-    event_id: &str,
-    location: EventStorageLocation,
-) -> AppResult<Vec<PathBuf>> {
-    Ok(match location {
-        EventStorageLocation::Project => vec![
-            get_project_event_path(base_dir, project_id, event_id)?,
-            get_project_pending_event_path(base_dir, project_id, event_id)?,
-        ],
-        EventStorageLocation::Legacy => vec![
-            get_event_path(base_dir, event_id)?,
-            get_event_metadata_path(base_dir, event_id)?,
-            get_pending_event_path(base_dir, event_id)?,
-        ],
-    })
-}
-
-pub async fn delete_event_for_project(
-    base_dir: &Path,
-    project_id: i32,
-    event_id: &str,
-) -> AppResult<()> {
-    delete_event_at(
-        base_dir,
-        project_id,
-        event_id,
-        EventStorageLocation::Project,
-    )
-    .await
+/// Deletes a pending event; one already gone is not an error.
+pub async fn delete_event(base_dir: &Path, project_id: i32, event_id: &str) -> AppResult<()> {
+    delete_paths(vec![pending_event_path(base_dir, project_id, event_id)?]).await
 }
 
 /// Removes the given files, ignoring ones that are already gone, in one
@@ -600,45 +468,47 @@ async fn cleanup_orphaned_temporary_files_with_grace(
     base_dir: &Path,
     grace: Duration,
 ) -> AppResult<()> {
-    let mut entries = match fs::read_dir(base_dir).await {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(AppError::Internal(format!(
-                "Failed to read ingest directory: {}",
-                e
-            )))
-        }
-    };
-    while let Some(entry) = entries
-        .next_entry()
-        .await
-        .map_err(|e| AppError::Internal(format!("Failed to read ingest entry: {}", e)))?
-    {
-        let path = entry.path();
-        let is_expired = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(is_orphaned_temporary_file)
-            && fs::metadata(&path)
-                .await
-                .ok()
-                .and_then(|metadata| metadata.modified().ok())
-                .and_then(|modified| modified.elapsed().ok())
-                .is_some_and(|age| age >= grace);
-        if is_expired {
-            match fs::remove_file(&path).await {
-                Ok(()) => log::debug!("Removed orphaned ingest temp file {:?}", path),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => log::warn!(
-                    "Failed to remove orphaned ingest temp file {:?}: {}",
-                    path,
+    // One blocking hop for the whole walk, like `list_pending_names`.
+    let dir = base_dir.to_path_buf();
+    on_blocking_pool("spool cleanup", move || {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                return Err(AppError::Internal(format!(
+                    "Failed to read ingest directory: {}",
                     e
-                ),
+                )));
+            }
+        };
+        for entry in entries {
+            let entry = entry
+                .map_err(|e| AppError::Internal(format!("Failed to read ingest entry: {}", e)))?;
+            let path = entry.path();
+            let is_expired = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_orphaned_temporary_file)
+                && std::fs::metadata(&path)
+                    .ok()
+                    .and_then(|metadata| metadata.modified().ok())
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age >= grace);
+            if is_expired {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => log::debug!("Removed orphaned ingest temp file {:?}", path),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => log::warn!(
+                        "Failed to remove orphaned ingest temp file {:?}: {}",
+                        path,
+                        e
+                    ),
+                }
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 fn parse_project_pending_filename(file_name: &str) -> Option<(i32, Uuid)> {
@@ -648,18 +518,29 @@ fn parse_project_pending_filename(file_name: &str) -> Option<(i32, Uuid)> {
     Some((project_id.parse().ok()?, Uuid::parse_str(event_id).ok()?))
 }
 
-fn pending_filename_matches(file_name: &str, metadata: &EventMetadata, event_id: Uuid) -> bool {
-    match parse_project_pending_filename(file_name) {
-        Some((project_id, filename_id)) => {
-            project_id == metadata.project_id && filename_id == event_id
-        }
-        None => {
-            file_name
-                .strip_suffix(".pending.json")
-                .and_then(|id| Uuid::parse_str(id).ok())
-                == Some(event_id)
-        }
-    }
+/// The subdirectory of the spool a file goes to when its digest keeps
+/// failing, or when it cannot be read as a pending record at all. Nothing
+/// reads it: the startup scan, the recovery listing and the metrics only
+/// look at the spool's own entries. An operator inspects a file there and
+/// moves it back to the spool to replay it.
+pub const DEAD_LETTER_DIR: &str = "dead";
+
+/// Moves a pending event's file into [`DEAD_LETTER_DIR`]. Renamed, never
+/// deleted: the file is the only copy of an acknowledged event.
+pub async fn dead_letter_event(
+    base_dir: &Path,
+    project_id: i32,
+    event_id: &str,
+) -> AppResult<PathBuf> {
+    let from = pending_event_path(base_dir, project_id, event_id)?;
+    let dead = base_dir.join(DEAD_LETTER_DIR);
+    let to = dead.join(from.file_name().unwrap_or_default());
+    on_blocking_pool("dead letter", move || {
+        std::fs::create_dir_all(&dead).map_err(|e| AppError::from_io("dead letter", e))?;
+        std::fs::rename(&from, &to).map_err(|e| AppError::from_io("dead letter", e))?;
+        Ok(to)
+    })
+    .await
 }
 
 /// Reads pending event metadata left by an interrupted or exhausted digest.
@@ -667,13 +548,12 @@ pub async fn list_pending_event_metadata(base_dir: &Path) -> AppResult<Vec<Event
     list_pending_event_metadata_except(base_dir, |_, _| false).await
 }
 
-/// [`list_pending_event_metadata`], skipping every project-scoped file whose
+/// [`list_pending_event_metadata`], skipping every file whose
 /// `(project_id, event_id)` the caller says it owns, before the file is read.
 ///
 /// A scan reads and parses each candidate in full (payload included), so
 /// under a backlog of thousands of in-flight events a scan that only filtered
-/// afterwards cost hundreds of megabytes of reads for nothing. Legacy files
-/// carry no project id in their name and are read as before.
+/// afterwards cost hundreds of megabytes of reads for nothing.
 pub(crate) async fn list_pending_event_metadata_except(
     base_dir: &Path,
     owned: impl Fn(i32, Uuid) -> bool,
@@ -686,7 +566,7 @@ pub(crate) async fn list_pending_event_metadata_except(
             return Err(AppError::Internal(format!(
                 "Failed to read ingest directory: {}",
                 e
-            )))
+            )));
         }
     };
     let mut pending = Vec::new();
@@ -702,15 +582,11 @@ pub(crate) async fn list_pending_event_metadata_except(
             Some(file_name) => file_name,
             None => continue,
         };
-        let is_pending_record = file_name.ends_with(".pending.json");
-        let is_legacy_metadata = file_name.ends_with(".meta.json");
-        if !is_pending_record && !is_legacy_metadata {
+        let Some((file_project_id, file_event_id)) = parse_project_pending_filename(file_name)
+        else {
             continue;
-        }
-        if is_pending_record
-            && parse_project_pending_filename(file_name)
-                .is_some_and(|(project_id, event_id)| owned(project_id, event_id))
-        {
+        };
+        if owned(file_project_id, file_event_id) {
             continue;
         }
 
@@ -721,51 +597,66 @@ pub(crate) async fn list_pending_event_metadata_except(
                 continue;
             }
         };
-        if is_pending_record {
-            match serde_json::from_slice::<PendingEventRecord>(&bytes) {
-                Ok(record) if record.version == PENDING_EVENT_VERSION => {
-                    match Uuid::parse_str(&record.metadata.event_id) {
-                        Ok(metadata_id) => {
-                            let filename_matches =
-                                pending_filename_matches(file_name, &record.metadata, metadata_id);
-                            if filename_matches
-                                && seen_events.insert((record.metadata.project_id, metadata_id))
-                            {
-                                pending.push(record.metadata);
-                            } else if !filename_matches {
-                                log::warn!("Skipping invalid pending event identity: {:?}", path);
-                            }
-                        }
-                        Err(_) => log::warn!("Skipping invalid pending event identity: {:?}", path),
-                    }
+        match serde_json::from_slice::<PendingEventRecord>(&bytes) {
+            Ok(record)
+                if record.version == PENDING_EVENT_VERSION
+                    && record.metadata.project_id == file_project_id
+                    && Uuid::parse_str(&record.metadata.event_id).ok() == Some(file_event_id) =>
+            {
+                if seen_events.insert((file_project_id, file_event_id)) {
+                    pending.push(record.metadata);
                 }
-                Ok(_) => log::warn!("Skipping invalid pending event identity: {:?}", path),
-                Err(e) => log::warn!("Skipping malformed pending event {:?}: {}", path, e),
             }
-        } else {
-            match serde_json::from_slice::<EventMetadata>(&bytes) {
-                Ok(metadata) => {
-                    if let Ok(event_id) = Uuid::parse_str(&metadata.event_id) {
-                        if seen_events.insert((metadata.project_id, event_id)) {
-                            pending.push(metadata);
-                        }
-                    } else {
-                        log::warn!("Skipping invalid event metadata identity: {:?}", path);
-                    }
-                }
-                Err(e) => log::warn!("Skipping malformed event metadata {:?}: {}", path, e),
-            }
+            Ok(_) => log::warn!("Skipping invalid pending event identity: {:?}", path),
+            Err(e) => log::warn!("Skipping malformed pending event {:?}: {}", path, e),
         }
     }
 
     Ok(pending)
 }
 
-/// Gets the ingest directory from config or uses default
-pub fn get_ingest_dir(configured_dir: Option<&str>) -> PathBuf {
-    configured_dir
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_INGEST_DIR))
+/// The pending events in the spool, by file name alone: `(project, event,
+/// file size)`, skipping every file the caller says it owns. Nothing is
+/// opened; reading and classifying a file is the digest's.
+pub(crate) async fn list_pending_names(
+    base_dir: &Path,
+    owned: impl Fn(i32, Uuid) -> bool,
+) -> AppResult<Vec<(i32, Uuid, u64)>> {
+    cleanup_orphaned_temporary_files(base_dir).await?;
+    // One blocking hop for the whole walk, not one per entry (`tokio::fs`).
+    let dir = base_dir.to_path_buf();
+    let names = on_blocking_pool("spool listing", move || {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(AppError::Internal(format!(
+                    "Failed to read ingest directory: {}",
+                    e
+                )));
+            }
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry
+                .map_err(|e| AppError::Internal(format!("Failed to read ingest entry: {}", e)))?;
+            let Some((project_id, event_id)) = entry
+                .file_name()
+                .to_str()
+                .and_then(parse_project_pending_filename)
+            else {
+                continue;
+            };
+            let size = entry.metadata().map_or(0, |m| m.len());
+            names.push((project_id, event_id, size));
+        }
+        Ok(names)
+    })
+    .await?;
+    Ok(names
+        .into_iter()
+        .filter(|&(project_id, event_id, _)| !owned(project_id, event_id))
+        .collect())
 }
 
 #[cfg(test)]
@@ -779,35 +670,46 @@ mod tests {
             project_id,
             ingested_at: chrono::Utc::now(),
             remote_addr: None,
+            sent_at: None,
         }
     }
 
+    /// The digest holds the record's bytes and the decoded payload, never a
+    /// second copy of the base64 text.
     #[test]
-    fn test_get_event_path_valid_uuid() {
-        let base = Path::new("/tmp/test");
-        let path = get_event_path(base, "9ec79c33-ec99-42ab-8353-589fcb2e04dc").unwrap();
-        assert!(path
-            .to_string_lossy()
-            .contains("9ec79c33ec9942ab8353589fcb2e04dc.json"));
+    fn a_pending_record_borrows_its_payload_from_the_bytes_read() {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "version": PENDING_EVENT_VERSION,
+            "metadata": metadata("9ec79c33ec9942ab8353589fcb2e04dc", 7),
+            "event_data": "e30=",
+        }))
+        .unwrap();
+        let record: PendingEventRecord = serde_json::from_slice(&bytes).unwrap();
+        assert!(matches!(
+            record.event_data,
+            std::borrow::Cow::Borrowed("e30=")
+        ));
+        assert_eq!(
+            decode_pending_record(&bytes, "9ec79c33ec9942ab8353589fcb2e04dc", 7).unwrap(),
+            b"{}"
+        );
     }
 
     #[test]
-    fn test_get_event_path_invalid_uuid() {
+    fn test_pending_event_path_valid_uuid() {
         let base = Path::new("/tmp/test");
-        let result = get_event_path(base, "not-a-uuid");
+        let path = pending_event_path(base, 7, "9ec79c33-ec99-42ab-8353-589fcb2e04dc").unwrap();
+        assert!(
+            path.to_string_lossy()
+                .ends_with("project-7-9ec79c33ec9942ab8353589fcb2e04dc.pending.json")
+        );
+    }
+
+    #[test]
+    fn test_pending_event_path_invalid_uuid() {
+        let base = Path::new("/tmp/test");
+        let result = pending_event_path(base, 7, "not-a-uuid");
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_get_ingest_dir_default() {
-        let dir = get_ingest_dir(None);
-        assert_eq!(dir, PathBuf::from("/tmp/rustrak/ingest"));
-    }
-
-    #[test]
-    fn test_get_ingest_dir_custom() {
-        let dir = get_ingest_dir(Some("/custom/path"));
-        assert_eq!(dir, PathBuf::from("/custom/path"));
     }
 
     #[tokio::test]
@@ -846,15 +748,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            read_event_for_project(dir.path(), 7, event_id)
-                .await
-                .unwrap(),
+            read_event(dir.path(), 7, event_id).await.unwrap().unwrap(),
             br#"{"project":7}"#
         );
         assert_eq!(
-            read_event_for_project(dir.path(), 8, event_id)
-                .await
-                .unwrap(),
+            read_event(dir.path(), 8, event_id).await.unwrap().unwrap(),
             br#"{"project":8}"#
         );
         let pending = list_pending_event_metadata(dir.path()).await.unwrap();
@@ -862,13 +760,9 @@ mod tests {
         assert!(pending.iter().any(|item| item.project_id == 7));
         assert!(pending.iter().any(|item| item.project_id == 8));
 
-        delete_event_at(dir.path(), 7, event_id, EventStorageLocation::Project)
-            .await
-            .unwrap();
+        delete_event(dir.path(), 7, event_id).await.unwrap();
         assert_eq!(
-            read_event_for_project(dir.path(), 8, event_id)
-                .await
-                .unwrap(),
+            read_event(dir.path(), 8, event_id).await.unwrap().unwrap(),
             br#"{"project":8}"#
         );
     }
@@ -887,9 +781,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            read_event_for_project(dir.path(), 7, event_id)
-                .await
-                .unwrap(),
+            read_event(dir.path(), 7, event_id).await.unwrap().unwrap(),
             br#"{"first":true}"#
         );
     }
@@ -922,17 +814,15 @@ mod tests {
                 .await
                 .unwrap();
 
-            let pending_path = get_project_pending_event_path(dir.path(), 7, &event_id).unwrap();
-            let record: PendingEventRecord =
-                serde_json::from_slice(&fs::read(&pending_path).await.unwrap()).unwrap();
+            let pending_path = pending_event_path(dir.path(), 7, &event_id).unwrap();
+            let bytes = fs::read(&pending_path).await.unwrap();
+            let record: PendingEventRecord = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(record.version, PENDING_EVENT_VERSION);
             assert_eq!(record.metadata.event_id, event_id);
-            let stored_payload = STANDARD.decode(record.event_data).unwrap();
+            let stored_payload = STANDARD.decode(record.event_data.as_bytes()).unwrap();
             assert_eq!(stored_payload, payload);
             assert_eq!(
-                read_event_for_project(dir.path(), 7, &event_id)
-                    .await
-                    .unwrap(),
+                read_event(dir.path(), 7, &event_id).await.unwrap().unwrap(),
                 payload
             );
         }
@@ -944,24 +834,24 @@ mod tests {
         // foreign or corrupted record and must not be recovered as an event.
         let dir = tempfile::tempdir().unwrap();
         let event_id = "9ec79c33-ec99-42ab-8353-589fcb2e04dc";
-        let pending_path = get_project_pending_event_path(dir.path(), 7, event_id).unwrap();
+        let pending_path = pending_event_path(dir.path(), 7, event_id).unwrap();
         let record = PendingEventRecord {
             version: 2,
             metadata: metadata(event_id, 7),
-            event_data: STANDARD.encode(b"{}"),
+            event_data: STANDARD.encode(b"{}").into(),
         };
         fs::create_dir_all(dir.path()).await.unwrap();
         fs::write(&pending_path, serde_json::to_vec(&record).unwrap())
             .await
             .unwrap();
 
-        assert!(list_pending_event_metadata(dir.path())
-            .await
-            .unwrap()
-            .is_empty());
-        assert!(read_event_for_project(dir.path(), 7, event_id)
-            .await
-            .is_err());
+        assert!(
+            list_pending_event_metadata(dir.path())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(read_event(dir.path(), 7, event_id).await.is_err());
     }
 
     #[tokio::test]
@@ -980,6 +870,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn names_are_listed_with_their_size_skipping_owned_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let (kept, owned) = (Uuid::new_v4(), Uuid::new_v4());
+        for id in [kept, owned] {
+            let id = id.simple().to_string();
+            store_event_bytes(
+                dir.path(),
+                &id,
+                bytes::Bytes::from_static(b"{}"),
+                &metadata(&id, 7),
+            )
+            .await
+            .unwrap();
+        }
+        std::fs::write(dir.path().join("unrelated.txt"), b"x").unwrap();
+
+        let names = list_pending_names(dir.path(), |_, id| id == owned)
+            .await
+            .unwrap();
+
+        assert_eq!(names.len(), 1);
+        let (project_id, event_id, size) = names[0];
+        assert_eq!((project_id, event_id), (7, kept));
+        let path = pending_event_path(dir.path(), 7, &kept.simple().to_string()).unwrap();
+        assert_eq!(size, std::fs::metadata(path).unwrap().len());
+    }
+
+    #[tokio::test]
     async fn recovery_listing_skips_owned_files_without_reading_them() {
         let dir = tempfile::tempdir().unwrap();
         let owned_id = "9ec79c33-ec99-42ab-8353-589fcb2e04dc";
@@ -991,7 +909,7 @@ mod tests {
             .await
             .unwrap();
         // An owned file that is not even valid JSON: proof it was never read.
-        let owned_path = get_project_pending_event_path(dir.path(), 7, owned_id).unwrap();
+        let owned_path = pending_event_path(dir.path(), 7, owned_id).unwrap();
         fs::write(&owned_path, b"not json").await.unwrap();
 
         let owned_uuid = Uuid::parse_str(owned_id).unwrap();
@@ -1008,13 +926,10 @@ mod tests {
     #[tokio::test]
     async fn a_read_of_a_vanished_event_reports_it_as_missing() {
         let dir = tempfile::tempdir().unwrap();
-        let error = read_event_for_project(dir.path(), 7, "9ec79c33-ec99-42ab-8353-589fcb2e04dc")
+        let read = read_event(dir.path(), 7, "9ec79c33-ec99-42ab-8353-589fcb2e04dc")
             .await
-            .unwrap_err();
-        assert!(is_missing_event_file(&error), "{error}");
-        assert!(!is_missing_event_file(&AppError::Internal(
-            "Failed to read event file: permission denied".to_string()
-        )));
+            .unwrap();
+        assert!(read.is_none());
     }
 
     proptest! {
@@ -1059,7 +974,7 @@ mod tests {
         while let Some(entry) = entries.next_entry().await.unwrap() {
             names.push(entry.file_name().to_string_lossy().into_owned());
         }
-        let pending = get_project_pending_event_path(dir.path(), 7, event_id).unwrap();
+        let pending = pending_event_path(dir.path(), 7, event_id).unwrap();
         assert_eq!(
             names,
             vec![pending.file_name().unwrap().to_string_lossy().into_owned()],
@@ -1080,9 +995,7 @@ mod tests {
         first.unwrap();
         second.unwrap();
 
-        let stored = read_event_for_project(dir.path(), 7, event_id)
-            .await
-            .unwrap();
+        let stored = read_event(dir.path(), 7, event_id).await.unwrap().unwrap();
         assert!(stored == br#"{"first":true}"# || stored == br#"{"second":true}"#);
         assert_eq!(
             list_pending_event_metadata(dir.path()).await.unwrap().len(),
@@ -1102,7 +1015,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let event_id = "9ec79c33-ec99-42ab-8353-589fcb2e04dc";
         let event_metadata = metadata(event_id, 7);
-        let pending_path = get_project_pending_event_path(dir.path(), 7, event_id).unwrap();
+        let pending_path = pending_event_path(dir.path(), 7, event_id).unwrap();
 
         fs::create_dir_all(dir.path()).await.unwrap();
         fs::write(&pending_path, b"malformed").await.unwrap();
@@ -1114,9 +1027,7 @@ mod tests {
         first.unwrap();
         second.unwrap();
 
-        let stored = read_event_for_project(dir.path(), 7, event_id)
-            .await
-            .unwrap();
+        let stored = read_event(dir.path(), 7, event_id).await.unwrap().unwrap();
         assert!(stored == br#"{"first":true}"# || stored == br#"{"second":true}"#);
     }
 
@@ -1135,67 +1046,28 @@ mod tests {
     async fn malformed_pending_record_is_retained_for_recovery() {
         let dir = tempfile::tempdir().unwrap();
         let event_id = "9ec79c33-ec99-42ab-8353-589fcb2e04dc";
-        store_event(dir.path(), event_id, br#"{"legacy":true}"#)
-            .await
-            .unwrap();
         store_event_with_metadata(dir.path(), event_id, br"{}", &metadata(event_id, 7))
             .await
             .unwrap();
-        let pending_path = get_project_pending_event_path(dir.path(), 7, event_id).unwrap();
+        let pending_path = pending_event_path(dir.path(), 7, event_id).unwrap();
         let malformed = PendingEventRecord {
             version: PENDING_EVENT_VERSION,
             metadata: metadata(event_id, 7),
-            event_data: "not-base64".to_string(),
+            event_data: "not-base64".into(),
         };
         fs::write(&pending_path, serde_json::to_vec(&malformed).unwrap())
             .await
             .unwrap();
 
-        assert!(read_event_for_project(dir.path(), 7, event_id)
-            .await
-            .is_err());
+        assert!(read_event(dir.path(), 7, event_id).await.is_err());
         assert!(fs::try_exists(pending_path).await.unwrap());
-        assert!(
-            fs::try_exists(get_event_path(dir.path(), event_id).unwrap())
-                .await
-                .unwrap()
-        );
-    }
-
-    #[tokio::test]
-    async fn legacy_event_write_is_atomic_and_does_not_follow_symlinks() {
-        let dir = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let event_id = "9ec79c33-ec99-42ab-8353-589fcb2e04dc";
-        let path = get_event_path(dir.path(), event_id).unwrap();
-        let outside_path = outside.path().join("outside.json");
-        fs::write(&outside_path, b"keep").await.unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside_path, &path).unwrap();
-
-        #[cfg(unix)]
-        {
-            store_event(dir.path(), event_id, br#"{"updated":true}"#)
-                .await
-                .unwrap();
-            assert_eq!(fs::read(&outside_path).await.unwrap(), b"keep");
-            assert_eq!(fs::read(&path).await.unwrap(), br#"{"updated":true}"#);
-            assert!(!fs::symlink_metadata(&path)
-                .await
-                .unwrap()
-                .file_type()
-                .is_symlink());
-        }
-
-        #[cfg(not(unix))]
-        let _ = (outside_path, path);
     }
 
     #[tokio::test]
     async fn malformed_duplicate_record_is_quarantined_before_replacement() {
         let dir = tempfile::tempdir().unwrap();
         let event_id = "9ec79c33-ec99-42ab-8353-589fcb2e04dc";
-        let pending_path = get_project_pending_event_path(dir.path(), 7, event_id).unwrap();
+        let pending_path = pending_event_path(dir.path(), 7, event_id).unwrap();
         fs::create_dir_all(dir.path()).await.unwrap();
         fs::write(&pending_path, b"{").await.unwrap();
 
@@ -1209,9 +1081,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            read_event_for_project(dir.path(), 7, event_id)
-                .await
-                .unwrap(),
+            read_event(dir.path(), 7, event_id).await.unwrap().unwrap(),
             br#"{"recovered":true}"#
         );
         let mut entries = fs::read_dir(dir.path()).await.unwrap();
@@ -1230,12 +1100,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let event_id = "9ec79c33-ec99-42ab-8353-589fcb2e04dc";
-        let pending_path = get_project_pending_event_path(dir.path(), 7, event_id).unwrap();
+        let pending_path = pending_event_path(dir.path(), 7, event_id).unwrap();
         let outside_path = outside.path().join("outside.pending.json");
         let old_record = PendingEventRecord {
             version: PENDING_EVENT_VERSION,
             metadata: metadata(event_id, 7),
-            event_data: STANDARD.encode(br#"{"outside":true}"#),
+            event_data: STANDARD.encode(br#"{"outside":true}"#).into(),
         };
         let old_bytes = serde_json::to_vec(&old_record).unwrap();
 
@@ -1253,17 +1123,17 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            read_event_for_project(dir.path(), 7, event_id)
-                .await
-                .unwrap(),
+            read_event(dir.path(), 7, event_id).await.unwrap().unwrap(),
             br#"{"replacement":true}"#
         );
         assert_eq!(fs::read(&outside_path).await.unwrap(), old_bytes);
-        assert!(!fs::symlink_metadata(&pending_path)
-            .await
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            !fs::symlink_metadata(&pending_path)
+                .await
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[tokio::test]
@@ -1287,36 +1157,5 @@ mod tests {
         list_pending_event_metadata(dir.path()).await.unwrap();
 
         assert!(fs::try_exists(active).await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn legacy_pending_event_metadata_round_trips_and_deletes_with_event() {
-        let dir = tempfile::tempdir().unwrap();
-        let event_id = "9ec79c33-ec99-42ab-8353-589fcb2e04dc";
-        let metadata = metadata(event_id, 7);
-
-        let legacy_path = get_pending_event_path(dir.path(), event_id).unwrap();
-        fs::create_dir_all(dir.path()).await.unwrap();
-        let record = PendingEventRecord {
-            version: PENDING_EVENT_VERSION,
-            metadata: metadata.clone(),
-            event_data: STANDARD.encode(br"{}"),
-        };
-        fs::write(&legacy_path, serde_json::to_vec(&record).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(
-            read_event_for_project(dir.path(), 7, event_id)
-                .await
-                .unwrap(),
-            br"{}"
-        );
-        delete_event_at(dir.path(), 7, event_id, EventStorageLocation::Legacy)
-            .await
-            .unwrap();
-        assert!(list_pending_event_metadata(dir.path())
-            .await
-            .unwrap()
-            .is_empty());
     }
 }

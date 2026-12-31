@@ -1,5 +1,6 @@
+import { Select, SelectItem, Tag } from '@rustrak/ui';
 import { useMemo, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { stackTraceMarkdown } from '@/features/event/lib/event-markdown';
 import {
   type ExceptionChain,
   findBestThread,
@@ -8,21 +9,16 @@ import {
   orderFramesForDisplay,
   type Thread,
 } from '@/features/event/lib/format-stack-trace';
+import { useTranslations } from '@/shared/i18n/use-translations';
 import { CopyAsDropdown } from '@/shared/ui/components/copy-as-dropdown';
-import { Badge } from '@/shared/ui/components/shadcn/badge';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/shared/ui/components/shadcn/select';
-import { StackFrameItem } from './stack-frame-item';
+import { type FrameSourceUrl, StackFrameItem } from './stack-frame-item';
+import { StackTrace } from './stack-trace';
 
 interface ThreadsSectionProps {
   threads: Thread[];
   exception?: ExceptionChain;
   platform?: string;
+  sourceUrl?: FrameSourceUrl;
 }
 
 function threadLabel(
@@ -40,6 +36,7 @@ export function ThreadsSection({
   threads,
   exception,
   platform,
+  sourceUrl,
 }: ThreadsSectionProps) {
   const t = useTranslations('events');
   const bestThread = useMemo(() => findBestThread(threads), [threads]);
@@ -49,7 +46,7 @@ export function ThreadsSection({
 
   if (threads.length === 0) {
     return (
-      <div className="text-center py-12 text-muted-foreground">
+      <div className="py-12 text-center text-body text-fg-muted">
         {t('stackTrace.empty')}
       </div>
     );
@@ -58,29 +55,35 @@ export function ThreadsSection({
   const activeThread =
     threads.find((thread, i) => threadKey(thread, i) === activeKey) ??
     bestThread;
-  const matchedException = matchExceptionForThread(exception, activeThread);
+  const chain = matchExceptionForThread(exception, activeThread);
 
-  const originalFrames =
-    matchedException?.stacktrace?.frames ??
-    activeThread?.stacktrace?.frames ??
-    [];
+  const originalFrames = activeThread?.stacktrace?.frames ?? [];
   const displayFrames = orderFramesForDisplay(originalFrames, platform);
 
-  const copyFormats = matchedException
+  const markdownValue = stackTraceMarkdown(chain, activeThread);
+  const markdown = markdownValue
+    ? [{ label: t('copy.markdown'), value: markdownValue }]
+    : [];
+  const copyFormats = chain
     ? [
+        ...markdown,
         {
           label: t('copy.plainText'),
-          value: formatStackTraceAsText(
-            { values: [matchedException] },
-            platform,
-          ),
+          value: formatStackTraceAsText(chain, platform),
         },
-        {
-          label: t('copy.json'),
-          value: JSON.stringify(matchedException, null, 2),
-        },
+        { label: t('copy.json'), value: JSON.stringify(chain, null, 2) },
       ]
-    : [{ label: t('copy.json'), value: JSON.stringify(activeThread, null, 2) }];
+    : [
+        ...markdown,
+        { label: t('copy.json'), value: JSON.stringify(activeThread, null, 2) },
+      ];
+
+  const threadItems = Object.fromEntries(
+    threads.map((thread, i) => [
+      threadKey(thread, i),
+      `${threadLabel(thread, t)}${thread.crashed ? t('threads.crashedSuffix') : ''}`,
+    ]),
+  );
 
   return (
     <div className="space-y-4">
@@ -91,57 +94,46 @@ export function ThreadsSection({
             onValueChange={(value) => {
               if (value) setActiveKey(value);
             }}
+            items={threadItems}
+            aria-label={t('threads.thread')}
+            className="w-65"
           >
-            <SelectTrigger className="w-[260px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {threads.map((thread, i) => (
-                <SelectItem
-                  key={threadKey(thread, i)}
-                  value={threadKey(thread, i)}
-                >
-                  {threadLabel(thread, t)}
-                  {thread.crashed ? t('threads.crashedSuffix') : ''}
-                </SelectItem>
-              ))}
-            </SelectContent>
+            {Object.entries(threadItems).map(([key, label]) => (
+              <SelectItem key={key} value={key}>
+                {label}
+              </SelectItem>
+            ))}
           </Select>
         ) : (
-          <p className="text-sm font-semibold">
+          <p className="font-semibold text-body text-fg">
             {activeThread ? threadLabel(activeThread, t) : t('threads.thread')}
           </p>
         )}
 
         <div className="flex items-center gap-2">
           {activeThread?.crashed && (
-            <Badge variant="destructive">{t('threads.crashed')}</Badge>
+            <Tag tone="error" variant="soft">
+              {t('threads.crashed')}
+            </Tag>
           )}
           {activeThread?.current && (
-            <Badge variant="outline">{t('threads.current')}</Badge>
+            <Tag variant="soft">{t('threads.current')}</Tag>
           )}
-          {activeThread?.main && (
-            <Badge variant="outline">{t('threads.main')}</Badge>
-          )}
+          {activeThread?.main && <Tag variant="soft">{t('threads.main')}</Tag>}
           {activeThread?.state && (
-            <Badge variant="secondary">{activeThread.state}</Badge>
+            <Tag variant="soft">{activeThread.state}</Tag>
           )}
           <CopyAsDropdown formats={copyFormats} />
         </div>
       </div>
 
-      {matchedException && (
-        <div className="space-y-1">
-          <h3 className="text-lg font-bold text-destructive">
-            {matchedException.type}
-          </h3>
-          <p className="text-sm text-muted-foreground">
-            {matchedException.value}
-          </p>
-        </div>
-      )}
-
-      {displayFrames.length > 0 ? (
+      {chain ? (
+        <StackTrace
+          exception={chain}
+          platform={platform}
+          sourceUrl={sourceUrl}
+        />
+      ) : displayFrames.length > 0 ? (
         <div className="space-y-2">
           {displayFrames.map((frame) => {
             const originalIdx = originalFrames.indexOf(frame);
@@ -150,12 +142,13 @@ export function ThreadsSection({
                 key={originalIdx}
                 frame={frame}
                 index={originalIdx + 1}
+                sourceUrl={sourceUrl}
               />
             );
           })}
         </div>
       ) : (
-        <div className="text-center py-12 text-muted-foreground">
+        <div className="py-12 text-center text-body text-fg-muted">
           {t('stackTrace.emptyForThread')}
         </div>
       )}

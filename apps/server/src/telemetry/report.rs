@@ -34,6 +34,7 @@ pub struct Report {
     pub sqlite_db_mb: Option<u64>,
     pub ingest_dir_pending: u64,
     pub volume: Volume,
+    pub plugins: Plugins,
     pub health: Health,
     pub config: ConfigFacts,
 }
@@ -48,6 +49,28 @@ pub struct Volume {
     pub transactions_24h: u64,
     pub sessions_24h: u64,
     pub logs_24h: u64,
+    /// Projects with a GitHub repository connected.
+    pub github_projects: u64,
+    /// Of those, the ones that open GitHub issues automatically.
+    pub github_auto_create_projects: u64,
+    /// Projects with auto resolve on.
+    pub auto_resolve_projects: u64,
+}
+
+/// What plugins are installed and where they run. Counts are blurred; only
+/// plugins from the signed registry are named, since those ids are public.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+pub struct Plugins {
+    pub installed: u64,
+    pub from_registry: u64,
+    pub from_upload: u64,
+    /// Turned on in every project.
+    pub all_projects: u64,
+    /// Plugin and project pairs turned on one by one.
+    pub project_activations: u64,
+    pub uninstalled: u64,
+    /// `id@version` of each installed registry plugin, sorted.
+    pub registry: Vec<String>,
 }
 
 /// Which knobs are set. Booleans and kinds only, never values.
@@ -58,8 +81,14 @@ pub struct ConfigFacts {
     pub smtp_configured: bool,
     pub session_secret_set: bool,
     pub alert_providers: Vec<String>,
+    /// Whether a GitHub App is connected to this server.
+    pub github_connected: bool,
     /// Whether any quota limit differs from its default. Never the limits.
     pub quota_customized: bool,
+    /// Whether the plugin registry is on (`RUSTRAK_PLUGIN_REGISTRY` not `off`).
+    pub plugin_registry: bool,
+    /// Whether `RUSTRAK_PLUGIN_REGISTRY_KEYS` adds keys. Never the keys.
+    pub plugin_registry_custom_keys: bool,
 }
 
 #[derive(Debug, thiserror::Error)]

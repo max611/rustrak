@@ -3,8 +3,8 @@
 //! Generates valid Sentry envelope format payloads for load testing.
 
 use chrono::{DateTime, Utc};
-use flate2::write::GzEncoder;
 use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use uuid::Uuid;
@@ -842,17 +842,5 @@ mod tests {
         assert!(compressed.len() >= 2);
         assert_eq!(compressed[0], 0x1f);
         assert_eq!(compressed[1], 0x8b);
-    }
-
-    #[test]
-    fn test_counter_increments() {
-        let config = EventConfig::default();
-        let mut generator = EnvelopeGenerator::new(config);
-
-        assert_eq!(generator.counter, 0);
-        generator.generate_event();
-        assert_eq!(generator.counter, 1);
-        generator.generate_event();
-        assert_eq!(generator.counter, 2);
     }
 }

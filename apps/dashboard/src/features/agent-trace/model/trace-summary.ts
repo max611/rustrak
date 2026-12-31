@@ -1,4 +1,5 @@
-import type { Span } from '@rustrak/client';
+import type { SpanResponse } from '@rustrak/client';
+import { type WaterfallRow, waterfallRows } from '@/shared/lib/waterfall';
 import { defaultSelectedSpanId } from './filters';
 
 /** The header figures for one agent trace. */
@@ -17,7 +18,7 @@ export interface TraceSummary {
   models: string[];
 }
 
-function epochMs(iso: string | null): number | null {
+function epochMs(iso: string | null | undefined): number | null {
   if (!iso) return null;
   const parsed = Date.parse(iso);
   return Number.isNaN(parsed) ? null : parsed;
@@ -31,7 +32,7 @@ function epochMs(iso: string | null): number | null {
  * fact about the gen_ai semantics, not about this route, and it is the kind of
  * thing that should be provable rather than commented.
  */
-export function summarizeTrace(spans: Span[]): TraceSummary {
+export function summarizeTrace(spans: SpanResponse[]): TraceSummary {
   const starts = spans
     .map((s) => epochMs(s.start_timestamp))
     .filter((v): v is number => v != null);
@@ -94,7 +95,7 @@ export interface SelectedSpan {
  * reach the request are ones already loaded from the server.
  */
 export function resolveSelectedSpan(
-  spans: Span[],
+  spans: SpanResponse[],
   requestedSpanId: string | undefined,
 ): SelectedSpan {
   if (requestedSpanId == null) {
@@ -110,4 +111,40 @@ export function resolveSelectedSpan(
     selectedSpanId: inTrace ? requestedSpanId : undefined,
     requestedMissing: !inTrace,
   };
+}
+
+/**
+ * The trace as waterfall rows, children linked through `parent_span_id`, each
+ * named by what it ran -- the agent, the model, the tool -- since the op
+ * already says what kind it is.
+ */
+export function waterfallSpans(spans: SpanResponse[]): WaterfallRow[] {
+  return waterfallRows(
+    spans.map((s) => ({
+      id: s.id,
+      spanId: s.span_id,
+      parentSpanId: s.parent_span_id,
+      startMs: epochMs(s.start_timestamp),
+      endMs: epochMs(s.timestamp),
+      op: s.op ?? undefined,
+      description: spanName(s) ?? s.description ?? undefined,
+      status: s.status ?? undefined,
+      operationType: s.gen_ai_operation_type ?? undefined,
+    })),
+    { origin: summarizeTrace(spans).startedAt ?? 0, orphanParentId: null },
+  );
+}
+
+/** What a span ran: its agent, its model or its tool. */
+function spanName(span: SpanResponse): string | null {
+  switch (span.gen_ai_operation_type) {
+    case 'agent':
+      return span.gen_ai_agent_name;
+    case 'ai_client':
+      return span.gen_ai_response_model ?? span.gen_ai_request_model;
+    case 'tool':
+      return span.gen_ai_tool_name;
+    default:
+      return null;
+  }
 }

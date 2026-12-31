@@ -1,3 +1,7 @@
+---
+description: "What to set before real traffic: secrets, HTTPS, reverse proxy, backups, health checks and a pre-launch checklist."
+---
+
 # Production Checklist
 
 Essential steps before going live.
@@ -68,7 +72,7 @@ was loaded from: the public host, through the proxy, like every other request.
 
 ### One hostname
 
-The simple case, and now the default one. Everything lives behind one name:
+The usual case. Everything lives behind one name:
 
 ```yaml
 # docker-compose.yml
@@ -115,6 +119,56 @@ rules, because there is nothing to split: the server decides for itself which
 paths are the API's and which are the dashboard's, and the two lists cannot
 disagree because there is only one of them.
 
+### Under a sub-path
+
+Rustrak can share a hostname with other applications, at a path of its own. Put
+the path in `PUBLIC_URL`, and there is nothing else to set:
+
+```bash
+PUBLIC_URL=https://example.com/rustrak
+```
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name example.com;
+
+    location /rustrak/ { proxy_pass http://server:8080; }
+    location = /rustrak { return 301 /rustrak/; }
+
+    # Only for assistants that sign in to the MCP server.
+    location = /.well-known/oauth-authorization-server/rustrak {
+        proxy_pass http://server:8080;
+    }
+    location = /.well-known/oauth-protected-resource/rustrak/mcp {
+        proxy_pass http://server:8080;
+    }
+}
+```
+
+Keep the `proxy_set_header` lines from the example above. It does not matter
+whether the proxy forwards the prefix or removes it (`proxy_pass
+http://server:8080/;` in nginx, `handle_path` in Caddy, `StripPrefix` in
+Traefik): the server answers both.
+
+The path is part of every DSN, `https://<key>@example.com/rustrak/1`, which
+Sentry SDKs support. Sign-in callbacks carry it as well: for
+[single sign-on](/configuration/sso), register
+`https://example.com/rustrak/auth/sso/callback` with your provider.
+
+The path cannot begin with one Rustrak uses itself, like `/api`, `/auth`,
+`/projects` or `/settings`. The server logs a warning and ignores such a path.
+
+The session cookie is sent to that path only, so the other applications on the
+host do not receive it, and two Rustrak installations can live side by side. A
+browser still treats the whole hostname as one site: a script running in any
+application there can act as whoever is signed in to Rustrak. Share a hostname
+only with applications you trust, and use a hostname of its own otherwise.
+
+The separate `rustrak-ui` image is served from the root only. If you use it
+with a path in `PUBLIC_URL`, set `DASHBOARD_URL` to the image's address, or
+signing in will not last.
+
 ### Two hostnames
 
 Worth it if you want ingestion on a name of its own: an
@@ -142,16 +196,25 @@ server {
     listen 443 ssl http2;
     server_name ingest.example.com;    # SDKs and the DSN
     location /api/ { proxy_pass http://server:8080; }
+    location /public/ { proxy_pass http://server:8080; }
 }
 ```
+
+Plugins' public files, like Web Traffic's script, are addressed on
+`PUBLIC_URL` too, since websites load them, so the ingestion name passes
+`/public/`.
+
+The [MCP server](/sdks/mcp) is on the dashboard name too. An assistant calls
+`/mcp`, `/.well-known/oauth-*` and `/api/oauth/token` there itself, so those
+paths have to be reachable from wherever the assistant runs.
 
 ### Dashboard on its own host
 
 Most installations never need this. It is for keeping the machine that holds
 your data from serving any frontend, with the dashboard on another host.
 `rustrak/rustrak-ui` is the same dashboard bundle behind nginx, which proxies
-`/api`, `/auth`, `/health`, `/docs` and `/api-docs` to the server named by
-`RUSTRAK_API_URL`.
+`/api`, `/auth`, `/health`, `/docs`, `/api-docs`, `/mcp`, `/.well-known` and
+`/public` to the server named by `RUSTRAK_API_URL`.
 
 On the server, turn its own copy of the dashboard off and point alert links at
 the dashboard host:
@@ -222,6 +285,37 @@ GET /health        # Liveness
 GET /health/ready  # Readiness
 ```
 
+Neither needs credentials. `/health/ready` answers 503 when the database is
+unreachable.
+
+The Docker image runs its own check: `docker ps` shows the container as
+`healthy` once `/health` answers. The image has no shell or curl, so to write
+the check yourself (Compose, Kubernetes exec probe), call the binary:
+
+```yaml
+# docker-compose.yml
+services:
+  server:
+    healthcheck:
+      test: ["CMD", "/app/rustrak", "healthcheck"]
+      interval: 30s
+```
+
+On Kubernetes, prefer HTTP probes. Migrations run before the server starts
+listening, so a startup probe holds the liveness probe back until it answers;
+raise `failureThreshold` if an upgrade migrates a large database.
+
+```yaml
+startupProbe:
+  httpGet: { path: /health, port: 8080 }
+  periodSeconds: 5
+  failureThreshold: 60
+livenessProbe:
+  httpGet: { path: /health, port: 8080 }
+readinessProbe:
+  httpGet: { path: /health/ready, port: 8080 }
+```
+
 ### Restart policy
 
 ```yaml
@@ -244,8 +338,10 @@ psql -h localhost -U rustrak rustrak < backup.sql
 ```
 
 **SQLite:** everything lives in the `/data` volume: the database at
-`/data/rustrak.db` and uploaded source maps under `/data/sourcemaps`. The
-simplest backup is the whole volume, with the server stopped:
+`/data/rustrak.db`, uploaded source maps under `/data/sourcemaps` and session
+replay recordings under `/data/replays`. The
+simplest backup is the whole volume, with the server stopped. If
+`REPLAY_STORAGE_PATH` points outside `/data`, back up that directory too:
 
 ```bash
 docker stop rustrak
@@ -268,15 +364,16 @@ docker compose start server
 To back up only the database while the server runs, use SQLite's online
 backup rather than `cp`, which can capture a write half done. It writes the
 copy to the current directory, off the volume, and does not include source
-maps:
+maps or replay recordings:
 
 ```bash
 docker run --rm -v rustrak_data:/data -v "$PWD":/backup alpine sh -c \
   'apk add -q sqlite && sqlite3 /data/rustrak.db ".backup /backup/rustrak-$(date +%Y%m%d).db"'
 ```
 
-**Source maps with PostgreSQL** live in the server's `/data` volume, not in the
-database. Back up that volume too.
+**Source maps and session replays with PostgreSQL** live in the server's `/data`
+volume, not in the database. Back up that volume too, and the directory
+`REPLAY_STORAGE_PATH` names if it is elsewhere.
 
 ## Pre-launch checklist
 
@@ -290,6 +387,7 @@ database. Back up that volume too.
 - [ ] Database SSL enabled
 - [ ] Rate limits set
 - [ ] Health checks monitored
+- [ ] `RUSTRAK_METRICS` off, or `/metrics` reachable only from your network
 - [ ] Backup strategy in place
 - [ ] Restart policies configured
 - [ ] Admin user created

@@ -9,7 +9,7 @@ ARG FEATURES=sqlite
 # (`docker buildx imagetools inspect`), so a retargeted tag cannot change the
 # toolchain silently. Bump the tag, the digest and the channel in
 # /rust-toolchain.toml together; CI fails when they disagree.
-FROM lukemathwalker/cargo-chef:0.1.78-rust-1.98-slim-bookworm@sha256:9a2089c084b6f8b85b7cbc6dac81f38afcdcd87708fe5a5a1697da254d21c147 AS chef
+FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100-slim-bookworm@sha256:2d369d25cfee2af64a8352d62e8f27aac046a10868046a507549cbc40ac5bf1d AS chef
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential \
     && rm -rf /var/lib/apt/lists/*
@@ -28,6 +28,8 @@ RUN cargo chef prepare --recipe-path recipe.json
 FROM chef AS builder
 ARG FEATURES
 COPY --from=planner /app/recipe.json recipe.json
+# The bundled SQLite's build flags (.cargo/config.toml) apply to the cook too.
+COPY .cargo .cargo
 RUN cargo chef cook --release --locked --no-default-features --features ${FEATURES} --recipe-path recipe.json
 
 # Build the application binary.
@@ -59,9 +61,17 @@ WORKDIR /app
 COPY --from=builder /app/target/release/rustrak /app/rustrak
 COPY --chown=65532:65532 --from=builder /app/static /app/static
 COPY --chown=65532:65532 --from=builder /data /data
-# One volume. Source maps live under it, so the `-v rustrak_data:/data` the
-# installation guide gives keeps them across container upgrades.
+# One volume. Source maps and the ingest queue live under it, so the
+# `-v rustrak_data:/data` the installation guide gives keeps them across
+# container upgrades: an event answered with 200 but not yet digested is
+# replayed by the next container instead of lost with the old one (#359).
+ENV INGEST_DIR=/data/ingest
+# Installed plugins and their databases, writable by nonroot and kept too.
+ENV RUSTRAK_PLUGINS_DIR=/data/plugins
 VOLUME /data
 EXPOSE 8080
+# Distroless has no shell or curl, so the binary probes its own /health.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["/app/rustrak", "healthcheck"]
 USER nonroot
 CMD ["/app/rustrak"]

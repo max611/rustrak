@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 
+use crate::protocol::clamp;
 use crate::services::normalize_message_for_grouping;
+use crate::services::sourcemap::FieldsBefore;
+use crate::services::stacktrace_grouping::{Variant, stacktrace_values};
 use std::collections::{HashMap, HashSet};
 
 use dynfmt::{Argument, Format, FormatArgs, PythonFormat, SimpleCurlyFormat};
@@ -18,65 +21,203 @@ const MAX_EXCEPTION_TREE_DEPTH: usize = 1000;
 
 /// Calculates the grouping key for an event
 pub fn calculate_grouping_key(event_data: &Value) -> String {
-    let components = grouping_components(event_data);
-    let transaction = get_transaction(event_data);
+    // The transaction is not part of it: Sentry groups the same error raised
+    // under two routes as one issue.
+    with_fingerprint(
+        event_data,
+        grouping_components(event_data).join(GROUPING_SEPARATOR),
+    )
+}
 
-    // Check for custom fingerprint. An empty fingerprint (sent as `[]` by
-    // sentry-ruby, or left empty after Relay drops null/array/object parts)
-    // means "no custom fingerprint" and falls back to default grouping, as
-    // in Sentry (`event.data.get("fingerprint") or ["{{ default }}"]`).
+/// The key as an earlier release computed it, when source maps resolved frames
+/// differently (up to 0.41) and the `in_app` of JavaScript frames stayed as sent
+/// (up to 0.40): with what `rewrite_frames` returned for that release put back.
+pub fn calculate_grouping_key_v3(event_data: &mut Value, before: &mut FieldsBefore) -> String {
+    let swap = |event_data: &mut Value, (pointer, value): &mut (String, Value)| {
+        if let Some(field) = event_data.pointer_mut(pointer) {
+            std::mem::swap(field, value);
+        }
+    };
+    before.iter_mut().for_each(|field| swap(event_data, field));
+    let key = calculate_grouping_key(event_data);
+    // In reverse, since a field can be inside a frame that was swapped first.
+    before
+        .iter_mut()
+        .rev()
+        .for_each(|field| swap(event_data, field));
+    key
+}
+
+/// The key as Rustrak computed it before stack traces counted (GH #740):
+/// each exception's type and message, then the transaction. Kept so an issue
+/// opened under it is found by its next event, which then records the
+/// current key; see `grouping_v1` for the same idea one release further back.
+pub fn calculate_grouping_key_v2(event_data: &Value) -> String {
+    let mut components = message_components(event_data);
+    components.push(get_transaction(event_data));
+    with_fingerprint(event_data, components.join(GROUPING_SEPARATOR))
+}
+
+/// The custom fingerprint, with `{{ default }}` standing for `default_key`.
+/// An empty fingerprint (sent as `[]` by sentry-ruby, or left empty after
+/// Relay drops null/array/object parts) means "no custom fingerprint" and
+/// falls back to default grouping, as in Sentry
+/// (`event.data.get("fingerprint") or ["{{ default }}"]`).
+fn with_fingerprint(event_data: &Value, default_key: String) -> String {
     if let Some(fingerprint) = event_data.get("fingerprint").and_then(|f| f.as_array()) {
         let parts: Vec<String> = fingerprint
             .iter()
             .filter_map(|part| {
                 let coerced = coerce_fingerprint_element(part)?;
-                if coerced == "{{ default }}" {
-                    Some(default_grouping_key(&components, &transaction))
+                Some(if coerced == "{{ default }}" {
+                    default_key.clone()
                 } else {
-                    Some(coerced)
-                }
+                    coerced
+                })
             })
             .collect();
         if !parts.is_empty() {
             return parts.join(GROUPING_SEPARATOR);
         }
     }
-
-    // Default grouping
-    default_grouping_key(&components, &transaction)
+    default_key
 }
 
-/// One `"Type: value"` per exception the chain contributes, mirroring Sentry's
-/// `chained_exception` component, which holds every surviving exception rather
-/// than a single chosen one.
-fn grouping_components(event_data: &Value) -> Vec<String> {
+/// The components of `calculate_grouping_key_v2`: `"Type: value"` per
+/// non-synthetic exception of the chain, else the message.
+fn message_components(event_data: &Value) -> Vec<String> {
     if let Some(values) = exception_values(event_data) {
-        let (chain, _) = filter_exception_groups(values);
-        let contributing: Vec<&&Value> = chain.iter().filter(|e| !is_synthetic(e)).collect();
-        if !contributing.is_empty() {
-            return contributing
-                .iter()
-                .map(|exception| {
-                    let (exc_type, exc_value) = type_and_value_of(exception);
-                    let exc_type = if exc_type.is_empty() {
-                        "Error"
-                    } else {
-                        exc_type
-                    };
-                    let exc_value = normalize_message_for_grouping(exc_value);
-                    get_title(&truncate(exc_type, 128), &truncate(&exc_value, 1024))
-                })
-                .collect();
+        let (chain, _) = filter_exception_groups(values, type_and_value_of, type_and_value_of);
+        let components: Vec<String> = chain
+            .iter()
+            .filter(|e| !is_synthetic(e))
+            .map(|exception| {
+                let (exc_type, exc_value) = type_and_value_of(exception);
+                let exc_type = if exc_type.is_empty() {
+                    "Error"
+                } else {
+                    exc_type
+                };
+                let exc_value = normalize_message_for_grouping(exc_value);
+                get_title(&clamp(exc_type, 128), &clamp(&exc_value, 1024))
+            })
+            .collect();
+        if !components.is_empty() {
+            return components;
         }
     }
+    vec![message_component(event_data)]
+}
 
+/// The message an event without a contributing exception or stack trace is
+/// grouped by.
+fn message_component(event_data: &Value) -> String {
     let (calculated_type, calculated_value) =
         raw_type_and_value(event_data, MessagePreference::Grouping);
     let calculated_value = normalize_message_for_grouping(&calculated_value);
-    vec![get_title(
-        &truncate(&calculated_type, 128),
-        &truncate(&calculated_value, 1024),
-    )]
+    get_title(
+        &clamp(&calculated_type, 128),
+        &clamp(&calculated_value, 1024),
+    )
+}
+
+/// One component per exception the chain contributes, mirroring Sentry's
+/// `chained_exception` component, which holds every surviving exception rather
+/// than a single chosen one. An exception whose frames contribute is grouped
+/// by its type and those frames; one without, by its type and message.
+fn grouping_components(event_data: &Value) -> Vec<String> {
+    if let Some(values) = exception_values(event_data) {
+        let platform = event_data.get("platform").and_then(Value::as_str);
+        // Siblings sort by type alone and are told apart by what they group by.
+        let (chain, _) = filter_exception_groups(
+            values,
+            |e| type_and_value_of(e).0,
+            |e| [Variant::App, Variant::System].map(|v| exception_component(e, v, platform)),
+        );
+        let has_app_frames = chain
+            .iter()
+            .any(|e| stacktrace_values(e.get("stacktrace"), Variant::App, platform).is_some());
+        let variant = if has_app_frames {
+            Variant::App
+        } else {
+            Variant::System
+        };
+        let components: Vec<String> = chain
+            .iter()
+            .filter_map(|exception| exception_component(exception, variant, platform))
+            .collect();
+        if !components.is_empty() {
+            return components;
+        }
+    }
+
+    // With no exception, where the event was captured still beats what it
+    // says: the one thread that crashed, else the stack trace the SDK added.
+    let platform = event_data.get("platform").and_then(Value::as_str);
+    for stacktrace in [
+        grouping_thread_stacktrace(event_data),
+        event_data.get("stacktrace"),
+    ] {
+        for variant in [Variant::App, Variant::System] {
+            if let Some(frames) = stacktrace_values(stacktrace, variant, platform) {
+                return vec![frames.join(GROUPING_SEPARATOR)];
+            }
+        }
+    }
+
+    vec![message_component(event_data)]
+}
+
+fn exception_component(
+    exception: &Value,
+    variant: Variant,
+    platform: Option<&str>,
+) -> Option<String> {
+    let frames = stacktrace_values(exception.get("stacktrace"), variant, platform);
+    // A synthetic exception's type and message are the SDK's wrapper for a
+    // crash (a signal, a Mach exception): only its frames say anything.
+    if is_synthetic(exception) {
+        return frames.map(|frames| frames.join(GROUPING_SEPARATOR));
+    }
+    let (exc_type, exc_value) = type_and_value_of(exception);
+    let exc_type = clamp(
+        if exc_type.is_empty() {
+            "Error"
+        } else {
+            exc_type
+        },
+        128,
+    );
+    // The frames say where it was raised: they group it, not its message.
+    if let Some(frames) = frames {
+        return Some([vec![exc_type], frames].concat().join(GROUPING_SEPARATOR));
+    }
+    let exc_value = normalize_message_for_grouping(exc_value);
+    Some(get_title(&exc_type, &clamp(&exc_value, 1024)))
+}
+
+/// The stack trace of the thread that groups an event: the only crashed one,
+/// else the only current one, else the only one.
+fn grouping_thread_stacktrace(event_data: &Value) -> Option<&Value> {
+    let threads = event_data.get("threads")?;
+    let threads = threads.get("values").unwrap_or(threads).as_array()?;
+    let flagged = |flag: &str| -> Vec<&Value> {
+        threads
+            .iter()
+            .filter(|t| t.get(flag).and_then(Value::as_bool) == Some(true))
+            .collect()
+    };
+    let thread = [
+        flagged("crashed"),
+        flagged("current"),
+        threads.iter().collect(),
+    ]
+    .into_iter()
+    .find_map(|candidates| match candidates.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    })?;
+    thread.get("stacktrace")
 }
 
 /// Coerces a single fingerprint array element to a string, mirroring Relay's
@@ -105,13 +246,6 @@ fn coerce_fingerprint_element(part: &Value) -> Option<String> {
     }
 }
 
-/// Default grouping key: every contributing component, then the transaction.
-fn default_grouping_key(components: &[String], transaction: &str) -> String {
-    let mut parts: Vec<&str> = components.iter().map(String::as_str).collect();
-    parts.push(transaction);
-    parts.join(GROUPING_SEPARATOR)
-}
-
 /// Calculates the SHA256 hash of the grouping key
 pub fn hash_grouping_key(grouping_key: &str) -> String {
     let mut hasher = Sha256::new();
@@ -126,10 +260,7 @@ pub fn get_type_and_value(event_data: &Value) -> (String, String) {
 
 fn type_and_value(event_data: &Value, preference: MessagePreference) -> (String, String) {
     let (calculated_type, calculated_value) = raw_type_and_value(event_data, preference);
-    (
-        truncate(&calculated_type, 128),
-        truncate(&calculated_value, 1024),
-    )
+    (clamp(&calculated_type, 128), clamp(&calculated_value, 1024))
 }
 
 /// The type and value as the event carries them.
@@ -187,7 +318,8 @@ fn get_main_exception(event_data: &Value) -> Option<&Value> {
 /// exception-group wrappers, then let the framework-specific overrides move the
 /// choice off a wrapper that carries no information.
 fn main_exception_id(values: &[Value]) -> Option<u64> {
-    let (collapsed, from_groups) = filter_exception_groups(values);
+    let (collapsed, from_groups) =
+        filter_exception_groups(values, type_and_value_of, type_and_value_of);
     override_main_exception_id(&collapsed).or(from_groups)
 }
 
@@ -264,13 +396,16 @@ fn kotlin_diagnostic_wrapper(exceptions: &[&Value]) -> Option<u64> {
         .filter_map(|e| mechanism_id(e, "exception_id").map(|id| (id, e)))
         .collect();
 
+    // Shared by every walk: a parent an earlier walk passed through led to no
+    // real error then either, and a cycle stops on its first repeat. Each
+    // exception is visited once, so the walks are linear together.
+    let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
     for exception in exceptions.iter().filter(|e| is_wrapper(e)) {
-        // Bounded by the number of exceptions, so a malformed cycle terminates.
         let mut current = *exception;
-        for _ in 0..by_id.len() {
-            let Some(parent_id) = mechanism_id(current, "parent_id") else {
+        while let Some(parent_id) = mechanism_id(current, "parent_id") {
+            if !seen.insert(parent_id) {
                 break;
-            };
+            }
             let Some(parent) = by_id.get(&parent_id) else {
                 break;
             };
@@ -283,7 +418,7 @@ fn kotlin_diagnostic_wrapper(exceptions: &[&Value]) -> Option<u64> {
     None
 }
 
-fn exception_values(event_data: &Value) -> Option<&Vec<Value>> {
+pub(crate) fn exception_values(event_data: &Value) -> Option<&Vec<Value>> {
     let exception = event_data.get("exception")?;
     if exception.is_array() {
         exception.as_array()
@@ -309,7 +444,11 @@ fn is_exception_group(exception: &Value) -> bool {
 /// the wrapper turned out to carry nothing. A port of Sentry's
 /// `filter_exceptions_for_exception_groups`; any malformed tree returns the
 /// chain untouched.
-fn filter_exception_groups(values: &[Value]) -> (Vec<&Value>, Option<u64>) {
+fn filter_exception_groups<'a, S: Ord, D: PartialEq>(
+    values: &'a [Value],
+    sort_key: impl Fn(&'a Value) -> S,
+    identity: impl Fn(&'a Value) -> D,
+) -> (Vec<&'a Value>, Option<u64>) {
     let as_is = || (values.iter().collect::<Vec<_>>(), None);
     if values.len() <= 1 {
         return as_is();
@@ -344,14 +483,14 @@ fn filter_exception_groups(values: &[Value]) -> (Vec<&Value>, Option<u64>) {
     if top_level.is_empty() {
         return as_is();
     }
-    // Sorted by type so sibling de-duplication is deterministic.
-    top_level.sort_by(|a, b| type_and_value_of(b).cmp(&type_and_value_of(a)));
+    // Sorted so sibling de-duplication is deterministic.
+    top_level.sort_by_key(|e| std::cmp::Reverse(sort_key(e)));
 
     let mut distinct: Vec<&Value> = Vec::new();
     for exception in top_level {
         if distinct
             .last()
-            .is_none_or(|prev| type_and_value_of(prev) != type_and_value_of(exception))
+            .is_none_or(|prev| identity(prev) != identity(exception))
         {
             distinct.push(exception);
         }
@@ -371,8 +510,8 @@ fn filter_exception_groups(values: &[Value]) -> (Vec<&Value>, Option<u64>) {
     (distinct, None)
 }
 
-/// The pair Rustrak groups by, standing in for Sentry's grouping component
-/// when de-duplicating sibling exceptions.
+/// An exception's type and message: what the frozen v2 key and the title sort
+/// and de-duplicate exception-group siblings by.
 fn type_and_value_of(exception: &Value) -> (&str, &str) {
     (
         exception.get("type").and_then(|t| t.as_str()).unwrap_or(""),
@@ -550,7 +689,7 @@ fn get_transaction(event_data: &Value) -> String {
     event_data
         .get("transaction")
         .and_then(|t| t.as_str())
-        .map(|s| truncate(s, 200))
+        .map(|s| clamp(s, 200))
         .unwrap_or_else(|| "<no transaction>".to_string())
 }
 
@@ -570,15 +709,6 @@ pub fn get_title(calculated_type: &str, calculated_value: &str) -> String {
     }
 }
 
-/// Truncates a string to max_len
-fn truncate(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
-        s.to_string()
-    } else {
-        s.chars().take(max_len).collect()
-    }
-}
-
 /// Extracts denormalized fields from the event
 pub fn get_denormalized_fields(event_data: &Value) -> DenormalizedFields {
     let (calculated_type, calculated_value) = get_type_and_value(event_data);
@@ -587,18 +717,18 @@ pub fn get_denormalized_fields(event_data: &Value) -> DenormalizedFields {
     let (filename, module, function) = get_last_frame_info(event_data);
 
     let transaction = get_transaction(event_data);
-    let culprit = get_culprit(&function, &filename, &transaction);
+    let culprit = get_culprit(event_data);
     // Limits match Relay's exactly (relay-event-schema/src/protocol/event.rs
     // @97f9c4b): `logger` max_chars = 64, `release` max_chars = 200.
     let logger = event_data
         .get("logger")
         .and_then(|l| l.as_str())
-        .map(|s| truncate(s, 64))
+        .map(|s| clamp(s, 64))
         .unwrap_or_default();
     let release = event_data
         .get("release")
         .and_then(|r| r.as_str())
-        .map(|s| truncate(s, 200))
+        .map(|s| clamp(s, 200))
         .unwrap_or_default();
 
     DenormalizedFields {
@@ -614,19 +744,107 @@ pub fn get_denormalized_fields(event_data: &Value) -> DenormalizedFields {
     }
 }
 
-/// Derives the issue culprit — a short string identifying the error source.
-/// Prefers the relevant frame's function, then filename, then the transaction.
-fn get_culprit(function: &str, filename: &str, transaction: &str) -> String {
-    let chosen = if !function.is_empty() {
-        function
-    } else if !filename.is_empty() {
-        filename
-    } else if transaction != "<no transaction>" {
-        transaction
-    } else {
-        ""
+/// Sentry's `MAX_CULPRIT_LENGTH`, also Relay's `max_chars` for the `culprit`
+/// and `transaction` an SDK sends.
+const MAX_CULPRIT_LENGTH: usize = 200;
+
+/// Derives the issue culprit, a short string naming where the error came
+/// from, as Sentry's `get_culprit` does (event_manager.py @2458718b2c): the
+/// one the SDK sent, else the transaction, else one made from the stack trace.
+fn get_culprit(event_data: &Value) -> String {
+    let sent = |key: &str| non_empty_str(event_data, key);
+    match sent("culprit").or_else(|| sent("transaction")) {
+        Some(sent) => clamp(sent, MAX_CULPRIT_LENGTH),
+        None => generate_culprit(event_data),
+    }
+}
+
+/// Sentry's `generate_culprit` (culprit.py): the last stack trace of the
+/// exception chain, or the event's own when it has no exception, and failing
+/// that the request URL. A synthetic exception gets none.
+fn generate_culprit(event_data: &Value) -> String {
+    let platform = non_empty_str(event_data, "platform");
+    let exceptions: Vec<&Value> = exception_values(event_data)
+        .map(|values| values.iter().filter(|e| !e.is_null()).collect())
+        .unwrap_or_default();
+    let stacktrace = match exceptions.last() {
+        Some(last) if is_synthetic(last) => return String::new(),
+        Some(_) => exceptions
+            .iter()
+            .rev()
+            .find_map(|e| stacktrace_with_frames(e)),
+        None => stacktrace_with_frames(event_data),
     };
-    truncate(chosen, 255)
+
+    let culprit = stacktrace
+        .and_then(|stacktrace| stacktrace_culprit(stacktrace, platform))
+        .filter(|culprit| !culprit.is_empty())
+        .or_else(|| {
+            let url = non_empty_str(event_data.get("request")?, "url")?;
+            Some(url.to_string())
+        })
+        .unwrap_or_default();
+
+    // Sentry's `truncatechars`: the cut is marked.
+    if culprit.chars().count() > MAX_CULPRIT_LENGTH {
+        format!("{}...", clamp(&culprit, MAX_CULPRIT_LENGTH - 3))
+    } else {
+        culprit
+    }
+}
+
+/// The `stacktrace` of an exception or an event, if it has any frame.
+fn stacktrace_with_frames(holder: &Value) -> Option<&Value> {
+    let stacktrace = holder.get("stacktrace")?;
+    let frames = stacktrace.get("frames")?.as_array()?;
+    (!frames.is_empty()).then_some(stacktrace)
+}
+
+/// Sentry's `get_stacktrace_culprit`: from the innermost frame out, the first
+/// in-app frame that names something, else the innermost frame that is not
+/// in-app.
+fn stacktrace_culprit(stacktrace: &Value, platform: Option<&str>) -> Option<String> {
+    let mut default = None;
+    for frame in stacktrace.get("frames")?.as_array()?.iter().rev() {
+        if !frame.as_object().is_some_and(|f| !f.is_empty()) {
+            continue;
+        }
+        if frame.get("in_app").and_then(Value::as_bool) == Some(true) {
+            let culprit = frame_culprit(frame, platform);
+            if !culprit.is_empty() {
+                return Some(culprit);
+            }
+        } else if default.is_none() {
+            default = Some(frame_culprit(frame, platform));
+        }
+    }
+    default
+}
+
+/// Sentry's `get_frame_culprit`. The frame's own platform wins over the
+/// event's: a stack trace can cross languages.
+fn frame_culprit(frame: &Value, platform: Option<&str>) -> String {
+    let platform = non_empty_str(frame, "platform").or(platform);
+    let function = non_empty_str(frame, "function").unwrap_or("?");
+    if matches!(platform, Some("objc" | "cocoa" | "native")) {
+        return function.to_string();
+    }
+    let Some(location) =
+        non_empty_str(frame, "module").or_else(|| non_empty_str(frame, "filename"))
+    else {
+        return String::new();
+    };
+    if matches!(platform, Some("javascript" | "node")) {
+        format!("{function}({location})")
+    } else {
+        format!("{location} in {function}")
+    }
+}
+
+/// A string field, read as Python's `value.get(key) or ...` reads it: an
+/// empty one counts as missing.
+fn non_empty_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key)?.as_str().filter(|s| !s.is_empty())
 }
 
 /// Denormalized fields extracted from event data
@@ -672,19 +890,19 @@ fn get_last_frame_info(event_data: &Value) -> (String, String, String) {
             let filename = f
                 .get("filename")
                 .and_then(|v| v.as_str())
-                .map(|s| truncate(s, 255))
+                .map(|s| clamp(s, 255))
                 .unwrap_or_default();
 
             let module = f
                 .get("module")
                 .and_then(|v| v.as_str())
-                .map(|s| truncate(s, 255))
+                .map(|s| clamp(s, 255))
                 .unwrap_or_default();
 
             let function = f
                 .get("function")
                 .and_then(|v| v.as_str())
-                .map(|s| truncate(s, 255))
+                .map(|s| clamp(s, 255))
                 .unwrap_or_default();
 
             (filename, module, function)

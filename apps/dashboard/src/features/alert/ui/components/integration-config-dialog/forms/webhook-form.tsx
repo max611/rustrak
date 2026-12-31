@@ -1,26 +1,23 @@
-import { zodResolver } from '@hookform/resolvers/zod';
+import { SettingSection } from '@rustrak/ui';
 import { useMemo } from 'react';
-import { useForm } from 'react-hook-form';
-import { useTranslations } from 'use-intl';
 import { filledCredentials } from '@/features/alert/lib/credentials';
 import {
+  headersFromRows,
   WEBHOOK_FIELD_MAP,
   type WebhookFormData,
   webhookDefaults,
   webhookFormSchema,
 } from '@/features/alert/model/integration-forms';
 import { useIntegrationSubmit } from '@/features/alert/ui/hooks/use-integration-submit';
-import {
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/shared/ui/components/shadcn/dialog';
-import { Form, FormRootError } from '@/shared/ui/components/shadcn/form';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { revalidateLogic, useAppForm } from '@/shared/ui/components/app-form';
 import { ConfigFooter } from '../fields/config-footer';
 import { EnabledField } from '../fields/enabled-field';
+import { DeleteSection, TestRow } from '../fields/form-chrome';
+import { HeadersField } from '../fields/headers-field';
 import { NameField } from '../fields/name-field';
 import { TextInputField } from '../fields/text-input-field';
-import type { ConfigFormProps } from '../integration-config-dialog';
+import type { ConfigFormProps } from '../provider-form';
 
 export function WebhookForm({
   onOpenChange,
@@ -33,15 +30,14 @@ export function WebhookForm({
 
   const globalT = useTranslations();
 
-  // Seeded at mount, never re-seeded. The body only exists while the dialog
-  // is open (Base UI unmounts the portal after the close animation), so
-  // "opened again" and "opened on a different integration" are both a fresh
-  // mount, and the `key` on the shell makes the second case structural rather
-  // than a fact about how the parent sequences its state updates.
+  // Seeded at mount, never re-seeded: the page keys the form by the
+  // integration it edits, so another one is a fresh mount.
   const schema = useMemo(() => webhookFormSchema(t), [t]);
-  const form = useForm<WebhookFormData>({
-    resolver: zodResolver(schema),
+  const form = useAppForm({
     defaultValues: webhookDefaults(existingIntegration),
+    validationLogic: revalidateLogic(),
+    validators: { onDynamic: schema },
+    onSubmit: ({ value }) => submit(value),
   });
 
   const { submit, isPending } = useIntegrationSubmit<WebhookFormData>({
@@ -49,7 +45,11 @@ export function WebhookForm({
     existingIntegration,
     providerType: 'webhook',
     credentials: (data) =>
-      filledCredentials({ url: data.url, secret: data.secret }),
+      filledCredentials({
+        url: data.url,
+        secret: data.secret,
+        headers: headersFromRows(data.headers),
+      }),
     fieldMap: WEBHOOK_FIELD_MAP,
     labels: {
       name: t('common.fieldName'),
@@ -68,57 +68,81 @@ export function WebhookForm({
   const isLoading = isPending || parentPending;
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>
-          {t(existingIntegration ? 'webhook.titleEdit' : 'webhook.titleNew')}
-        </DialogTitle>
-        <DialogDescription>{t('webhook.description')}</DialogDescription>
-      </DialogHeader>
+    <form.AppForm>
+      <form.Form>
+        <SettingSection title={t('page.general')}>
+          <form.AppField name="name">
+            {() => (
+              <NameField
+                placeholder={t('webhook.namePlaceholder')}
+                disabled={isLoading}
+              />
+            )}
+          </form.AppField>
+          <form.AppField name="is_enabled">
+            {() => <EnabledField disabled={isLoading} />}
+          </form.AppField>
+        </SettingSection>
 
-      <Form {...form}>
-        <form onSubmit={form.handleSubmit(submit)} className="space-y-4">
-          <NameField<WebhookFormData>
-            placeholder={t('webhook.namePlaceholder')}
+        <SettingSection
+          title={t('page.connection')}
+          description={t('webhook.description')}
+        >
+          <form.AppField name="url">
+            {() => (
+              <TextInputField
+                label={t('webhook.urlLabel')}
+                placeholder={t('webhook.urlPlaceholder')}
+                description={t('webhook.urlDescription')}
+                type="url"
+                disabled={isLoading}
+              />
+            )}
+          </form.AppField>
+          <form.AppField name="secret">
+            {() => (
+              <TextInputField
+                label={
+                  existingIntegration
+                    ? `${t('webhook.secretLabel')} ${t('slack.tokenLabelSuffix')}`
+                    : t('webhook.secretLabel')
+                }
+                placeholder={t('webhook.secretPlaceholder')}
+                description={t('webhook.secretDescription')}
+                type="password"
+                disabled={isLoading}
+              />
+            )}
+          </form.AppField>
+          <form.AppField name="headers" mode="array">
+            {() => <HeadersField disabled={isLoading} />}
+          </form.AppField>
+          {existingIntegration ? (
+            <TestRow
+              hint={t('page.testDescription')}
+              disabled={isLoading}
+              onTest={() => onTest(existingIntegration)}
+            />
+          ) : null}
+        </SettingSection>
+
+        {existingIntegration ? (
+          <DeleteSection
+            integration={existingIntegration}
             disabled={isLoading}
-          />
-
-          <TextInputField<WebhookFormData>
-            name="url"
-            label={t('webhook.urlLabel')}
-            placeholder={t('webhook.urlPlaceholder')}
-            description={t('webhook.urlDescription')}
-            type="url"
-            disabled={isLoading}
-          />
-
-          <TextInputField<WebhookFormData>
-            name="secret"
-            label={t('webhook.secretLabel')}
-            placeholder={t('webhook.secretPlaceholder')}
-            description={t('webhook.secretDescription')}
-            type="password"
-            disabled={isLoading}
-          />
-
-          <EnabledField<WebhookFormData> disabled={isLoading} />
-
-          <ConfigFooter
-            existingIntegration={existingIntegration}
-            submitLabel={
-              existingIntegration
-                ? t('common.saveChanges')
-                : t('webhook.create')
-            }
-            isLoading={isLoading}
-            onTest={onTest}
             onDelete={onDelete}
-            onCancel={() => onOpenChange(false)}
           />
-          {/* Where a failure that named no field of this dialog lands. */}
-          <FormRootError />
-        </form>
-      </Form>
-    </>
+        ) : null}
+
+        <ConfigFooter
+          submitLabel={
+            existingIntegration ? t('common.saveChanges') : t('webhook.create')
+          }
+          isLoading={isLoading}
+          onCancel={() => onOpenChange(false)}
+          error={<form.RootError />}
+        />
+      </form.Form>
+    </form.AppForm>
   );
 }

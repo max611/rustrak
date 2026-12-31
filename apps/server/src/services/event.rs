@@ -2,10 +2,12 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::db::DbPool;
-use crate::digest::processors::{clamp, extract_timestamp, relay_level};
+use crate::db::payload::{Column, Encoder, NO_DATA};
+use crate::digest::occurrence::Occurrence;
 use crate::error::{AppError, AppResult};
 use crate::models::{AlertType, Event, EventSummary};
 use crate::pagination::{EventCursor, SortOrder};
+use crate::protocol::{clamp, extract_timestamp, relay_level};
 use crate::services::grouping::DenormalizedFields;
 
 /// Columns the event list renders — deliberately not `SELECT *`: the full
@@ -35,6 +37,7 @@ impl EventService {
         order: SortOrder,
         cursor: Option<&EventCursor>,
         limit: i64,
+        environment: Option<&str>,
     ) -> AppResult<(Vec<EventSummary>, bool)> {
         // Fetch limit+1 to determine if there are more results
         let fetch_limit = limit + 1;
@@ -45,13 +48,14 @@ impl EventService {
                 sqlx::query_as::<_, EventSummary>(sqlx::AssertSqlSafe(&*format!(
                     r#"
                     SELECT {EVENT_LIST_COLUMNS} FROM events
-                    WHERE issue_id = $1
+                    WHERE issue_id = $1 AND ($3 IS NULL OR environment = $3)
                     ORDER BY timestamp DESC, id DESC
                     LIMIT $2
                     "#
                 )))
                 .bind(issue_id)
                 .bind(fetch_limit)
+                .bind(environment)
                 .fetch_all(pool)
                 .await?
             }
@@ -61,7 +65,7 @@ impl EventService {
                 sqlx::query_as::<_, EventSummary>(sqlx::AssertSqlSafe(&*format!(
                     r#"
                     SELECT {EVENT_LIST_COLUMNS} FROM events
-                    WHERE issue_id = $1 AND (timestamp, id) < ($3, $4)
+                    WHERE issue_id = $1 AND ($5 IS NULL OR environment = $5) AND (timestamp, id) < ($3, $4)
                     ORDER BY timestamp DESC, id DESC
                     LIMIT $2
                     "#
@@ -70,6 +74,7 @@ impl EventService {
                 .bind(fetch_limit)
                 .bind(c.last_timestamp)
                 .bind(c.last_id)
+                .bind(environment)
                 .fetch_all(pool)
                 .await?
             }
@@ -79,13 +84,14 @@ impl EventService {
                 sqlx::query_as::<_, EventSummary>(sqlx::AssertSqlSafe(&*format!(
                     r#"
                     SELECT {EVENT_LIST_COLUMNS} FROM events
-                    WHERE issue_id = $1
+                    WHERE issue_id = $1 AND ($3 IS NULL OR environment = $3)
                     ORDER BY timestamp ASC, id ASC
                     LIMIT $2
                     "#
                 )))
                 .bind(issue_id)
                 .bind(fetch_limit)
+                .bind(environment)
                 .fetch_all(pool)
                 .await?
             }
@@ -95,7 +101,7 @@ impl EventService {
                 sqlx::query_as::<_, EventSummary>(sqlx::AssertSqlSafe(&*format!(
                     r#"
                     SELECT {EVENT_LIST_COLUMNS} FROM events
-                    WHERE issue_id = $1 AND (timestamp, id) > ($3, $4)
+                    WHERE issue_id = $1 AND ($5 IS NULL OR environment = $5) AND (timestamp, id) > ($3, $4)
                     ORDER BY timestamp ASC, id ASC
                     LIMIT $2
                     "#
@@ -104,6 +110,7 @@ impl EventService {
                 .bind(fetch_limit)
                 .bind(c.last_timestamp)
                 .bind(c.last_id)
+                .bind(environment)
                 .fetch_all(pool)
                 .await?
             }
@@ -115,7 +122,20 @@ impl EventService {
         Ok((events, has_more))
     }
 
-    /// Gets an event by ID
+    /// The issue's newest event, payload included.
+    pub async fn latest_for_issue(pool: &DbPool, issue_id: Uuid) -> AppResult<Option<Event>> {
+        let event = sqlx::query_as::<_, Event>(
+            "SELECT * FROM events WHERE issue_id = $1 ORDER BY timestamp DESC, id DESC LIMIT 1",
+        )
+        .bind(issue_id)
+        .fetch_optional(pool)
+        .await?;
+        match event {
+            Some(event) => Ok(Some(Self::with_data(pool, event).await?)),
+            None => Ok(None),
+        }
+    }
+
     pub async fn get_by_id(pool: &DbPool, id: Uuid) -> AppResult<Event> {
         let event = sqlx::query_as::<_, Event>("SELECT * FROM events WHERE id = $1")
             .bind(id)
@@ -123,6 +143,13 @@ impl EventService {
             .await?
             .ok_or_else(|| AppError::NotFound(format!("Event {} not found", id)))?;
 
+        Self::with_data(pool, event).await
+    }
+
+    /// The one read of an event's payload: `stored`, compressed or not,
+    /// decoded into `data`.
+    async fn with_data(pool: &DbPool, mut event: Event) -> AppResult<Event> {
+        event.data = std::mem::take(&mut event.stored).read(pool).await?;
         Ok(event)
     }
 
@@ -132,28 +159,22 @@ impl EventService {
         project_id: i32,
         event_id: Uuid,
     ) -> AppResult<Event> {
-        sqlx::query_as::<_, Event>("SELECT * FROM events WHERE project_id = $1 AND event_id = $2")
-            .bind(project_id)
-            .bind(event_id)
-            .fetch_optional(pool)
-            .await?
-            .ok_or_else(|| AppError::NotFound(format!("Event {} not found", event_id)))
+        let event = sqlx::query_as::<_, Event>(
+            "SELECT * FROM events WHERE project_id = $1 AND event_id = $2",
+        )
+        .bind(project_id)
+        .bind(event_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Event {} not found", event_id)))?;
+        Self::with_data(pool, event).await
     }
 
-    /// Creates a new event and returns its primary key.
-    ///
-    /// Takes an executor rather than the pool so the digest can insert the
-    /// event inside the same transaction that creates the issue and bumps its
-    /// counters: those counters claim this row, so they have to commit or roll
-    /// back together.
-    ///
-    /// Returns only the id: `RETURNING *` would hand the whole `data` blob
-    /// back to be parsed into a second `serde_json::Value` tree that the
-    /// digest then drops, doubling the payload's JSON work and peak memory.
-    /// Callers that need the row load it with [`Self::get_by_id`].
+    /// Creates a new event and returns its primary key: one
+    /// [`EventRow::insert_all`] of one row. The digest builds its rows itself.
     #[allow(clippy::too_many_arguments)]
-    pub async fn create<'e, E>(
-        executor: E,
+    pub async fn create(
+        pool: &DbPool,
         event_id: Uuid,
         project_id: i32,
         issue_id: Uuid,
@@ -163,90 +184,48 @@ impl EventService {
         denormalized: &DenormalizedFields,
         remote_addr: Option<&str>,
         alert_type: Option<AlertType>,
-    ) -> AppResult<Uuid>
-    where
-        E: sqlx::Executor<'e, Database = crate::db::Db>,
-    {
-        // Extract fields from event_data
-        let timestamp = extract_timestamp(event_data, "timestamp").unwrap_or(ingested_at);
-
-        // Each cut to its VARCHAR column, which Postgres enforces; Relay's
-        // own limits are 200 for `release` and 64 for `environment`.
-        let field = |value: Option<&serde_json::Value>, default: &str, max_chars: usize| {
-            clamp(value.and_then(|v| v.as_str()).unwrap_or(default), max_chars)
+        issue_event_count: Option<i32>,
+    ) -> AppResult<Uuid> {
+        let row = EventRow::new(
+            event_data,
+            ingested_at,
+            denormalized,
+            remote_addr,
+            event_id,
+            project_id,
+            &Encoder::current(pool, Column::Events).await?,
+        );
+        let id = Uuid::now_v7();
+        let link = EventLink {
+            id,
+            issue_id,
+            grouping_id,
+            alert_type,
+            issue_event_count,
         };
-        let sdk = event_data.get("sdk");
-        let level = event_data
-            .get("level")
-            .and_then(|v| v.as_str())
-            .and_then(relay_level)
-            .unwrap_or("error");
-        let platform = field(event_data.get("platform"), "", 64);
-        let release = field(event_data.get("release"), "", 200);
-        let environment = field(event_data.get("environment"), "", 64);
-        let server_name = field(event_data.get("server_name"), "", 255);
-        let sdk_name = field(sdk.and_then(|s| s.get("name")), "", 255);
-        let sdk_version = field(sdk.and_then(|s| s.get("version")), "", 255);
-
-        // Store remote_addr as string
-        let remote_addr_str: Option<String> = remote_addr.map(|s| s.to_string());
-
-        // Generate primary key UUID in application for cross-DB compatibility
-        let id = Uuid::new_v4();
-
-        sqlx::query(
-            r#"
-            INSERT INTO events (
-                id, event_id, project_id, issue_id, grouping_id, data,
-                timestamp, ingested_at,
-                calculated_type, calculated_value, "transaction",
-                last_frame_filename, last_frame_module, last_frame_function,
-                level, platform, release, environment, server_name,
-                sdk_name, sdk_version, remote_addr, alert_type
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
-            "#,
-        )
-        .bind(id)
-        .bind(event_id)
-        .bind(project_id)
-        .bind(issue_id)
-        .bind(grouping_id)
-        .bind(event_data)
-        .bind(timestamp)
-        .bind(ingested_at)
-        .bind(&denormalized.calculated_type)
-        .bind(&denormalized.calculated_value)
-        .bind(&denormalized.transaction)
-        .bind(&denormalized.last_frame_filename)
-        .bind(&denormalized.last_frame_module)
-        .bind(&denormalized.last_frame_function)
-        .bind(level)
-        .bind(platform)
-        .bind(release)
-        .bind(environment)
-        .bind(server_name)
-        .bind(sdk_name)
-        .bind(sdk_version)
-        .bind(remote_addr_str)
-        .bind(alert_type)
-        .execute(executor)
-        .await?;
-
+        let mut conn = pool.acquire().await?;
+        if EventRow::insert_all(&mut conn, [(&row, &link)])
+            .await?
+            .is_empty()
+        {
+            return Err(AppError::Conflict(format!(
+                "Event {event_id} already exists"
+            )));
+        }
         Ok(id)
     }
 
     /// Checks if an event with this event_id already exists in the project
     pub async fn exists(pool: &DbPool, project_id: i32, event_id: Uuid) -> AppResult<bool> {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM events WHERE project_id = $1 AND event_id = $2",
+        let found: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM events WHERE project_id = $1 AND event_id = $2 LIMIT 1",
         )
         .bind(project_id)
         .bind(event_id)
-        .fetch_one(pool)
+        .fetch_optional(pool)
         .await?;
 
-        Ok(count > 0)
+        Ok(found.is_some())
     }
 
     /// Finds the issue for an already-digested event during durable retry.
@@ -264,5 +243,162 @@ impl EventService {
         .await
         .map(|issue_id| issue_id.flatten())
         .map_err(AppError::Database)
+    }
+}
+
+/// Every `events` column an event's own payload decides, built once from
+/// the parsed event so the tree can be dropped before the write. `payload`
+/// is the event serialised once and compressed, before any transaction.
+pub struct EventRow {
+    pub event_id: Uuid,
+    pub project_id: i32,
+    pub payload: Vec<u8>,
+    pub timestamp: DateTime<Utc>,
+    pub ingested_at: DateTime<Utc>,
+    pub calculated_type: String,
+    pub calculated_value: String,
+    pub transaction: String,
+    pub last_frame_filename: String,
+    pub last_frame_module: String,
+    pub last_frame_function: String,
+    pub level: &'static str,
+    pub platform: String,
+    pub release: String,
+    pub environment: String,
+    pub server_name: String,
+    pub sdk_name: String,
+    pub sdk_version: String,
+    pub remote_addr: Option<String>,
+    pub event_type: &'static str,
+    pub user_identity: Option<String>,
+    pub trace_id: Option<String>,
+}
+
+/// The `events` columns the digest decides: the row's id and where it groups.
+pub struct EventLink {
+    pub id: Uuid,
+    pub issue_id: Uuid,
+    pub grouping_id: i32,
+    pub alert_type: Option<AlertType>,
+    pub issue_event_count: Option<i32>,
+}
+
+impl EventRow {
+    pub fn new(
+        event_data: &serde_json::Value,
+        ingested_at: DateTime<Utc>,
+        denormalized: &DenormalizedFields,
+        remote_addr: Option<&str>,
+        event_id: Uuid,
+        project_id: i32,
+        encoder: &Encoder,
+    ) -> Self {
+        // Each cut to its VARCHAR column, which Postgres enforces; Relay's
+        // own limits are 200 for `release` and 64 for `environment`.
+        let field = |value: Option<&serde_json::Value>, max_chars: usize| {
+            clamp(value.and_then(|v| v.as_str()).unwrap_or(""), max_chars)
+        };
+        let sdk = event_data.get("sdk");
+        Self {
+            event_id,
+            project_id,
+            payload: encoder.encode(event_data.to_string().as_bytes()),
+            timestamp: extract_timestamp(event_data, "timestamp").unwrap_or(ingested_at),
+            ingested_at,
+            calculated_type: denormalized.calculated_type.clone(),
+            calculated_value: denormalized.calculated_value.clone(),
+            transaction: denormalized.transaction.clone(),
+            last_frame_filename: denormalized.last_frame_filename.clone(),
+            last_frame_module: denormalized.last_frame_module.clone(),
+            last_frame_function: denormalized.last_frame_function.clone(),
+            level: event_data
+                .get("level")
+                .and_then(relay_level)
+                .unwrap_or("error"),
+            platform: field(event_data.get("platform"), 64),
+            release: field(event_data.get("release"), 200),
+            environment: field(event_data.get("environment"), 64),
+            server_name: field(event_data.get("server_name"), 255),
+            sdk_name: field(sdk.and_then(|s| s.get("name")), 255),
+            sdk_version: field(sdk.and_then(|s| s.get("version")), 255),
+            remote_addr: remote_addr.map(str::to_string),
+            // A feedback is stored apart from errors so the event counts and
+            // charts, which read `event_type = 'error'`, leave it out. So is
+            // an issue the server raised, of the type Sentry gives it.
+            event_type: match event_data.get("type").and_then(|v| v.as_str()) {
+                Some("feedback") => "feedback",
+                _ => Occurrence::from_event(event_data).map_or("error", |o| o.kind.event_type),
+            },
+            user_identity: event_data
+                .get("user")
+                .and_then(crate::services::issue::user_identity_from_user_field),
+            trace_id: event_data
+                .pointer("/contexts/trace/trace_id")
+                .and_then(|v| v.as_str())
+                .map(|t| clamp(t, 64)),
+        }
+    }
+
+    /// Inserts the rows in one statement, skipping any whose
+    /// `(project_id, event_id)` is already stored, and returns the identities
+    /// it did insert.
+    ///
+    /// Returns only those: `RETURNING *` would hand every `data` blob back.
+    pub async fn insert_all<'r>(
+        conn: &mut <crate::db::Db as sqlx::Database>::Connection,
+        rows: impl IntoIterator<Item = (&'r EventRow, &'r EventLink)>,
+    ) -> AppResult<Vec<(i32, Uuid)>> {
+        let mut insert = sqlx::QueryBuilder::<crate::db::Db>::new(
+            r#"INSERT INTO events (
+                id, event_id, project_id, issue_id, grouping_id, data, payload,
+                timestamp, ingested_at,
+                calculated_type, calculated_value, "transaction",
+                last_frame_filename, last_frame_module, last_frame_function,
+                level, platform, release, environment, server_name,
+                sdk_name, sdk_version, remote_addr, alert_type, issue_event_count, event_type,
+                user_identity, trace_id
+            ) "#,
+        );
+        insert.push_values(rows, |mut b, (row, link)| {
+            b.push_bind(link.id)
+                .push_bind(row.event_id)
+                .push_bind(row.project_id)
+                .push_bind(link.issue_id)
+                .push_bind(link.grouping_id)
+                .push_bind(NO_DATA)
+                .push_bind(&row.payload)
+                .push_bind(row.timestamp)
+                .push_bind(row.ingested_at)
+                .push_bind(&row.calculated_type)
+                .push_bind(&row.calculated_value)
+                .push_bind(&row.transaction)
+                .push_bind(&row.last_frame_filename)
+                .push_bind(&row.last_frame_module)
+                .push_bind(&row.last_frame_function)
+                .push_bind(row.level)
+                .push_bind(&row.platform)
+                .push_bind(&row.release)
+                .push_bind(&row.environment)
+                .push_bind(&row.server_name)
+                .push_bind(&row.sdk_name)
+                .push_bind(&row.sdk_version)
+                .push_bind(&row.remote_addr)
+                .push_bind(link.alert_type)
+                .push_bind(link.issue_event_count)
+                .push_bind(row.event_type)
+                .push_bind(&row.user_identity)
+                .push_bind(&row.trace_id);
+        });
+        insert
+            .push(" ON CONFLICT (project_id, event_id) DO NOTHING RETURNING project_id, event_id");
+        // Not cached: each batch size is its own statement, and a cached
+        // SQLite statement keeps a copy of its last bound values (sqlx
+        // clears them only when it runs it again), so up to 100 of them per
+        // connection would each keep a batch's payloads alive.
+        Ok(insert
+            .build_query_as::<(i32, Uuid)>()
+            .persistent(false)
+            .fetch_all(&mut *conn)
+            .await?)
     }
 }

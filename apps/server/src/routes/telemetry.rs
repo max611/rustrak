@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
-use actix_web::{web, HttpResponse};
+use actix_web::{HttpResponse, web};
 use serde::Serialize;
 
 use crate::auth::ApiActor;
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
+use crate::models::rbac::{Action, Resource};
 use crate::telemetry::{Report, Reporter, TelemetryStatus};
 
 #[derive(Serialize)]
@@ -14,8 +15,10 @@ use crate::telemetry::{Report, Reporter, TelemetryStatus};
 pub struct TelemetryPreview {
     pub enabled: bool,
     /// Why nothing is sent, when `enabled` is false.
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub reason: Option<String>,
     /// Where it goes, when `enabled` is true.
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub sink: Option<&'static str>,
     /// The next heartbeat, exactly as it would leave. Shown even when
     /// disabled, so the decision can be made on the real thing.
@@ -32,9 +35,11 @@ pub struct PreviewReport {
     pub report: Report,
 }
 
+/// Shows the exact anonymous telemetry report this instance would send.
 #[cfg_attr(feature = "openapi", utoipa::path(
     get,
     path = "/api/telemetry/preview",
+    operation_id = "telemetry.preview",
     tag = "Telemetry",
     responses(
         (status = 200, description = "What the next heartbeat would carry", body = TelemetryPreview),
@@ -43,15 +48,12 @@ pub struct PreviewReport {
     ),
     security(("bearer_auth" = [])),
 ))]
-/// GET /api/telemetry/preview
 pub async fn preview(
     status: web::Data<TelemetryStatus>,
     reporter: web::Data<Arc<Reporter>>,
     actor: ApiActor,
 ) -> AppResult<HttpResponse> {
-    if !actor.is_admin() {
-        return Err(AppError::Forbidden("Admin privileges required".to_string()));
-    }
+    actor.require(Resource::Telemetry, Action::Read, None)?;
     let report = reporter.preview().await?;
     let (enabled, reason, sink) = match status.get_ref() {
         TelemetryStatus::Enabled { sink } => (true, None, Some(*sink)),

@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use actix_web::{web, App, HttpResponse, HttpServer};
+use actix_web::{App, HttpResponse, HttpServer, web};
 use serde_json::Value;
 
 use crate::common::telemetry::sample_report;
@@ -130,10 +130,6 @@ async fn a_redirect_is_not_followed() {
     );
 }
 
-// =============================================================================
-// The instance id
-// =============================================================================
-
 mod instance_id {
     use crate::common::TestDb;
     use rustrak::telemetry::instance_id;
@@ -160,9 +156,65 @@ mod instance_id {
     }
 }
 
-// =============================================================================
-// Volume: what the installation holds, blurred
-// =============================================================================
+mod plugins {
+    use crate::common::TestDb;
+    use rustrak::models::CreateProject;
+    use rustrak::services::ProjectService;
+    use rustrak::telemetry::Plugins;
+
+    #[tokio::test]
+    async fn none_installed_is_all_zeros() {
+        let db = TestDb::new().await;
+        assert_eq!(
+            Plugins::collect(&db.pool).await.expect("collect"),
+            Plugins::default()
+        );
+    }
+
+    /// What is installed, where it runs, and the registry's ids only: an
+    /// uploaded plugin may be a company's own, so it is a count.
+    #[tokio::test]
+    async fn counts_what_is_installed_and_names_only_registry_plugins() {
+        let db = TestDb::new().await;
+        let project = ProjectService::create(
+            &db.pool,
+            CreateProject {
+                name: "web".to_string(),
+                slug: None,
+                platform: None,
+            },
+        )
+        .await
+        .expect("project");
+        sqlx::query(
+            "INSERT INTO plugins (id, version, state, source, all_projects) VALUES
+             ('web-traffic', '1.2.0', 'enabled', 'registry', TRUE),
+             ('internal', '0.1.0', 'enabled', 'upload', FALSE),
+             ('old', '1.0.0', 'uninstalled', 'registry', FALSE)",
+        )
+        .execute(&db.pool)
+        .await
+        .expect("plugins");
+        sqlx::query("INSERT INTO plugin_projects (plugin_id, project_id) VALUES ('internal', $1)")
+            .bind(project.id)
+            .execute(&db.pool)
+            .await
+            .expect("activation");
+
+        assert_eq!(
+            Plugins::collect(&db.pool).await.expect("collect"),
+            Plugins {
+                installed: 2,
+                from_registry: 1,
+                from_upload: 1,
+                all_projects: 1,
+                project_activations: 1,
+                uninstalled: 1,
+                registry: vec!["web-traffic@1.2.0".to_string()],
+            }
+        );
+    }
+}
 
 mod volume {
     use crate::common::TestDb;
@@ -213,10 +265,104 @@ mod volume {
         assert_eq!(volume.events_24h, 0);
     }
 
+    /// How many projects use GitHub, as counts: never a repository's name.
+    #[tokio::test]
+    async fn counts_the_projects_connected_to_github() {
+        let db = TestDb::new().await;
+        sqlx::query("INSERT INTO github_installations (id, account_login) VALUES (1, 'acme')")
+            .execute(&db.pool)
+            .await
+            .expect("installation");
+        for (i, auto_create) in [true, false, false].into_iter().enumerate() {
+            let project = ProjectService::create(
+                &db.pool,
+                CreateProject {
+                    name: format!("p{i}"),
+                    slug: None,
+                    platform: None,
+                },
+            )
+            .await
+            .expect("project");
+            sqlx::query(
+                "INSERT INTO project_repositories (project_id, installation_id, repo_full_name, auto_create_issues)
+                 VALUES ($1, 1, 'acme/web', $2)",
+            )
+            .bind(project.id)
+            .bind(auto_create)
+            .execute(&db.pool)
+            .await
+            .expect("repository");
+        }
+        // One more project, not connected.
+        ProjectService::create(
+            &db.pool,
+            CreateProject {
+                name: "alone".to_string(),
+                slug: None,
+                platform: None,
+            },
+        )
+        .await
+        .expect("project");
+
+        let volume = Volume::collect(&db.pool).await.expect("collect");
+        assert_eq!(volume.github_projects, 3);
+        assert_eq!(volume.github_auto_create_projects, 1);
+    }
+
+    /// How many projects turned auto resolve on: a count, never the age.
+    #[tokio::test]
+    async fn counts_the_projects_with_auto_resolve() {
+        let db = TestDb::new().await;
+        for (i, age) in [Some(24), Some(168), None].into_iter().enumerate() {
+            let project = ProjectService::create(
+                &db.pool,
+                CreateProject {
+                    name: format!("p{i}"),
+                    slug: None,
+                    platform: None,
+                },
+            )
+            .await
+            .expect("project");
+            ProjectService::update(
+                &db.pool,
+                project.id,
+                rustrak::models::UpdateProject {
+                    resolve_age: Some(age),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("age");
+        }
+
+        let volume = Volume::collect(&db.pool).await.expect("collect");
+        assert_eq!(volume.auto_resolve_projects, 2);
+    }
+
+    #[tokio::test]
+    async fn github_connected_is_whether_an_app_is() {
+        use rustrak::telemetry::github_connected;
+
+        let db = TestDb::new().await;
+        assert!(!github_connected(&db.pool).await.expect("none"));
+        sqlx::query(
+            "INSERT INTO github_app (id, app_id, slug, client_id, client_secret, webhook_secret,
+                                     private_key, html_url, web_url, api_url)
+             VALUES (1, 7, 'rustrak', 'c', 's', 'w', 'k', 'h', 'https://github.com', 'https://api.github.com')",
+        )
+        .execute(&db.pool)
+        .await
+        .expect("app");
+        assert!(github_connected(&db.pool).await.expect("one"));
+    }
+
     /// The kinds of alert channel in use, as kinds: never a name, never a URL.
     #[tokio::test]
     async fn alert_providers_are_the_enabled_kinds_deduplicated() {
-        use rustrak::models::{ChannelType, CreateNotificationChannel};
+        use rustrak::models::{CreateAlertIntegration, ProviderType};
         use rustrak::services::AlertService;
         use rustrak::telemetry::alert_providers;
         use serde_json::json;
@@ -229,19 +375,20 @@ mod volume {
             "webhook_url": "https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXX"
         });
         for (name, kind, credentials, enabled) in [
-            ("a", ChannelType::Webhook, webhook.clone(), true),
-            ("b", ChannelType::Webhook, webhook, true),
-            ("c", ChannelType::Slack, slack, true),
+            ("a", ProviderType::Webhook, webhook.clone(), true),
+            ("b", ProviderType::Webhook, webhook, true),
+            ("c", ProviderType::Slack, slack, true),
             (
                 "d",
-                ChannelType::Email,
+                ProviderType::Email,
                 json!({ "smtp_host": "smtp.example.com", "from_address": "a@example.com" }),
                 false,
             ),
         ] {
             AlertService::create_channel(
                 &db.pool,
-                CreateNotificationChannel {
+                &Default::default(),
+                CreateAlertIntegration {
                     name: name.to_string(),
                     provider_type: kind,
                     credentials,
@@ -258,10 +405,6 @@ mod volume {
     }
 }
 
-// =============================================================================
-// The reporter
-// =============================================================================
-
 mod reporter {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -270,7 +413,7 @@ mod reporter {
 
     use crate::common::TestDb;
     use rustrak::telemetry::{
-        instance_id, ConfigFacts, Context, Counters, Report, Reporter, Schedule, Sink, SinkError,
+        ConfigFacts, Context, Counters, Report, Reporter, Schedule, Sink, SinkError, instance_id,
     };
 
     /// Keeps every report; fails the first `fail_first` sends.
@@ -309,7 +452,10 @@ mod reporter {
                 smtp_configured: false,
                 session_secret_set: true,
                 alert_providers: vec![],
+                github_connected: false,
                 quota_customized: false,
+                plugin_registry: true,
+                plugin_registry_custom_keys: false,
             },
             sqlite_path: None,
             ingest_dir: std::env::temp_dir(),
@@ -324,9 +470,10 @@ mod reporter {
         counters.digest_ok();
         rustrak::services::AlertService::create_channel(
             &db.pool,
-            rustrak::models::CreateNotificationChannel {
+            &Default::default(),
+            rustrak::models::CreateAlertIntegration {
                 name: "hook".to_string(),
-                provider_type: rustrak::models::ChannelType::Webhook,
+                provider_type: rustrak::models::ProviderType::Webhook,
                 credentials: serde_json::json!({ "url": "http://127.0.0.1:9/hook" }),
                 is_enabled: true,
             },
@@ -383,9 +530,11 @@ mod reporter {
             "nothing before the delay"
         );
 
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let reports = sink.reports.lock().unwrap().clone();
-        assert!(reports.len() >= 2, "got {}", reports.len());
+        let reports = crate::common::eventually(|| async {
+            let reports = sink.reports.lock().unwrap().clone();
+            (reports.len() >= 2).then_some(reports)
+        })
+        .await;
         assert!(reports[0].first_since_boot);
         assert!(!reports[1].first_since_boot);
         assert!(reports[1].uptime_secs >= reports[0].uptime_secs);
@@ -407,9 +556,11 @@ mod reporter {
             });
         tokio::spawn(Arc::new(reporter).run());
 
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        let reports = sink.reports.lock().unwrap().clone();
-        assert!(!reports.is_empty(), "the second attempt got through");
+        let reports = crate::common::eventually(|| async {
+            let reports = sink.reports.lock().unwrap().clone();
+            (!reports.is_empty()).then_some(reports)
+        })
+        .await;
         assert!(
             !reports[0].first_since_boot,
             "the lost first report is not replayed"
@@ -417,12 +568,8 @@ mod reporter {
     }
 }
 
-// =============================================================================
-// The HTTP middleware: outcomes by status, never by path
-// =============================================================================
-
 mod middleware {
-    use actix_web::{http::StatusCode, test, web, App, HttpResponse};
+    use actix_web::{App, HttpResponse, http::StatusCode, test, web};
     use rustrak::middleware::telemetry::TelemetryMiddleware;
     use rustrak::telemetry::Counters;
 
@@ -595,10 +742,6 @@ mod middleware {
     }
 }
 
-// =============================================================================
-// Digest outcomes
-// =============================================================================
-
 mod digest {
     use chrono::Utc;
     use serde_json::json;
@@ -606,11 +749,11 @@ mod digest {
     use uuid::Uuid;
 
     use crate::common::TestDb;
-    use rustrak::config::RateLimitConfig;
+
     use rustrak::digest::processors::Processors;
-    use rustrak::ingest::{store_event, EventMetadata};
+    use rustrak::ingest::EventMetadata;
+    use rustrak::ingest::pipeline::digest_stored_event;
     use rustrak::models::CreateProject;
-    use rustrak::routes::ingest::digest_stored_event;
     use rustrak::services::ProjectService;
     use rustrak::telemetry::Counters;
 
@@ -632,16 +775,13 @@ mod digest {
         )
         .await
         .expect("project");
-        let processors = Processors::new(
-            ingest_dir.to_path_buf(),
-            RateLimitConfig {
-                max_events_per_minute: 1000,
-                max_events_per_hour: 10000,
-                max_events_per_project_per_minute: 500,
-                max_events_per_project_per_hour: 5000,
+        let processors = crate::common::processors_with_config(
+            pool,
+            &rustrak::config::Config {
+                ingest_dir: ingest_dir.to_path_buf(),
+                rate_limit: crate::common::rate_limit(),
+                ..crate::common::config()
             },
-            crate::common::null_sourcemap_provider(),
-            None,
         )
         .with_counters(leaked_counters());
         let event_id = Uuid::new_v4().to_string().replace('-', "");
@@ -650,6 +790,7 @@ mod digest {
             project_id: project.id,
             ingested_at: Utc::now(),
             remote_addr: None,
+            sent_at: None,
         };
         (processors, metadata)
     }
@@ -665,8 +806,9 @@ mod digest {
             "platform": "rust",
             "exception": { "values": [{ "type": "TypeError", "value": "boom" }] }
         });
-        store_event(
+        crate::common::store_event(
             dir.path(),
+            metadata.project_id,
             &metadata.event_id,
             &serde_json::to_vec(&event).unwrap(),
         )
@@ -693,12 +835,7 @@ mod digest {
     }
 }
 
-// =============================================================================
-// Alert deliveries that fail
-// =============================================================================
-
 mod alerts {
-    use std::time::Duration;
 
     use chrono::Utc;
     use serde_json::json;
@@ -706,8 +843,8 @@ mod alerts {
     use super::Collector;
     use crate::common::TestDb;
     use rustrak::models::{
-        AlertRuleChannelInput, AlertType, ChannelType, CreateAlertRule, CreateNotificationChannel,
-        CreateProject,
+        AlertRuleChannelInput, AlertType, CreateAlertIntegration, CreateAlertRule, CreateProject,
+        ProviderType,
     };
     use rustrak::services::grouping::DenormalizedFields;
     use rustrak::services::{AlertService, IssueService, ProjectService};
@@ -718,6 +855,8 @@ mod alerts {
     #[actix_web::test]
     async fn a_failed_delivery_is_counted_under_its_provider_kind() {
         let db = TestDb::new().await;
+        // The collector is on loopback, which alerts refuse by default (#504).
+        rustrak::services::notification::allow_private_destinations(true);
         let collector = Collector::start(500).await;
         let project = ProjectService::create(
             &db.pool,
@@ -731,9 +870,10 @@ mod alerts {
         .expect("project");
         let channel = AlertService::create_channel(
             &db.pool,
-            CreateNotificationChannel {
+            &Default::default(),
+            CreateAlertIntegration {
                 name: "Broken webhook".to_string(),
-                provider_type: ChannelType::Webhook,
+                provider_type: ProviderType::Webhook,
                 credentials: json!({ "url": collector.url }),
                 is_enabled: true,
             },
@@ -745,7 +885,7 @@ mod alerts {
             project.id,
             CreateAlertRule {
                 name: "Any new issue".to_string(),
-                alert_type: AlertType::NewIssue,
+                alert_types: vec![AlertType::NewIssue],
                 channels: vec![AlertRuleChannelInput {
                     integration_id: channel.id,
                     routing_override: json!({}),
@@ -777,24 +917,35 @@ mod alerts {
         .await
         .expect("issue");
 
-        AlertService::trigger_new_issue_alert(&db.pool, &project, &issue, "http://localhost:3000")
-            .await
-            .expect("trigger");
+        // The counters are process-wide and other tests read them, so they
+        // are compared with a baseline and never reset here.
+        let failed = || {
+            Counters::global()
+                .snapshot()
+                .alerts_failed_by_provider
+                .get("webhook")
+                .copied()
+                .unwrap_or(0)
+        };
+        let before = failed();
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let failed = Counters::global()
-                .snapshot_and_reset()
-                .alerts_failed_by_provider;
-            if failed.get("webhook").is_some_and(|n| *n >= 1) {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "no failure counted: {failed:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        AlertService::trigger_event_alert(
+            &db.pool,
+            &project,
+            &issue,
+            AlertType::NewIssue,
+            uuid::Uuid::new_v4(),
+            Default::default(),
+            "http://localhost:3000",
+            &Default::default(),
+        )
+        .await
+        .expect("trigger");
+
+        crate::common::eventually(|| async {
+            (failed() > before && !collector.received().is_empty()).then_some(())
+        })
+        .await;
         assert_eq!(
             collector.received().len(),
             1,
@@ -803,20 +954,15 @@ mod alerts {
     }
 }
 
-// =============================================================================
-// GET /api/telemetry/preview
-// =============================================================================
-
 mod preview {
     use std::sync::Arc;
 
-    use actix_session::{storage::CookieSessionStore, SessionMiddleware};
-    use actix_web::{cookie::Key, test, web, App};
+    use actix_web::{test, web};
 
     use crate::common::TestDb;
     use rustrak::db::DbPool;
     use rustrak::models::{CreateAuthToken, CreateUserRequest, UserRole};
-    use rustrak::routes;
+
     use rustrak::services::{AuthTokenService, UsersService};
     use rustrak::telemetry::{
         ConfigFacts, Context, Counters, Disabled, Reporter, Sink, SinkError, TelemetryStatus,
@@ -859,35 +1005,25 @@ mod preview {
         )
         .await
         .expect("user");
-        AuthTokenService::create_for_user(
-            pool,
-            CreateAuthToken { description: None },
-            Some(user.id),
-        )
-        .await
-        .expect("token")
-        .token
+        AuthTokenService::create_for_user(pool, CreateAuthToken::default(), Some(user.id))
+            .await
+            .expect("token")
+            .token
     }
 
-    macro_rules! app {
-        ($pool:expr, $status:expr, $reporter:expr) => {
-            test::init_service(
-                App::new()
-                    .app_data(web::Data::new($pool))
-                    .app_data(web::Data::new($status))
-                    .app_data(web::Data::new($reporter))
-                    .wrap(
-                        SessionMiddleware::builder(
-                            CookieSessionStore::default(),
-                            Key::from(&[0u8; 64]),
-                        )
-                        .cookie_secure(false)
-                        .build(),
-                    )
-                    .configure(routes::telemetry::configure),
-            )
-            .await
-        };
+    async fn preview_app(
+        pool: &DbPool,
+        status: TelemetryStatus,
+        reporter: std::sync::Arc<rustrak::telemetry::Reporter>,
+    ) -> impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = actix_web::dev::ServiceResponse,
+        Error = actix_web::Error,
+    > + use<> {
+        let mut state = crate::common::state(pool, crate::common::config()).await;
+        state.telemetry_status = web::Data::new(status);
+        state.telemetry_reporter = web::Data::new(reporter);
+        crate::common::app_with(&state).await
     }
 
     #[actix_web::test]
@@ -896,11 +1032,12 @@ mod preview {
         let counters: &'static Counters = Box::leak(Box::new(Counters::new()));
         counters.digest_ok();
         let reporter = reporter(&db.pool, counters);
-        let app = app!(
-            db.pool.clone(),
+        let app = preview_app(
+            &db.pool,
             TelemetryStatus::Enabled { sink: "somewhere" },
-            reporter.clone()
-        );
+            reporter.clone(),
+        )
+        .await;
         let token = token_for(&db.pool, UserRole::Admin, "admin@x.com").await;
 
         let req = test::TestRequest::get()
@@ -933,11 +1070,12 @@ mod preview {
     async fn the_preview_says_why_nothing_is_sent() {
         let db = TestDb::new().await;
         let counters: &'static Counters = Box::leak(Box::new(Counters::new()));
-        let app = app!(
-            db.pool.clone(),
+        let app = preview_app(
+            &db.pool,
             TelemetryStatus::Disabled(Disabled::DoNotTrack),
-            reporter(&db.pool, counters)
-        );
+            reporter(&db.pool, counters),
+        )
+        .await;
         let token = token_for(&db.pool, UserRole::Admin, "admin@x.com").await;
 
         let req = test::TestRequest::get()
@@ -958,11 +1096,12 @@ mod preview {
     async fn the_preview_is_for_admins_only() {
         let db = TestDb::new().await;
         let counters: &'static Counters = Box::leak(Box::new(Counters::new()));
-        let app = app!(
-            db.pool.clone(),
+        let app = preview_app(
+            &db.pool,
             TelemetryStatus::Enabled { sink: "somewhere" },
-            reporter(&db.pool, counters)
-        );
+            reporter(&db.pool, counters),
+        )
+        .await;
         let token = token_for(&db.pool, UserRole::Member, "member@x.com").await;
 
         let req = test::TestRequest::get()

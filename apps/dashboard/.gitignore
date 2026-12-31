@@ -7,6 +7,9 @@
 
 # testing
 /coverage
+/playwright-report
+/test-results
+/.vitest
 
 # misc
 .DS_Store
@@ -25,3 +28,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 /.idea/
+
+# TanStack Router plugin scratch files
+/.tanstack
+/coverage-e2e

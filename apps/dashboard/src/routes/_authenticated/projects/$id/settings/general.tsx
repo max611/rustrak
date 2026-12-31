@@ -1,48 +1,70 @@
+import {
+  SettingRow,
+  SettingSection,
+  SettingsHeader,
+  Skeleton,
+} from '@rustrak/ui';
+import { useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { useTranslations } from 'use-intl';
-import { getProject, getRateLimits } from '@/features/project/api/queries';
+import { projectQueries } from '@/features/project/api/queries';
 import { GeneralSettingsForm } from '@/features/project/ui/components/general-settings-form/general-settings-form';
-import { translator } from '@/shared/i18n/intl';
-import { LoadFailure } from '@/shared/ui/components/load-failure';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { PageLoading } from '@/shared/ui/components/page-loading';
+import { usePermissions } from '@/shared/ui/hooks/use-permissions';
 
 export const Route = createFileRoute(
   '/_authenticated/projects/$id/settings/general',
 )({
-  head: () => ({
-    meta: [{ title: translator('settings')('general.meta.title') }],
-  }),
-  loader: async ({ params }) => {
-    const [project, rateLimits] = await Promise.all([
-      getProject(Number.parseInt(params.id, 10)),
-      getRateLimits(),
-    ]);
-    return { project, rateLimits };
-  },
+  pendingComponent: GeneralSettingsLoading,
   component: GeneralSettingsPage,
 });
 
 function GeneralSettingsPage() {
   const t = useTranslations('settings');
-  const { project, rateLimits } = Route.useLoaderData();
-
-  if (!project.success) {
-    return <LoadFailure error={project.error} title={t('loadProjectFailed')} />;
-  }
+  const { id } = Route.useParams();
+  // Started by the project layout's loader.
+  const { data: project } = useSuspenseQuery(projectQueries.detail(id));
+  const permissions = usePermissions();
 
   return (
     <>
-      <div className="mb-6 md:mb-8">
-        <h1 className="text-xl md:text-2xl font-extrabold tracking-tight">
-          {t('general.title')}
-        </h1>
-        <p className="text-muted-foreground mt-1">{t('general.subtitle')}</p>
-      </div>
+      <title>{t('general.meta.title')}</title>
+      <SettingsHeader
+        title={t('general.title')}
+        description={t('general.subtitle')}
+      />
 
       <GeneralSettingsForm
-        project={project.data}
-        // A failure here costs only the placeholder, not the page.
-        serverLimits={rateLimits.success ? rateLimits.data : null}
+        project={project}
+        canUpdate={permissions.can('project', 'update', project.id)}
+        canDelete={permissions.can('project', 'delete', project.id)}
       />
     </>
+  );
+}
+
+function GeneralSettingsLoading() {
+  const t = useTranslations('settings');
+  const tProjects = useTranslations('projects');
+  const rows: [string, string][] = [
+    [tProjects('nameTitle'), tProjects('nameDescription')],
+    [tProjects('fields.slug'), tProjects('slugDescription')],
+    [tProjects('fields.platform'), tProjects('platformDescription')],
+  ];
+  return (
+    <PageLoading>
+      <title>{t('general.meta.title')}</title>
+      <SettingsHeader
+        title={t('general.title')}
+        description={t('general.subtitle')}
+      />
+      <SettingSection title={tProjects('projectDetails')}>
+        {rows.map(([title, description]) => (
+          <SettingRow key={title} title={title} description={description}>
+            <Skeleton className="h-9 w-full rounded-lg" />
+          </SettingRow>
+        ))}
+      </SettingSection>
+    </PageLoading>
   );
 }

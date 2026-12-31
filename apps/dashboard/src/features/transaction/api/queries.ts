@@ -1,66 +1,163 @@
 /**
- * Reads for the transaction feature, called straight from Server Components.
- *
- * `import 'server-only'` is a build-time poison pill rather than a directive:
- * if this module reaches the client bundle the build fails, instead of shipping
- * a browser bundle that holds the session cookie.
+ * Reads for the transaction feature: endpoints and their samples.
  */
 import type {
-  ListTransactionsOptions,
-  OffsetPaginatedResponse,
-  Result,
-  RustrakError,
-  Transaction,
-  TransactionDetail,
-  TransactionStats,
+  TransactionStatsResponse,
+  TransactionsGetOverviewData,
+  TransactionsGetQueryData,
+  TransactionsGetStatGroupData,
+  TransactionsGetStatGroupTimeseriesData,
+  TransactionsGetStatsData,
+  TransactionsListData,
+  TransactionsListQueriesData,
 } from '@rustrak/client';
-import { Ok } from '@rustrak/client';
-import { createClient } from '@/shared/api/rustrak';
+import { queryOptions } from '@tanstack/react-query';
+import { projectScope } from '@/shared/api/keys';
+import { ApiError, orThrow } from '@/shared/api/query';
+import { api } from '@/shared/api/rustrak';
 
-export async function listTransactions(
-  projectId: number,
-  options?: ListTransactionsOptions,
-): Promise<Result<OffsetPaginatedResponse<Transaction>, RustrakError>> {
-  const client = await createClient();
-  return client.transactions.list(projectId, options);
-}
+type TransactionsListQuery = NonNullable<TransactionsListData['query']>;
+type TransactionStatsQuery = NonNullable<TransactionsGetStatsData['query']>;
+type StatGroupQuery = TransactionsGetStatGroupData['query'];
+type StatGroupTrendQuery = TransactionsGetStatGroupTimeseriesData['query'];
+type OverviewQuery = NonNullable<TransactionsGetOverviewData['query']>;
+type QueriesQuery = NonNullable<TransactionsListQueriesData['query']>;
+type QueryDetailQuery = NonNullable<TransactionsGetQueryData['query']>;
 
-export async function getTransaction(
-  projectId: number,
-  transactionId: string,
-): Promise<Result<TransactionDetail, RustrakError>> {
-  const client = await createClient();
-  return client.transactions.get(projectId, transactionId);
-}
-
-export async function getTransactionStats(
-  projectId: number,
-  options?: { page?: number; per_page?: number },
-): Promise<Result<OffsetPaginatedResponse<TransactionStats>, RustrakError>> {
-  const client = await createClient();
-  return client.transactions.getStats(projectId, options);
-}
-
-/**
- * Aggregate metrics for one transaction group, or `null` when the group has
- * never been sampled.
- *
- * `not_found` is how the server says "no rows under this name", which is a real
- * empty answer and becomes `Ok(null)`. Every other failure stays a failure: the
- * previous `.catch(() => null)` also swallowed `network` and `server_error`, so
- * an outage rendered as "this endpoint has no metrics".
- */
-export async function getTransactionStatForGroup(
-  projectId: number,
-  name: string,
-  op?: string,
-): Promise<Result<TransactionStats | null, RustrakError>> {
-  const client = await createClient();
-  const result = await client.transactions.getStatForGroup(projectId, name, op);
-
-  if (!result.success && result.error.kind === 'not_found') {
-    return Ok(null);
-  }
-
-  return result;
-}
+export const transactionQueries = {
+  all: (projectId: number) =>
+    [...projectScope(projectId), 'transactions'] as const,
+  list: (projectId: number, query: TransactionsListQuery = {}) =>
+    queryOptions({
+      queryKey: [...transactionQueries.all(projectId), 'list', query],
+      queryFn: ({ signal }) =>
+        orThrow(
+          api().transactions.list({
+            path: { project_id: projectId },
+            query,
+            signal,
+          }),
+        ),
+    }),
+  detail: (projectId: number, transactionId: string) =>
+    queryOptions({
+      queryKey: [...transactionQueries.all(projectId), 'detail', transactionId],
+      queryFn: ({ signal }) =>
+        orThrow(
+          api().transactions.get({
+            path: { project_id: projectId, transaction_id: transactionId },
+            signal,
+          }),
+        ),
+    }),
+  /** The project's window against the one before, and its trend. */
+  overview: (projectId: number, query: OverviewQuery = {}) =>
+    queryOptions({
+      queryKey: [...transactionQueries.all(projectId), 'overview', query],
+      queryFn: ({ signal }) =>
+        orThrow(
+          api().transactions.getOverview({
+            path: { project_id: projectId },
+            query,
+            signal,
+          }),
+        ),
+    }),
+  /** The window's database queries grouped by shape, most time first. */
+  queries: (projectId: number, query: QueriesQuery = {}) =>
+    queryOptions({
+      queryKey: [...transactionQueries.all(projectId), 'queries', query],
+      queryFn: ({ signal }) =>
+        orThrow(
+          api().transactions.listQueries({
+            path: { project_id: projectId },
+            query,
+            signal,
+          }),
+        ),
+    }),
+  /** One query shape: figures, trend, where it runs, slowest calls. */
+  query: (projectId: number, group: string, query: QueryDetailQuery = {}) =>
+    queryOptions({
+      queryKey: [...transactionQueries.all(projectId), 'query', group, query],
+      queryFn: ({ signal }) =>
+        orThrow(
+          api().transactions.getQuery({
+            path: { project_id: projectId, group },
+            query,
+            signal,
+          }),
+        ),
+    }),
+  stats: (projectId: number, query: TransactionStatsQuery = {}) =>
+    queryOptions({
+      queryKey: [...transactionQueries.all(projectId), 'stats', query],
+      queryFn: ({ signal }) =>
+        orThrow(
+          api().transactions.getStats({
+            path: { project_id: projectId },
+            query,
+            signal,
+          }),
+        ),
+    }),
+  /**
+   * Aggregate metrics for one transaction group, or `null` when the group has
+   * never been sampled.
+   *
+   * `not_found` is how the server says "no rows under this name", a real empty
+   * answer. Every other failure stays a failure: swallowing `network` and
+   * `server_error` too would render an outage as "this endpoint has no
+   * metrics".
+   */
+  group: (projectId: number, query: StatGroupQuery) =>
+    queryOptions({
+      queryKey: [...transactionQueries.all(projectId), 'group', query],
+      queryFn: async ({ signal }): Promise<TransactionStatsResponse | null> => {
+        try {
+          return await orThrow(
+            api().transactions.getStatGroup({
+              path: { project_id: projectId },
+              query,
+              signal,
+            }),
+          );
+        } catch (error) {
+          if (error instanceof ApiError && error.error.kind === 'not_found') {
+            return null;
+          }
+          throw error;
+        }
+      },
+    }),
+  /** Where one endpoint's time goes, per call, over its latest calls. */
+  groupBreakdown: (projectId: number, query: StatGroupQuery) =>
+    queryOptions({
+      queryKey: [
+        ...transactionQueries.all(projectId),
+        'group-breakdown',
+        query,
+      ],
+      queryFn: ({ signal }) =>
+        orThrow(
+          api().transactions.getStatGroupBreakdown({
+            path: { project_id: projectId },
+            query,
+            signal,
+          }),
+        ),
+    }),
+  /** One endpoint's runs, failures, p50 and p95 per bucket over the window. */
+  groupTrend: (projectId: number, query: StatGroupTrendQuery) =>
+    queryOptions({
+      queryKey: [...transactionQueries.all(projectId), 'group-trend', query],
+      queryFn: ({ signal }) =>
+        orThrow(
+          api().transactions.getStatGroupTimeseries({
+            path: { project_id: projectId },
+            query,
+            signal,
+          }),
+        ),
+    }),
+};

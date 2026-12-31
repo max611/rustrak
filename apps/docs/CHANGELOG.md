@@ -1,5 +1,276 @@
 # docs
 
+## 0.19.16
+
+### Patch Changes
+
+- [`029e141`](https://github.com/rustrak/rustrak/commit/029e14198ff0f0a84b3db38c6f2b950867644d72) Thanks [@AbianS](https://github.com/AbianS)! - Add the GitLab repositories page with its demos, and document serving Rustrak under a sub-path and function names in source maps.
+- Updated dependencies []:
+  - @rustrak/ui@0.42.0
+
+## 0.19.15
+
+### Patch Changes
+
+- [`e552d14`](https://github.com/rustrak/rustrak/commit/e552d14c189cf826a7138fe418ba5e71517adbfb) Thanks [@AbianS](https://github.com/AbianS)! - Add the data scrubbing page with its demos, document OpenTelemetry traces, and show session replay on the landing.
+- Updated dependencies []:
+  - @rustrak/ui@0.41.0
+
+## 0.19.14
+
+### Patch Changes
+
+- [`eabfe2f`](https://github.com/rustrak/rustrak/commit/eabfe2fbd95dde19668a444c288aa8658a484ae7) Thanks [@AbianS](https://github.com/AbianS)! - Document that an invited account confirms its password before SSO links it, even with `OIDC_LINK_EXISTING_ACCOUNTS` on.
+- Updated dependencies []:
+  - @rustrak/ui@0.40.2
+
+## 0.19.13
+
+### Patch Changes
+
+- [`f6932c1`](https://github.com/rustrak/rustrak/commit/f6932c11f3be51e4368401ad4989ef2b645268c0) Thanks [@AbianS](https://github.com/AbianS)! - Document where uptime checks may reach, the `RUSTRAK_UPTIME_ALLOW_PRIVATE_NETWORKS` variable and MCP tools in plugins.
+- Updated dependencies []:
+  - @rustrak/ui@0.40.1
+
+## 0.19.12
+
+### Patch Changes
+
+- [`6d66105`](https://github.com/rustrak/rustrak/commit/6d66105cd613410ebc37fa6e3376ae4e10aceae6) Thanks [@AbianS](https://github.com/AbianS)! - Document Session Replay, replay issues, resolved and multi-trigger alerts, and uptime alerts.
+- Updated dependencies []:
+  - @rustrak/ui@0.40.0
+
+## 0.19.11
+
+### Patch Changes
+
+- [`e88f185`](https://github.com/rustrak/rustrak/commit/e88f185f989f707b39ec41029cdade801250ce6d) Thanks [@AbianS](https://github.com/AbianS)! - Document plugin integrations, the ways to archive an issue, preventing IP address storage, copying an event as Markdown and the MCP alert rule tools. New favicon.
+- Updated dependencies []:
+  - @rustrak/ui@0.39.1
+
+## 0.19.10
+
+### Patch Changes
+
+- [`dba72ea`](https://github.com/rustrak/rustrak/commit/dba72ea54addfdfe293c3358616f918ecb612e54) Thanks [@AbianS](https://github.com/AbianS)! - Docs for plugin core access, the New event alert trigger, trusted networks, stack trace grouping and debug file retention.
+- Updated dependencies []:
+  - @rustrak/ui@0.39.0
+
+## 0.19.9
+
+### Patch Changes
+
+- [`8bba74f`](https://github.com/rustrak/rustrak/commit/8bba74ff3aef848b188ecedb6d8a05a2be0e5714) Thanks [@AbianS](https://github.com/AbianS)! - Updates to SSO, team, MCP, client, debug files (ELF) and language docs, plus a new plugin events page.
+- Updated dependencies []:
+  - @rustrak/ui@0.38.2
+
+## 0.19.8
+
+### Patch Changes
+
+- [`1e7aa0b`](https://github.com/rustrak/rustrak/commit/1e7aa0beb2dcb4fd9b14897847a391a487b50a9b) Thanks [@AbianS](https://github.com/AbianS)! - New Forward to Sentry page with an interactive demo, and the projects, roles and production checklist pages updated to match.
+- Updated dependencies []:
+  - @rustrak/ui@0.38.1
+
+## 0.19.7
+
+### Patch Changes
+
+- [`d617bd4`](https://github.com/rustrak/rustrak/commit/d617bd43e85795ec23d951ecf01fae6ea6b96946) Thanks [@AbianS](https://github.com/AbianS)! - Pages for two-factor sign-in, application metrics and N+1 queries, uptime assertions, alerting on a metric, and interactive demos for them.
+- Updated dependencies []:
+  - @rustrak/ui@0.38.0
+
+## 0.19.6
+
+### Patch Changes
+
+- [`283cbfa`](https://github.com/rustrak/rustrak/commit/283cbfae2ff143ecceac3f059dab696974c50577) Thanks [@AbianS](https://github.com/AbianS)! - Uptime monitoring page with demos, and Scheduled tasks, Background jobs and Outbound HTTP pages for plugins.
+- Updated dependencies []:
+  - @rustrak/ui@0.37.0
+
+## 0.19.5
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @rustrak/ui@0.36.1
+
+## 0.19.4
+
+### Patch Changes
+
+- [`ff901bd`](https://github.com/rustrak/rustrak/commit/ff901bd809acbe8fa49ab20bcf99effb246c72d3) Thanks [@AbianS](https://github.com/AbianS)! - Docs pages link with their trailing slash so search engines keep the canonical URL, a rewritten Cloudflare Access page, and updated MCP, alerts, language and upgrading pages.
+- Updated dependencies []:
+  - @rustrak/ui@0.36.0
+
+## 0.19.3
+
+### Patch Changes
+
+- [`0cb5660`](https://github.com/rustrak/rustrak/commit/0cb5660691362ed4d2d2edbb67e99770fa368015) Thanks [@AbianS](https://github.com/AbianS)! - Document auto resolve and the logs environment filter, with new demos, and use trailing slashes in internal links, the sitemap and the RSS feed so none of them redirect.
+- Updated dependencies []:
+  - @rustrak/ui@0.35.0
+
+## 0.19.2
+
+### Patch Changes
+
+- [`6d9d141`](https://github.com/rustrak/rustrak/commit/6d9d14179366bedc1d90c86ae561e7b124f4d2a1) Thanks [@AbianS](https://github.com/AbianS)! - Plugins section (beta) with eight pages, terminal and dashboard demos, the plugin variables in the environment reference, and a blog post on why Rustrak has plugins.
+- Updated dependencies []:
+  - @rustrak/ui@0.34.1
+
+## 0.19.1
+
+### Patch Changes
+
+- [`3ae1d4b`](https://github.com/rustrak/rustrak/commit/3ae1d4b2fa27a9cd8a3edd8d3eb5dc0559a43b08) Thanks [@AbianS](https://github.com/AbianS)! - The client SDK reference lists the plugin methods and `storage.getPlugins()`.
+- Updated dependencies []:
+  - @rustrak/ui@0.34.0
+
+## 0.19.0
+
+### Minor Changes
+
+- [`c4d1b6c`](https://github.com/rustrak/rustrak/commit/c4d1b6c92bbc16a08eed4d062ccf714877a8a83d) Thanks [@AbianS](https://github.com/AbianS)! - The website is rebuilt in Astro and replaces the Nextra app: static pages, a new docs layout with tabs, Pagefind search, an "On this page" rail, a Copy page menu and `llms.txt`, and every old URL kept.
+
+## 0.18.5
+
+### Patch Changes
+
+- [`a33d324`](https://github.com/rustrak/rustrak/commit/a33d324891193646171b009e5f472f27574ed190) Thanks [@AbianS](https://github.com/AbianS)! - The `@rustrak/client` reference lists the `webVitals` methods.
+
+## 0.18.4
+
+### Patch Changes
+
+- [`69d40a0`](https://github.com/rustrak/rustrak/commit/69d40a00187a6e03a119fd6610102eb25773555c) Thanks [@AbianS](https://github.com/AbianS)! - New Bootstrap file page and `RUSTRAK_CONFIG` in the environment reference; the SSO page describes background discovery and its log lines; the Issues page explains resolving in a release and how releases are ordered.
+
+## 0.18.3
+
+### Patch Changes
+
+- [`8e6aeec`](https://github.com/rustrak/rustrak/commit/8e6aeec184a542a32ae1a8b91f03d9356aa1896e) Thanks [@AbianS](https://github.com/AbianS)! - Docs and blog pages no longer ship the landing's JavaScript, the navbar's Blog link points at /blog again, and the Performance and Projects pages cover streamed spans, the transactions API and background project deletion.
+
+## 0.18.2
+
+### Patch Changes
+
+- [`3f44929`](https://github.com/rustrak/rustrak/commit/3f44929cb735ed4871505b6098f91627138217c8) Thanks [@AbianS](https://github.com/AbianS)! - Document reclaiming disk space on PostgreSQL (Compact tables and pg_repack), the Storage page's compaction behaviour, and project roles from provider groups with `OIDC_GROUP_ROLES`.
+
+## 0.18.1
+
+### Patch Changes
+
+- [`8d452c8`](https://github.com/rustrak/rustrak/commit/8d452c85be2ff86f60ebf3d79d90a9a900c235c2) Thanks [@AbianS](https://github.com/AbianS)! - Document the 24-hour clock setting on the language and region page.
+
+## 0.18.0
+
+### Minor Changes
+
+- [`8e814f5`](https://github.com/rustrak/rustrak/commit/8e814f5b83ed0c18d83aa0700f3048a5a8d1f896) Thanks [@AbianS](https://github.com/AbianS)! - A benchmark page that runs Rustrak, self-hosted Sentry, GlitchTip and Bugsink on the same machine under the same burst of 20,000 errors, and comparison pages against each of them. Benchmarks joins the navbar, the current section is marked, the mobile menu opens as a full-height sheet, and the docs navbar's Changelog link has its title back.
+
+## 0.17.8
+
+### Patch Changes
+
+- [`39330f4`](https://github.com/rustrak/rustrak/commit/39330f491ec9acd099ccc7f4cbb984e115deb2ea) Thanks [@AbianS](https://github.com/AbianS)! - Style tables in the changelog, and make links to `/llms.txt`, `/llms-full.txt`, `/openapi.json` and `.md` pages open the file instead of a 404.
+
+## 0.17.7
+
+### Patch Changes
+
+- [`4e2099d`](https://github.com/rustrak/rustrak/commit/4e2099d729480c11fc6ec20ea6bd738056cb163c) Thanks [@AbianS](https://github.com/AbianS)! - Saved views and the all-projects Issues page in the usage guides, the load-shedding variables in the environment reference, extra trusted audiences in the SSO guide, and a blog post on the v0.26.0 performance work.
+
+## 0.17.6
+
+### Patch Changes
+
+- [`892f240`](https://github.com/rustrak/rustrak/commit/892f2406adf9c75f17b701759fb1e9adc3bbeb31) Thanks [@AbianS](https://github.com/AbianS)! - Blog post on the four bottlenecks behind v0.26.0's performance gains.
+
+## 0.17.5
+
+### Patch Changes
+
+- [`0235e93`](https://github.com/rustrak/rustrak/commit/0235e93678a86ecedc67d8d429563c7c7740f70a) Thanks [@AbianS](https://github.com/AbianS)! - Document `RUSTRAK_ALERTS_ALLOW_PRIVATE_NETWORKS`, describe every API operation in the client reference, and build the version list from the changelog page's own parser.
+
+## 0.17.4
+
+### Patch Changes
+
+- [`48c0479`](https://github.com/rustrak/rustrak/commit/48c04791b286e0bc622bf306a65f746d5724bbeb) Thanks [@AbianS](https://github.com/AbianS)! - Document roles and permissions, scoped API tokens and the upgrade to 0.25, and re-record the team and token demos.
+
+## 0.17.3
+
+### Patch Changes
+
+- [`82544d4`](https://github.com/rustrak/rustrak/commit/82544d43da00bf1bce24dda0a800994d01d8620d) Thanks [@AbianS](https://github.com/AbianS)! - Update the OpenShowcase player to 0.6.1 and show every interactive demo inside a bezel, on a backdrop and with hotspots in the brand color.
+
+## 0.17.2
+
+### Patch Changes
+
+- [`30f480f`](https://github.com/rustrak/rustrak/commit/30f480fa9a8e3fa8962dc4f04b76472950bd714b) Thanks [@AbianS](https://github.com/AbianS)! - Technical SEO foundation for rustrak.dev: page metadata, canonical URLs and structured data, plus blog posts in the generated llms.txt files.
+
+## 0.17.1
+
+### Patch Changes
+
+- [`d78753f`](https://github.com/rustrak/rustrak/commit/d78753fe115f0a6ede90acbe09f3842168c27887) Thanks [@AbianS](https://github.com/AbianS)! - Re-record every interactive demo to show the whole task and start each one only once it is on screen, scope the webhook repeat checks to one channel, and apply review fixes across the docs.
+
+## 0.17.0
+
+### Minor Changes
+
+- [`498bb9a`](https://github.com/rustrak/rustrak/commit/498bb9af72fd39938485bfac2e14693eed1ba9ea) Thanks [@AbianS](https://github.com/AbianS)! - Redesign the website (landing, docs and blog) on the product design system: @rustrak/ui components, Inter and Geist Mono, platform icons.
+
+## 0.16.8
+
+### Patch Changes
+
+- [`f81efee`](https://github.com/rustrak/rustrak/commit/f81efee04282c6f72c5ed30b62a42233f78f7a55) Thanks [@AbianS](https://github.com/AbianS)! - The client reference lists the new log, agent, release, monitor, performance and alert methods.
+
+## 0.16.7
+
+### Patch Changes
+
+- [`41973e1`](https://github.com/rustrak/rustrak/commit/41973e1d867c30e89e3ed66d7c07a2545a55633b) Thanks [@AbianS](https://github.com/AbianS)! - New Debug Files guide covering Android, JVM, iOS/macOS and Kotlin Multiplatform, and the `debugFiles` methods in the client reference.
+
+## 0.16.6
+
+### Patch Changes
+
+- [`acc1ff6`](https://github.com/rustrak/rustrak/commit/acc1ff6c2817269472f22155c34998560b50112f) Thanks [@AbianS](https://github.com/AbianS)! - Document OIDC group-to-role mapping and SSO-only login, reclaiming SQLite disk space and the Compact database action, the environment filter in the client, and the hyphenated form of `sentry_key`.
+
+## 0.16.5
+
+### Patch Changes
+
+- [`c90dcd6`](https://github.com/rustrak/rustrak/commit/c90dcd6b28a7b6a75b3304168c9a1182aaab4bc1) Thanks [@AbianS](https://github.com/AbianS)! - Document the user feedback MCP tools and client methods, and show Open Collective sponsors on the landing page and footer.
+
+## 0.16.4
+
+### Patch Changes
+
+- [`168388a`](https://github.com/rustrak/rustrak/commit/168388ac445de2a7b2d9d73babeb70fe0ea5379d) Thanks [@AbianS](https://github.com/AbianS)! - Add a GitLab guide: how to connect a project to Rustrak, what the Error Tracking panel shows, and how resolve, ignore and "View in Sentry" map back to Rustrak. Add the `sentry` methods to the client reference and drop `@rustrak/mcp` from the upgrading notes.
+
+## 0.16.3
+
+### Patch Changes
+
+- [`fe59a31`](https://github.com/rustrak/rustrak/commit/fe59a316a70e01ce99e42a52535cd069c4e2882e) Thanks [@AbianS](https://github.com/AbianS)! - Rewrite the client and MCP SDK pages for the generated client and the built-in `/mcp` server, and stop clipping glyphs in editorial page titles.
+
+## 0.16.2
+
+### Patch Changes
+
+- [`5ff519f`](https://github.com/rustrak/rustrak/commit/5ff519f6ef4c7f4c81e51c33b7a63406df5f9f3f) Thanks [@AbianS](https://github.com/AbianS)! - Move the site to rustrak.dev, and add the Crons and Storage guides.
+
+## 0.16.1
+
+### Patch Changes
+
+- [`c655616`](https://github.com/rustrak/rustrak/commit/c6556160a5ce0285b9d99ad46130840ae6a570eb) Thanks [@AbianS](https://github.com/AbianS)! - New GitHub configuration page, alert rule filters, and the GitHub telemetry fields.
+
 ## 0.16.0
 
 ### Minor Changes

@@ -2,6 +2,7 @@ import {
   type Column,
   type ColumnDef,
   columnFilteringFeature,
+  columnSizingFeature,
   columnVisibilityFeature,
   createColumnHelper,
   globalFilteringFeature,
@@ -14,6 +15,7 @@ import {
 } from '@tanstack/react-table';
 import type { IconComponent } from '../icon/icon';
 import type { TagTone } from '../tag/tag';
+import type { DataTableLabels } from './labels';
 
 /**
  * One value a filterable column can take: a level, an environment, a release.
@@ -92,10 +94,26 @@ export interface DataTableColumnMeta {
    * which is right for exactly one column per table -- the title. Everything
    * measurable (a level, a count, a date) states its width, so the flexible
    * column is the one that absorbs the viewport.
+   *
+   * A column with a width can be dragged wider or narrower by the reader;
+   * the flexible one cannot, since it is whatever the others leave.
    */
   width?: number;
   /** Tabular mono figures: counts, durations. */
   numeric?: boolean;
+  /**
+   * Optional when space is short: while the table would be wider than its
+   * card, columns with a `drop` step aside, lowest first, instead of
+   * sliding under the pinned actions column. Absent: always drawn.
+   */
+  drop?: number;
+  /**
+   * Kept on a phone. Below `md` a table is a list: the flexible column, the
+   * row's actions, and only the fixed-width columns that say `mobile` --
+   * a figure the row is unreadable without. Everything else steps aside, and
+   * the flexible column's cell is expected to carry the essentials itself.
+   */
+  mobile?: boolean;
   /**
    * The sort menu's wording, said in the data's own terms. "Most events
    * first" reads; "Descending" makes the reader translate. Defaults to
@@ -119,6 +137,7 @@ export const dataTableFeatures = tableFeatures({
   globalFilteringFeature,
   rowPaginationFeature,
   columnVisibilityFeature,
+  columnSizingFeature,
   rowSelectionFeature,
   columnMeta: metaHelper<DataTableColumnMeta>(),
 });
@@ -145,4 +164,16 @@ export function columnLabel<TData extends RowData>(
   const { meta, header } = column.columnDef;
   if (meta?.label) return meta.label;
   return typeof header === 'string' ? header : column.id;
+}
+
+/** The wording a sort offers when the column has not chosen its own. */
+export function sortWording(
+  meta: DataTableColumnMeta | undefined,
+  labels: DataTableLabels,
+): { asc: string; desc: string } {
+  if (meta?.sortLabels) return meta.sortLabels;
+  if (meta?.numeric) {
+    return { asc: labels.lowestFirst, desc: labels.highestFirst };
+  }
+  return { asc: labels.aToZ, desc: labels.zToA };
 }

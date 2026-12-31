@@ -1,19 +1,12 @@
-import type { Project } from '@rustrak/client';
-import { Loader2, Trash2 } from 'lucide-react';
-import { useState, useTransition } from 'react';
-import { useTranslations } from 'use-intl';
-import { SettingRow, SettingSection } from '@/shared/ui/components/setting-row';
+import type { ProjectResponse } from '@rustrak/client';
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/shared/ui/components/shadcn/alert-dialog';
-import { Button } from '@/shared/ui/components/shadcn/button';
+  Button,
+  confirm,
+  DeleteIcon,
+  SettingRow,
+  SettingSection,
+} from '@rustrak/ui';
+import { useTranslations } from '@/shared/i18n/use-translations';
 
 /**
  * Removing the project, behind a confirmation that names it.
@@ -24,74 +17,41 @@ import { Button } from '@/shared/ui/components/shadcn/button';
 export function DangerZone({
   project,
   onRemove,
+  isPending,
 }: {
-  project: Project;
-  /** Resolves once the request is done, whether it succeeded or not. */
-  onRemove: () => Promise<void>;
+  project: ProjectResponse;
+  onRemove: () => void;
+  /** The removal is in flight; not the form's save, which is unrelated. */
+  isPending: boolean;
 }) {
-  const [isOpen, setIsOpen] = useState(false);
   const t = useTranslations('projects');
-  // Its own transition rather than the form's. Saving a name and removing the
-  // project are unrelated requests, and sharing one `isPending` meant either
-  // one in flight greyed out the other.
-  const [isPending, startTransition] = useTransition();
 
-  const remove = () =>
-    startTransition(async () => {
-      await onRemove();
-      setIsOpen(false);
+  const remove = async () => {
+    const ok = await confirm({
+      title: t('dangerZone.deleteTitle', { name: project.name }),
+      description: t('dangerZone.deleteDescription'),
+      tone: 'danger',
+      confirmLabel: t('dangerZone.confirm'),
+      cancelLabel: t('dangerZone.cancel'),
     });
+    if (ok) onRemove();
+  };
 
   return (
-    <>
-      <SettingSection title={t('dangerZone.title')} destructive>
-        <SettingRow
-          title={t('dangerZone.remove')}
-          description={t('dangerZone.removeDescription')}
+    <SettingSection title={t('dangerZone.title')} destructive>
+      <SettingRow
+        title={t('dangerZone.remove')}
+        description={t('dangerZone.removeDescription')}
+      >
+        <Button
+          variant="danger"
+          icon={DeleteIcon}
+          onClick={remove}
+          loading={isPending}
         >
-          <Button
-            variant="destructive"
-            onClick={() => setIsOpen(true)}
-            disabled={isPending}
-            className="w-full sm:w-auto"
-          >
-            <Trash2 className="mr-2 size-4" />
-            {t('dangerZone.remove')}
-          </Button>
-        </SettingRow>
-      </SettingSection>
-
-      <AlertDialog open={isOpen} onOpenChange={setIsOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('dangerZone.deleteTitle', { name: project.name })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('dangerZone.deleteDescription')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isPending}>
-              {t('dangerZone.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={remove}
-              disabled={isPending}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {isPending ? (
-                <>
-                  <Loader2 className="mr-2 size-4 animate-spin" />
-                  {t('dangerZone.deleting')}
-                </>
-              ) : (
-                t('dangerZone.confirm')
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+          {t('dangerZone.remove')}
+        </Button>
+      </SettingRow>
+    </SettingSection>
   );
 }

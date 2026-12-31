@@ -1,12 +1,11 @@
 import type { RustrakError } from '@rustrak/client';
-import { PlugZap } from 'lucide-react';
-import { useTranslations } from 'use-intl';
+import { Button, IntegrationsIcon, RefreshIcon, Text } from '@rustrak/ui';
+import { useTranslations } from '@/shared/i18n/use-translations';
 import {
   describeError,
   errorGuidance,
   errorHeadline,
 } from '@/shared/lib/error-copy';
-import { Card, CardContent } from '@/shared/ui/components/shadcn/card';
 
 /**
  * A failed read reported **in place**, inside a page that otherwise rendered.
@@ -21,47 +20,60 @@ import { Card, CardContent } from '@/shared/ui/components/shadcn/card';
  * failure sends a signed-in user to a login form that cannot help: logging in
  * issues the same request, which fails the same way, and they bounce again.
  *
- * Every line comes from `kind`. It used to assert an outage unconditionally --
- * heading "Rustrak is not responding", footer "reload once the API is back" --
- * which is right for `network` and `server_error` and wrong for the eleven
- * other kinds that reach it. A `forbidden` was told to wait for a server that
- * was already answering, and an `invalid_response` from a dashboard deployed
- * ahead of its API was told to reload, which can never fix a schema mismatch.
+ * Every line comes from `kind`: only `network` and `server_error` are an
+ * outage, and telling a `forbidden` to wait for the server would be wrong.
  */
 export function ServiceUnavailable({
   error,
   title,
+  onRetry,
 }: {
   error: RustrakError;
   /** Names the read that failed, for a page that does several. */
   title?: string;
+  /** Asks again, for a read that failed without taking the page down. */
+  onRetry?: () => void;
 }) {
   const t = useTranslations();
   const guidance = errorGuidance(error, t);
 
   return (
     <div className="p-6 md:p-8">
-      <Card className="border-dashed bg-transparent shadow-none">
-        <CardContent className="flex flex-col items-center justify-center px-6 py-14 text-center">
-          <div className="mb-5 flex size-12 items-center justify-center rounded-full bg-muted">
-            <PlugZap
-              className="size-5 text-muted-foreground"
-              aria-hidden="true"
-            />
-          </div>
-          <p className="text-base font-bold tracking-tight">
-            {title ?? errorHeadline(error, t)}
-          </p>
-          <p className="text-muted-foreground mt-2 text-sm leading-relaxed max-w-sm">
-            {describeError(error, t)}
-          </p>
-          {guidance ? (
-            <p className="text-muted-foreground/70 mt-4 text-xs leading-relaxed max-w-sm">
-              {guidance}
-            </p>
-          ) : null}
-        </CardContent>
-      </Card>
+      <div className="flex flex-col items-center justify-center rounded-xl border border-border border-dashed px-6 py-14 text-center">
+        <div className="mb-5 flex size-12 items-center justify-center rounded-full bg-surface-raised">
+          <IntegrationsIcon
+            className="size-5 text-fg-subtle"
+            aria-hidden="true"
+          />
+        </div>
+        <Text variant="section" render={<p />}>
+          {title ?? errorHeadline(error, t)}
+        </Text>
+        <Text tone="subtle" render={<p />} className="mt-2 max-w-sm">
+          {describeError(error, t)}
+        </Text>
+        {guidance ? (
+          <Text
+            variant="hint"
+            tone="meta"
+            render={<p />}
+            className="mt-4 max-w-sm"
+          >
+            {guidance}
+          </Text>
+        ) : null}
+        {onRetry ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={RefreshIcon}
+            className="mt-5"
+            onClick={onRetry}
+          >
+            {t('errors.tryAgain')}
+          </Button>
+        ) : null}
+      </div>
     </div>
   );
 }

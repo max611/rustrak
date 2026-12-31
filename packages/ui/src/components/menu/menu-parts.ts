@@ -1,4 +1,5 @@
-import { popTransition } from '../../lib/motion';
+import type { ReactNode } from 'react';
+import { panelItem, panelSurface } from '../../lib/panel';
 import { tv } from '../../lib/tv';
 import type { IconComponent } from '../icon/icon';
 
@@ -30,18 +31,14 @@ const menu = tv({
      */
     popup: [
       'flex max-h-(--available-height) min-w-52 flex-col',
-      'overflow-x-hidden overflow-y-auto',
-      'rounded-lg border border-border bg-surface-floating p-1.25',
-      'shadow-overlay',
-      popTransition,
+      'overflow-x-hidden overflow-y-auto p-1.5',
+      panelSurface,
     ],
     item: [
-      'group/item flex h-menu-item shrink-0 cursor-default items-center gap-2.5',
-      'rounded-sm px-2.5 text-control text-fg-muted outline-none select-none',
+      panelItem,
+      'group/item shrink-0 px-2.5',
       // The highlight runs ahead of the pointer, not behind it: no transition.
       'transition-none',
-      'data-highlighted:bg-surface-selected data-highlighted:text-fg',
-      'data-disabled:text-fg-disabled',
       /*
        * Destructive is read before it is pressed. The red goes on the label and
        * the icon, never on the resting background: a red row at rest shouts,
@@ -96,6 +93,14 @@ export interface MenuAction {
   id: string;
   label: string;
   icon?: IconComponent;
+  /** Drawn instead of the icon when the row is about a thing: a project tile. */
+  leading?: ReactNode;
+  /**
+   * The option currently in effect -- the project you are in, the period that
+   * applies. A lime tick at the end, and `aria-current` for whoever cannot see
+   * it.
+   */
+  selected?: boolean;
   /** The shortcut that does the same, so it is learned by reading. */
   shortcut?: string;
   /** A figure: how many are filtered, how many attachments there are. */

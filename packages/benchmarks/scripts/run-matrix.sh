@@ -11,7 +11,7 @@
 #
 # Usage:
 #   ./scripts/run-matrix.sh                      # full matrix, defaults
-#   PG_VERSIONS="16 18" SCENARIOS="drain read" REPEATS=3 ./scripts/run-matrix.sh
+#   PG_VERSIONS="16 19" SCENARIOS="drain read" REPEATS=3 ./scripts/run-matrix.sh
 #
 # Results land in results/matrix/<label>-<scenario>-r<n>.json
 
@@ -35,10 +35,10 @@ LOG_DIR="$BENCH_DIR/results/logs"
 # visible by holding the version fixed and moving io_method.
 #
 # Examples:
-#   VARIANTS="pg16:16 pg18:18"
+#   VARIANTS="pg16:16 pg19:19"
 #   VARIANTS="pg18-sync:18:-c io_method=sync pg18-worker:18:-c io_method=worker"
 VARIANTS="${VARIANTS:-}"
-PG_VERSIONS="${PG_VERSIONS:-16 18}"
+PG_VERSIONS="${PG_VERSIONS:-16 19}"
 SCENARIOS="${SCENARIOS:-baseline sustained burst drain read}"
 REPEATS="${REPEATS:-3}"
 PG_PORT="${PG_PORT:-55432}"
@@ -172,16 +172,15 @@ for VARIANT in $VARIANTS; do
             # shellcheck disable=SC1090
             source "$BENCH_DIR/.bench-credentials"
 
-            # Prefer the matrix-tuned config; fall back to the built-in preset.
-            SCENARIO_ARGS=(--scenario "$SCENARIO")
-            SCENARIO_FILE="$BENCH_DIR/scenarios/matrix/${SCENARIO}.toml"
-            if [ -f "$SCENARIO_FILE" ]; then
-                SCENARIO_ARGS=(--config-file "$SCENARIO_FILE")
+            # Prefer the matrix-tuned config; fall back to scenarios/<name>.toml.
+            SCENARIO_ARG="$SCENARIO"
+            if [ -f "$BENCH_DIR/scenarios/matrix/${SCENARIO}.toml" ]; then
+                SCENARIO_ARG="$BENCH_DIR/scenarios/matrix/${SCENARIO}.toml"
             fi
 
             echo "Running $SCENARIO..."
             if "$BENCH_BIN" \
-                "${SCENARIO_ARGS[@]}" \
+                --scenario "$SCENARIO_ARG" \
                 --server "$SERVER_URL" \
                 --project-id "$PROJECT_ID" \
                 --sentry-key "$SENTRY_KEY" \

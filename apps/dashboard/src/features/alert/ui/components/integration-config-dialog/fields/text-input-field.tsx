@@ -1,60 +1,62 @@
-import { type FieldValues, type Path, useFormContext } from 'react-hook-form';
+import { Input } from '@rustrak/ui';
 import {
-  FormControl,
-  FormDescription,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/shared/ui/components/shadcn/form';
-import { Input } from '@/shared/ui/components/shadcn/input';
+  useFieldContext,
+  useFieldInvalid,
+} from '@/shared/ui/components/app-form';
+import { FieldRow } from './form-chrome';
 
 /**
- * One labelled text input of a provider form: a URL, a secret, a token.
- *
- * Generic over the form shape like `NameField`, so `name` is checked against
- * the caller's own schema.
+ * One text setting of a provider form: a URL, a secret, a token. The
+ * explanation sits beside the input, where a settings row keeps it.
+ * Rendered inside the `form.AppField` it edits.
  */
-export function TextInputField<T extends FieldValues>({
-  name,
+export function TextInputField({
   label,
   placeholder,
   description,
   type = 'text',
+  numeric,
+  autoComplete,
   disabled,
 }: {
-  name: Path<T>;
   label: string;
   placeholder: string;
   description?: string;
   type?: 'text' | 'url' | 'password' | 'email';
+  /** Stored as a number: a port. */
+  numeric?: boolean;
+  autoComplete?: string;
   disabled: boolean;
 }) {
-  const { control } = useFormContext<T>();
+  const field = useFieldContext<string | number | undefined>();
+  const invalid = useFieldInvalid();
 
   return (
-    <FormField
-      control={control}
-      name={name}
-      render={({ field }) => (
-        <FormItem>
-          <FormLabel className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-            {label}
-          </FormLabel>
-          <FormControl>
-            <Input
-              type={type}
-              placeholder={placeholder}
-              disabled={disabled}
-              {...field}
-            />
-          </FormControl>
-          {description ? (
-            <FormDescription>{description}</FormDescription>
-          ) : null}
-          <FormMessage />
-        </FormItem>
+    <FieldRow title={label} description={description}>
+      {(id) => (
+        <Input
+          id={id}
+          name={field.name}
+          type={numeric ? 'number' : type}
+          placeholder={placeholder}
+          // A secret is not something to offer from the browser's
+          // saved logins, and filling one in by accident replaces it.
+          autoComplete={
+            autoComplete ?? (type === 'password' ? 'new-password' : 'off')
+          }
+          disabled={disabled}
+          invalid={invalid}
+          value={field.state.value ?? ''}
+          onBlur={field.handleBlur}
+          onChange={(e) => {
+            if (!numeric) return field.handleChange(e.target.value);
+            // Empty stays empty -- the schema says it is required --
+            // rather than snapping to a default while the reader types.
+            const n = Number.parseInt(e.target.value, 10);
+            field.handleChange(Number.isNaN(n) ? '' : n);
+          }}
+        />
       )}
-    />
+    </FieldRow>
   );
 }

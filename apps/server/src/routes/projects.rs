@@ -1,24 +1,86 @@
-use actix_web::{web, HttpResponse};
+use actix_web::{HttpResponse, web};
 
 use crate::auth::ApiActor;
 use crate::config::Config;
 use crate::db::DbPool;
-use crate::error::AppResult;
-#[cfg(feature = "openapi")]
-use crate::models::ProjectResponse;
-use crate::models::{CreateProject, ProjectRole, UpdateProject};
-use crate::pagination::{ListProjectsQuery, OffsetPaginatedResponse};
+use crate::error::{AppError, AppResult};
+use crate::models::rbac::{Action, ProjectScope, Resource};
+use crate::models::{CreateProject, ProjectResponse, UpdateProject};
+use crate::pagination::{OffsetPaginatedResponse, ProjectSort, SortOrder};
 use crate::routes::period::parse_period_hours;
-use crate::services::access::{self, Action};
 use crate::services::stats::StatsService;
-use crate::services::{ProjectMemberService, ProjectService};
+use crate::services::{
+    CleanupJob, ProjectActivity, ProjectDeletions, ProjectFilters, ProjectService, RoleService,
+};
 
 #[cfg(feature = "openapi")]
 use utoipa::OpenApi;
 
+/// Seeing a project takes any permission on it; its ingest key takes this one.
+fn keys_if_held(actor: &ApiActor, mut response: ProjectResponse) -> ProjectResponse {
+    if !actor
+        .access
+        .can(Resource::ClientKeys, Action::Read, Some(response.id))
+    {
+        response.sentry_key = None;
+        response.dsn = None;
+        response.forward_dsn = None;
+    }
+    response
+}
+
+/// Query parameters for listing projects (offset-based)
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
+pub struct ListProjectsQuery {
+    /// Page number (1-indexed, default: 1)
+    #[serde(default = "crate::pagination::default_page")]
+    #[cfg_attr(feature = "openapi", param(minimum = 1))]
+    pub page: i64,
+
+    /// Items per page (default: 20, max: 100)
+    #[serde(default = "crate::pagination::default_per_page")]
+    #[cfg_attr(feature = "openapi", param(minimum = 1, maximum = 100))]
+    pub per_page: i64,
+
+    /// What the list is sorted by (default: created)
+    #[serde(default)]
+    pub sort: ProjectSort,
+
+    /// Sort order direction (default: desc = newest first)
+    #[serde(default)]
+    pub order: SortOrder,
+
+    /// Matches the name or slug, case-insensitively
+    pub query: Option<String>,
+
+    /// Window for the per-project stats on each row (e.g. `24h`, `7d`).
+    ///
+    /// Omitted means the caller does not want stats at all, and the extra
+    /// aggregate queries are skipped entirely — this is what keeps the plain
+    /// `GET /api/projects` that SDK tooling and the project picker use as
+    /// cheap as it was before the list table grew a sparkline. Sentry's own
+    /// projects endpoint gates its `stats` field on `?statsPeriod=` the same
+    /// way.
+    #[serde(default)]
+    pub stats_period: Option<String>,
+
+    /// Keeps the projects with (`active`) or without (`inactive`) an issue
+    /// seen inside `activity_period`
+    pub activity: Option<ProjectActivity>,
+
+    /// Window for `activity` (e.g. `24h`, `7d`, up to `90d`; default `24h`)
+    pub activity_period: Option<String>,
+
+    /// Keeps the projects on these platforms, comma-separated (e.g.
+    /// `python,javascript`)
+    pub platform: Option<String>,
+}
+
 #[cfg_attr(feature = "openapi", utoipa::path(
     get,
     path = "/api/projects",
+    operation_id = "projects.list",
     tag = "Projects",
     params(ListProjectsQuery),
     responses(
@@ -27,40 +89,66 @@ use utoipa::OpenApi;
     ),
     security(("bearer_auth" = [])),
 ))]
-/// GET /api/projects - List projects with pagination
+/// List projects with pagination.
 ///
-/// Admins see every project. Non-admins see only the projects they belong to.
+/// Only the projects the caller holds a permission on.
 pub async fn list_projects(
     pool: web::Data<DbPool>,
     config: web::Data<Config>,
     query: web::Query<ListProjectsQuery>,
     actor: ApiActor,
 ) -> AppResult<HttpResponse> {
-    let (projects, total_count) = if actor.is_admin() {
-        ProjectService::list_offset(pool.get_ref(), query.order, query.page, query.per_page).await?
+    let per_page = crate::pagination::per_page(query.per_page)?;
+    // Activity is read from issues, so filtering on it needs issues:read.
+    let scope = if query.activity.is_some() {
+        actor.projects_where(Resource::Issues, Action::Read)
     } else {
-        let uid = actor
-            .user_id()
-            .ok_or_else(|| crate::error::AppError::Unauthorized("Not authenticated".to_string()))?;
-        let ids = ProjectMemberService::accessible_project_ids(pool.get_ref(), uid).await?;
-        ProjectService::list_offset_for_ids(
-            pool.get_ref(),
-            &ids,
-            query.order,
-            query.page,
-            query.per_page,
-        )
-        .await?
+        actor.visible_projects()
     };
+    let ids = match scope {
+        ProjectScope::All => None,
+        ProjectScope::Only(ids) => Some(ids),
+    };
+    let (projects, total_count) = ProjectService::list_offset(
+        pool.get_ref(),
+        ids.as_deref(),
+        query.sort,
+        query.order,
+        &ProjectFilters {
+            query: query.query.as_deref(),
+            activity: query.activity.map(|activity| {
+                let hours = parse_period_hours(query.activity_period.as_deref()).unwrap_or(24);
+                (
+                    activity,
+                    chrono::Utc::now() - chrono::Duration::hours(hours),
+                )
+            }),
+            platforms: query
+                .platform
+                .as_deref()
+                .map(|list| list.split(',').filter(|p| !p.is_empty()).collect())
+                .unwrap_or_default(),
+        },
+        query.page,
+        per_page,
+    )
+    .await?;
 
-    let base_url = build_base_url(&config);
-    let mut responses: Vec<_> = projects.iter().map(|p| p.to_response(&base_url)).collect();
+    let base_url = config.base_url();
+    let mut responses: Vec<_> = projects
+        .iter()
+        .map(|p| keys_if_held(&actor, p.to_response(&base_url)))
+        .collect();
 
     // Stats are attached to the page that was already fetched, so the extra
     // work scales with `per_page` (capped at 100) and not with the number of
     // projects on the instance.
     if let Some(period_hours) = parse_period_hours(query.stats_period.as_deref()) {
-        let ids: Vec<i32> = responses.iter().map(|p| p.id).collect();
+        let ids: Vec<i32> = responses
+            .iter()
+            .map(|p| p.id)
+            .filter(|&id| actor.access.can(Resource::Issues, Action::Read, Some(id)))
+            .collect();
         let mut stats = StatsService::list_stats(pool.get_ref(), &ids, period_hours).await?;
         for response in &mut responses {
             response.stats = stats.remove(&response.id);
@@ -71,13 +159,14 @@ pub async fn list_projects(
         responses,
         total_count,
         query.page,
-        query.per_page,
+        per_page,
     )))
 }
 
 #[cfg_attr(feature = "openapi", utoipa::path(
     get,
     path = "/api/projects/{id}",
+    operation_id = "projects.get",
     tag = "Projects",
     params(("id" = i32, Path, description = "Project ID")),
     responses(
@@ -87,7 +176,7 @@ pub async fn list_projects(
     ),
     security(("bearer_auth" = [])),
 ))]
-/// GET /api/projects/{id} - Get a project by ID
+/// Get a project by ID
 pub async fn get_project(
     pool: web::Data<DbPool>,
     config: web::Data<Config>,
@@ -95,72 +184,88 @@ pub async fn get_project(
     actor: ApiActor,
 ) -> AppResult<HttpResponse> {
     let id = path.into_inner();
-    access::require(
-        pool.get_ref(),
-        actor.is_admin(),
-        actor.user_id(),
-        id,
-        Action::ViewProject,
-    )
-    .await?;
+    actor.require(Resource::Project, Action::Read, Some(id))?;
 
     let project = ProjectService::get_by_id(pool.get_ref(), id).await?;
-    let base_url = build_base_url(&config);
+    let base_url = config.base_url();
 
-    Ok(HttpResponse::Ok().json(project.to_response(&base_url)))
+    Ok(HttpResponse::Ok().json(keys_if_held(&actor, project.to_response(&base_url))))
 }
 
 #[cfg_attr(feature = "openapi", utoipa::path(
     post,
     path = "/api/projects",
+    operation_id = "projects.create",
     tag = "Projects",
     request_body = CreateProject,
     responses(
         (status = 201, description = "Project created", body = ProjectResponse),
         (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Missing projects:create, or no permission on projects", body = crate::error::ErrorResponse),
         (status = 409, description = "Conflict", body = crate::error::ErrorResponse),
     ),
     security(("bearer_auth" = [])),
 ))]
-/// POST /api/projects - Create a new project
+/// Create a new project
 ///
-/// Any authenticated user may create a project. A non-admin creator is
-/// automatically granted the project `admin` role so they can access it.
+/// Needs `projects:create` and a permission on at least one project, because
+/// the creator's own roles extend to the new one. A token limited to chosen
+/// projects can create one, but its list does not grow to reach it.
 pub async fn create_project(
     pool: web::Data<DbPool>,
     config: web::Data<Config>,
-    body: web::Json<CreateProject>,
+    body: AppResult<web::Json<CreateProject>>,
     actor: ApiActor,
 ) -> AppResult<HttpResponse> {
+    actor.require(Resource::Projects, Action::Create, None)?;
+    let body = body?;
+    // Their own roles are what will reach the project: with none that reach
+    // projects, they could never see what they created.
+    if actor.visible_projects() == ProjectScope::Only(vec![]) {
+        return Err(AppError::Forbidden(
+            "Creating a project also requires a project permission".to_string(),
+        ));
+    }
     let project = ProjectService::create(pool.get_ref(), body.into_inner()).await?;
 
-    if !actor.is_admin() {
-        if let Some(uid) = actor.user_id() {
-            ProjectMemberService::upsert(pool.get_ref(), project.id, uid, ProjectRole::Admin)
-                .await?;
-        }
+    // The creator's own roles extend to it, unless they already reach every
+    // project, so it grants nothing new.
+    if let (Some(uid), ProjectScope::Only(_)) = (actor.user_id(), actor.visible_projects()) {
+        RoleService::extend_to_project(pool.get_ref(), uid, project.id).await?;
     }
 
-    let base_url = build_base_url(&config);
+    let base_url = config.base_url();
+    let mut response = project.to_response(&base_url);
+    // `actor` predates the new project, so ask what holds on it.
+    if !actor
+        .access
+        .can_on_new_project(Resource::ClientKeys, Action::Read, project.id)
+    {
+        response.sentry_key = None;
+        response.dsn = None;
+    }
 
-    Ok(HttpResponse::Created().json(project.to_response(&base_url)))
+    Ok(HttpResponse::Created().json(response))
 }
 
 #[cfg_attr(feature = "openapi", utoipa::path(
     patch,
     path = "/api/projects/{id}",
+    operation_id = "projects.update",
     tag = "Projects",
     params(("id" = i32, Path, description = "Project ID")),
     request_body = UpdateProject,
     responses(
         (status = 200, description = "Project updated", body = ProjectResponse),
+        (status = 400, description = "Invalid value, such as a limit above the server's", body = crate::error::ErrorResponse),
         (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Forwarding settings without client-keys read", body = crate::error::ErrorResponse),
         (status = 404, description = "Not found", body = crate::error::ErrorResponse),
         (status = 409, description = "Conflict", body = crate::error::ErrorResponse),
     ),
     security(("bearer_auth" = [])),
 ))]
-/// PATCH /api/projects/{id} - Update a project
+/// Update a project
 pub async fn update_project(
     pool: web::Data<DbPool>,
     config: web::Data<Config>,
@@ -169,55 +274,77 @@ pub async fn update_project(
     actor: ApiActor,
 ) -> AppResult<HttpResponse> {
     let id = path.into_inner();
-    access::require(
-        pool.get_ref(),
-        actor.is_admin(),
-        actor.user_id(),
-        id,
-        Action::UpdateProject,
-    )
-    .await?;
+    actor.require(Resource::Project, Action::Update, Some(id))?;
+    // Where events are forwarded is set by whoever may see the keys: a DSN
+    // chosen without them would send every event somewhere unseen.
+    if body.forward_dsn.is_some() || body.forward_enabled.is_some() {
+        actor.require(Resource::ClientKeys, Action::Read, Some(id))?;
+    }
+    // A project's limit can only tighten the operator's: one above it would
+    // be stored and silently never apply.
+    let limits = &config.rate_limit;
+    for (field, limit, max) in [
+        (
+            "rate_limit_per_minute",
+            body.rate_limit_per_minute,
+            limits.max_events_per_project_per_minute,
+        ),
+        (
+            "rate_limit_per_hour",
+            body.rate_limit_per_hour,
+            limits.max_events_per_project_per_hour,
+        ),
+    ] {
+        if matches!(limit, Some(Some(value)) if value > max) {
+            return Err(
+                AppError::Validation(format!("{field} cannot exceed the server's {max}"))
+                    .with_field(field, crate::error::FieldErrorCode::Invalid),
+            );
+        }
+    }
 
     let project = ProjectService::update(pool.get_ref(), id, body.into_inner()).await?;
-    let base_url = build_base_url(&config);
+    let base_url = config.base_url();
 
-    Ok(HttpResponse::Ok().json(project.to_response(&base_url)))
+    Ok(HttpResponse::Ok().json(keys_if_held(&actor, project.to_response(&base_url))))
 }
 
 #[cfg_attr(feature = "openapi", utoipa::path(
     delete,
     path = "/api/projects/{id}",
+    operation_id = "projects.delete",
     tag = "Projects",
     params(("id" = i32, Path, description = "Project ID")),
     responses(
-        (status = 204, description = "Project deleted"),
+        (status = 204, description = "Project deleted; its data is removed in the background"),
         (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
         (status = 404, description = "Not found", body = crate::error::ErrorResponse),
     ),
     security(("bearer_auth" = [])),
 ))]
-/// DELETE /api/projects/{id} - Delete a project
+/// Delete a project.
+///
+/// The project is gone at once: it is no longer listed or found, its DSN
+/// stops taking events, and its name and slug are free. Its stored data is
+/// removed afterwards, in the background.
 pub async fn delete_project(
     pool: web::Data<DbPool>,
+    deletions: web::Data<ProjectDeletions>,
+    storage: web::Data<CleanupJob>,
     path: web::Path<i32>,
     actor: ApiActor,
 ) -> AppResult<HttpResponse> {
     let id = path.into_inner();
-    access::require(
-        pool.get_ref(),
-        actor.is_admin(),
-        actor.user_id(),
-        id,
-        Action::DeleteProject,
-    )
-    .await?;
+    actor.require(Resource::Project, Action::Delete, Some(id))?;
 
     ProjectService::delete(pool.get_ref(), id).await?;
+    // The storage page's kept figures still list it.
+    storage.forget_snapshot();
+    deletions.start(pool.get_ref().clone());
 
     Ok(HttpResponse::NoContent().finish())
 }
 
-/// Configure project routes
 /// The server's per-project event limits (`MAX_EVENTS_PER_PROJECT_*`).
 #[derive(Debug, serde::Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -229,6 +356,7 @@ pub struct RateLimitsResponse {
 #[cfg_attr(feature = "openapi", utoipa::path(
     get,
     path = "/api/rate-limits",
+    operation_id = "projects.getRateLimits",
     tag = "Projects",
     responses(
         (status = 200, description = "The server's per-project limits", body = RateLimitsResponse),
@@ -236,7 +364,7 @@ pub struct RateLimitsResponse {
     ),
     security(("bearer_auth" = [])),
 ))]
-/// GET /api/rate-limits - What a project without limits of its own follows
+/// What a project without limits of its own follows
 pub async fn get_rate_limits(
     config: web::Data<Config>,
     _actor: ApiActor,
@@ -247,92 +375,120 @@ pub async fn get_rate_limits(
     }))
 }
 
-pub fn configure(cfg: &mut web::ServiceConfig) {
-    cfg.route("/api/rate-limits", web::get().to(get_rate_limits));
-    cfg.service(
-        web::scope("/api/projects")
-            .route("", web::get().to(list_projects))
-            .route("", web::post().to(create_project))
-            .route("/{id}", web::get().to(get_project))
-            .route("/{id}", web::patch().to(update_project))
-            .route("/{id}", web::delete().to(delete_project)),
-    );
+/// Query of [`list_selector_suggestions`].
+#[derive(Debug, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
+pub struct SelectorSuggestionsQuery {
+    /// The Sentry ID of one of the project's events, 32 hex digits.
+    pub event_id: Option<String>,
 }
 
-/// Build base URL from config
-fn build_base_url(config: &Config) -> String {
-    config
-        .public_url
-        .clone()
-        .unwrap_or_else(|| format!("http://{}:{}", config.host, config.port))
+/// A selector for a data scrubbing rule, with the values it named.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SelectorSuggestion {
+    /// Always `value`: a selector, not an operator.
+    #[serde(rename = "type")]
+    #[cfg_attr(feature = "openapi", schema(value_type = SelectorSuggestionType))]
+    pub kind: &'static str,
+    /// The selector, such as `extra.order` or `$frame.vars.foo`.
+    pub value: String,
+    /// What it named in the event, when that was a string.
+    pub examples: Vec<String>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::{DashboardConfig, DatabaseConfig, RateLimitConfig, SecurityConfig};
-    use std::time::Duration;
+#[cfg(feature = "openapi")]
+#[derive(utoipa::ToSchema)]
+#[schema(rename_all = "lowercase")]
+#[allow(dead_code)]
+pub enum SelectorSuggestionType {
+    Value,
+}
 
-    fn make_config(public_url: Option<String>, host: &str, port: u16) -> Config {
-        Config {
-            host: host.to_string(),
-            port,
-            public_url,
-            database: DatabaseConfig {
-                url: "postgres://test:test@localhost/test".to_string(),
-                max_connections: 10,
-                min_connections: 1,
-                acquire_timeout: Duration::from_secs(5),
-                idle_timeout: Duration::from_secs(600),
-                max_lifetime: Duration::from_secs(1800),
-            },
-            rate_limit: RateLimitConfig {
-                max_events_per_minute: 1000,
-                max_events_per_hour: 10000,
-                max_events_per_project_per_minute: 500,
-                max_events_per_project_per_hour: 5000,
-            },
-            security: SecurityConfig {
-                ssl_proxy: false,
-                session_secret_key: None,
-            },
-            ingest_dir: None,
-            sourcemap_storage_path: "/tmp/test_sourcemaps".to_string(),
-            sourcemap_cache_bytes: 64 * 1024 * 1024,
-            max_chunk_size_bytes: 10 * 1024 * 1024,
-            session_flush_interval_secs: 30,
-            session_cardinality_cap: 10_000,
-            dashboard: DashboardConfig {
-                dir: "./static".to_string(),
-                enabled: true,
-                url: None,
-            },
-            telemetry: crate::config::TelemetryConfig {
-                enabled: false,
-                do_not_track: false,
-            },
-            monitor_tick_interval_secs: 60,
-            uptime: crate::config::UptimeConfig {
-                retention_days: 90,
-                max_concurrent_checks: 50,
-            },
-            trace_retention_days: 30,
+/// The selectors of an event's fields.
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SelectorSuggestionsResponse {
+    pub suggestions: Vec<SelectorSuggestion>,
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(
+    get,
+    path = "/api/projects/{id}/data-scrubbing-selector-suggestions",
+    operation_id = "projects.listSelectorSuggestions",
+    tag = "Projects",
+    params(("id" = i32, Path, description = "Project ID"), SelectorSuggestionsQuery),
+    responses(
+        (status = 200, description = "Selectors, none without an event that is found", body = SelectorSuggestionsResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorResponse),
+        (status = 404, description = "Not found", body = crate::error::ErrorResponse),
+    ),
+    security(("bearer_auth" = [])),
+))]
+/// List the selectors a data scrubbing rule can use to name an event's fields, with what they held.
+pub async fn list_selector_suggestions(
+    pool: web::Data<DbPool>,
+    path: web::Path<i32>,
+    query: web::Query<SelectorSuggestionsQuery>,
+    actor: ApiActor,
+) -> AppResult<HttpResponse> {
+    let id = path.into_inner();
+    // The examples are the event's own values.
+    actor.require(Resource::Issues, Action::Read, Some(id))?;
+    let event_id = query
+        .event_id
+        .as_deref()
+        .and_then(|e| uuid::Uuid::parse_str(e.trim()).ok());
+    let event = match event_id {
+        Some(event_id) => {
+            match crate::services::EventService::get_by_event_id(pool.get_ref(), id, event_id).await
+            {
+                Ok(event) => Some(event),
+                Err(AppError::NotFound(_)) => None,
+                Err(e) => return Err(e),
+            }
+        }
+        None => None,
+    };
+    // One entry per selector, its examples in Relay's order, as Sentry's.
+    // They come sorted by selector, so a selector's are next to each other.
+    let mut suggestions: Vec<SelectorSuggestion> = Vec::new();
+    for found in event
+        .iter()
+        .flat_map(|e| crate::pii::selector_suggestions(&e.data))
+    {
+        if suggestions.last().is_none_or(|s| s.value != found.path) {
+            suggestions.push(SelectorSuggestion {
+                kind: "value",
+                value: found.path,
+                examples: Vec::new(),
+            });
+        }
+        if let (Some(example), Some(last)) = (
+            found.value.filter(|v| !v.is_empty()),
+            suggestions.last_mut(),
+        ) {
+            last.examples.push(example);
         }
     }
+    Ok(HttpResponse::Ok().json(SelectorSuggestionsResponse { suggestions }))
+}
 
-    #[test]
-    fn test_build_base_url_uses_public_url_when_set() {
-        let config = make_config(Some("https://api.example.com".to_string()), "0.0.0.0", 8080);
-        let result = build_base_url(&config);
-        assert_eq!(result, "https://api.example.com");
-    }
+pub fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.route("/api/rate-limits", web::get().to(get_rate_limits))
+        .route("/api/projects", web::get().to(list_projects))
+        .route("/api/projects", web::post().to(create_project));
+}
 
-    #[test]
-    fn test_build_base_url_fallback_when_no_public_url() {
-        let config = make_config(None, "127.0.0.1", 9090);
-        let result = build_base_url(&config);
-        assert_eq!(result, "http://127.0.0.1:9090");
-    }
+pub fn configure_project(cfg: &mut web::ServiceConfig) {
+    cfg.route("", web::get().to(get_project))
+        .route("", web::patch().to(update_project))
+        .route("", web::delete().to(delete_project))
+        .route(
+            "/data-scrubbing-selector-suggestions",
+            web::get().to(list_selector_suggestions),
+        );
 }
 
 #[cfg(feature = "openapi")]
@@ -344,11 +500,15 @@ mod tests {
         create_project,
         update_project,
         delete_project,
-        get_rate_limits
+        get_rate_limits,
+        list_selector_suggestions
     ),
     components(schemas(
         crate::models::ProjectResponse,
         RateLimitsResponse,
+        SelectorSuggestionsResponse,
+        SelectorSuggestion,
+        SelectorSuggestionType,
         crate::models::CreateProject,
         crate::models::UpdateProject,
         crate::error::ErrorResponse,

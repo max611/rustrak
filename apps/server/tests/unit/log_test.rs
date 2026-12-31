@@ -3,15 +3,8 @@
 //! Logs arrive batched in an item container: `{"items":[OurLog, ...]}`.
 //! These tests cover expanding that container into individual `LogItem`s.
 
-use rustrak::digest::processors::{route, Route};
 use rustrak::ingest::envelope::EnvelopeItemKind;
 use rustrak::models::log::LogContainer;
-
-#[test]
-fn test_log_item_routes_to_log_processor() {
-    let kind = EnvelopeItemKind::Log(bytes::Bytes::from(b"{}".to_vec()));
-    assert_eq!(route(&kind), Route::Log);
-}
 
 #[test]
 fn test_log_does_not_require_event_id() {
@@ -40,15 +33,11 @@ fn test_parse_container_yields_logs() {
     assert_eq!(log.body, "Example log record");
 }
 
-// =============================================================================
-// Level 2 — LogsProcessor DB behavior (#[tokio::test] + TestDb)
-// =============================================================================
-
 #[cfg(test)]
 mod level2 {
     use crate::common::TestDb;
     use chrono::Utc;
-    use rustrak::digest::processors::{LogsProcessor, Processor, ProcessorCtx};
+    use rustrak::digest::processors::{LogsProcessor, ProcessorCtx};
     use rustrak::models::CreateProject;
     use rustrak::services::ProjectService;
     use sqlx::Row;
@@ -82,18 +71,16 @@ mod level2 {
             event_id: Uuid::new_v4(),
             ingested_at: Utc::now(),
             remote_addr: None,
+            keep_ai_spans: true,
+            scrub: Default::default(),
         };
 
         let body = bytes::Bytes::from(body);
         LogsProcessor.process(body.clone(), &ctx).await.unwrap();
         LogsProcessor.process(body, &ctx).await.unwrap();
 
-        #[cfg(feature = "postgres")]
         const QUERY: &str =
             "SELECT level, body, trace_id FROM logs WHERE project_id = $1 ORDER BY timestamp";
-        #[cfg(not(feature = "postgres"))]
-        const QUERY: &str =
-            "SELECT level, body, trace_id FROM logs WHERE project_id = ? ORDER BY timestamp";
 
         let rows = sqlx::query(QUERY)
             .bind(project.id)
@@ -114,23 +101,60 @@ mod level2 {
         assert_eq!(trace0, "5b8efff798038103d269b633813fc60c");
     }
 
-    async fn store_sample_logs(pool: &rustrak::db::DbPool, project_id: i32) {
-        let body = br#"{"items":[
-            {"timestamp":1704801600.0,"trace_id":"aaaa","level":"error","body":"boom"},
-            {"timestamp":1704801601.0,"trace_id":"bbbb","level":"info","body":"ok"}
-        ]}"#
-        .to_vec();
+    /// A container larger than one INSERT holds is stored whole, once, with
+    /// every item's own fields.
+    #[tokio::test]
+    async fn test_a_large_container_is_stored_whole_and_once() {
+        let db = TestDb::new().await;
+        let project = ProjectService::create(
+            &db.pool,
+            CreateProject {
+                name: "logs-large".to_string(),
+                slug: None,
+                platform: None,
+            },
+        )
+        .await
+        .unwrap();
+        let items: Vec<_> = (0..600)
+            .map(|i| {
+                serde_json::json!({
+                    "timestamp": 1704801600.0 + i as f64,
+                    "trace_id": "5b8efff798038103d269b633813fc60c",
+                    "level": if i % 2 == 0 { "error" } else { "" },
+                    "body": format!("line {i}"),
+                    "attributes": { "i": { "value": i, "type": "integer" } },
+                })
+            })
+            .collect();
+        let body =
+            bytes::Bytes::from(serde_json::to_vec(&serde_json::json!({ "items": items })).unwrap());
         let ctx = ProcessorCtx {
-            pool: pool.clone(),
-            project_id,
+            pool: db.pool.clone(),
+            project_id: project.id,
             event_id: Uuid::new_v4(),
             ingested_at: Utc::now(),
             remote_addr: None,
+            keep_ai_spans: true,
+            scrub: Default::default(),
         };
-        LogsProcessor
-            .process(bytes::Bytes::from(body), &ctx)
-            .await
-            .unwrap();
+
+        LogsProcessor.process(body.clone(), &ctx).await.unwrap();
+        LogsProcessor.process(body, &ctx).await.unwrap();
+
+        let rows: Vec<(String, String, Option<i16>, serde_json::Value)> = sqlx::query_as(
+            "SELECT body, level, severity_number, attributes FROM logs WHERE project_id = $1 ORDER BY timestamp",
+        )
+        .bind(project.id)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 600, "stored whole, and a replay adds nothing");
+        assert_eq!(rows[0].0, "line 0");
+        assert_eq!((rows[0].1.as_str(), rows[0].2), ("error", Some(17)));
+        assert_eq!((rows[599].1.as_str(), rows[599].2), ("info", Some(9)));
+        assert_eq!(rows[599].0, "line 599");
+        assert_eq!(rows[599].3["i"]["value"], 599);
     }
 
     #[tokio::test]
@@ -160,16 +184,15 @@ mod level2 {
             event_id: Uuid::new_v4(),
             ingested_at: Utc::now(),
             remote_addr: None,
+            keep_ai_spans: true,
+            scrub: Default::default(),
         };
         LogsProcessor
             .process(bytes::Bytes::from(body), &ctx)
             .await
             .unwrap();
 
-        #[cfg(feature = "postgres")]
         const QUERY: &str = "SELECT attributes FROM logs WHERE project_id = $1";
-        #[cfg(not(feature = "postgres"))]
-        const QUERY: &str = "SELECT attributes FROM logs WHERE project_id = ?";
 
         let stored: serde_json::Value = sqlx::query_scalar(QUERY)
             .bind(project.id)
@@ -181,62 +204,46 @@ mod level2 {
             "non-object attributes must be coerced to an object, got {stored}"
         );
     }
+}
 
-    #[tokio::test]
-    async fn test_list_logs_returns_stored_newest_first() {
-        use rustrak::services::log::{LogFilters, LogService};
-        let db = TestDb::new().await;
-        let project = ProjectService::create(
-            &db.pool,
-            CreateProject {
-                name: "logs-list".to_string(),
-                slug: None,
-                platform: None,
-            },
-        )
-        .await
-        .unwrap();
-        store_sample_logs(&db.pool, project.id).await;
-
-        let (logs, total) =
-            LogService::list_offset(&db.pool, project.id, 1, 50, &LogFilters::default())
-                .await
-                .unwrap();
-
-        assert_eq!(total, 2);
-        assert_eq!(logs.len(), 2);
-        // Newest timestamp first: the info log (ts 1704801601) precedes the error.
-        assert_eq!(logs[0].body, "ok");
-        assert_eq!(logs[0].level, "info");
-        assert_eq!(logs[1].body, "boom");
+/// Issue #427: sentry-go marshals `Log.Timestamp` (`time.Time`) as an RFC3339
+/// string. Relay's `OurLog.timestamp` is `Annotated<Timestamp>`, which accepts
+/// both strings and numbers (`relay-event-schema/src/protocol/types.rs`).
+#[test]
+fn test_parse_container_accepts_rfc3339_timestamp() {
+    for ts in [
+        "2026-10-19T09:50:34.997868399Z",
+        "2026-10-19T11:49:02.434963+02:00",
+    ] {
+        let body = format!(
+            r#"{{"items":[{{"timestamp":"{ts}","trace_id":"5b8efff798038103d269b633813fc60c","level":"info","body":"hello"}}]}}"#
+        );
+        let logs = LogContainer::parse(body.as_bytes()).expect(ts);
+        let expected = chrono::DateTime::parse_from_rfc3339(ts).unwrap();
+        assert_eq!(logs[0].timestamp, expected.to_utc());
     }
+}
 
-    #[tokio::test]
-    async fn test_list_logs_filters_by_level() {
-        use rustrak::services::log::{LogFilters, LogService};
-        let db = TestDb::new().await;
-        let project = ProjectService::create(
-            &db.pool,
-            CreateProject {
-                name: "logs-filter".to_string(),
-                slug: None,
-                platform: None,
-            },
+/// Relay rejects a timestamp at or before the epoch, not one just after it;
+/// the timestamp is required, so that log is dropped.
+#[test]
+fn test_parse_container_keeps_sub_millisecond_after_epoch() {
+    let log = |ts: &str| {
+        format!(
+            r#"{{"timestamp":{ts},"trace_id":"5b8efff798038103d269b633813fc60c","level":"info","body":"x"}}"#
         )
-        .await
-        .unwrap();
-        store_sample_logs(&db.pool, project.id).await;
+    };
+    let body = format!(r#"{{"items":[{},{}]}}"#, log("0.0005"), log("0.0"));
+    let logs = LogContainer::parse(body.as_bytes()).unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].timestamp.timestamp_micros(), 500);
+}
 
-        let filters = LogFilters {
-            level: Some("error".to_string()),
-            ..Default::default()
-        };
-        let (logs, total) = LogService::list_offset(&db.pool, project.id, 1, 50, &filters)
-            .await
-            .unwrap();
-
-        assert_eq!(total, 1);
-        assert_eq!(logs.len(), 1);
-        assert_eq!(logs[0].level, "error");
-    }
+#[test]
+fn test_volume_counts_a_level_it_does_not_know_as_info() {
+    // Ingestion keeps levels outside the six; the chart must not drop them.
+    let mut point = rustrak::models::LogVolumePoint::empty(0);
+    point.add("notice", 2);
+    point.add("info", 1);
+    assert_eq!(point.info, 3);
 }

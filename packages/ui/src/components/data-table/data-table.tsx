@@ -1,6 +1,15 @@
 import type { Cell, Header, Row, RowData } from '@tanstack/react-table';
 import { flexRender } from '@tanstack/react-table';
-import type { MouseEvent, ReactNode } from 'react';
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { interactiveTransition, swapAnimation } from '../../lib/motion';
 import { tv } from '../../lib/tv';
 import { Button } from '../button/button';
@@ -8,8 +17,11 @@ import { EmptyIcon } from '../icon/icon-catalog';
 import { Text } from '../text/text';
 import { DataTableColumnHeader } from './column-header';
 import type { DataTableFeatures } from './features';
+import { useDataTableLabels } from './labels';
 import { DataTablePagination } from './pagination';
+import { DataTablePhoneHead } from './phone-head';
 import type { DataTableInstance } from './use-data-table';
+import { useFittedColumns } from './use-fitted-columns';
 
 /**
  * The rendering half of the table; `useDataTable` is the state half.
@@ -27,9 +39,20 @@ const dataTable = tv({
     card: [
       'flex min-h-0 flex-col overflow-hidden',
       'rounded-xl border border-border-subtle bg-panel',
+      /*
+       * On a phone the list runs edge to edge, the way every native list
+       * does: a card inset by the gutter on a 390 px screen spends 32 px of
+       * the title's width on a frame.
+       */
+      'max-md:-mx-page-gutter max-md:rounded-none max-md:border-x-0',
+      // And it is part of the page's scroll, not a box scrolling inside it
+      // (`Page`): the column head sticks under the top bar instead.
+      'max-md:flex-none max-md:overflow-visible',
     ],
-    scroller: 'min-h-0 flex-1 overflow-auto',
-    table: 'w-full border-separate border-spacing-0',
+    scroller: 'min-h-0 flex-1 overflow-auto max-md:overflow-visible',
+    // Fixed layout: the widths in the colgroup are the widths, so dragging
+    // one column moves only the flexible one, never the rest.
+    table: 'w-full table-fixed border-separate border-spacing-0',
     /*
      * Sticky needs everything else to be true at once: the `th` is the
      * sticking element (a sticky `thead` breaks in Safari), it needs its own
@@ -39,7 +62,7 @@ const dataTable = tv({
      */
     th: [
       // Above the row-action overlays, which are z-10 later in tree order.
-      'sticky top-0 z-20 h-row-head bg-surface',
+      'group/th sticky top-0 z-20 h-row-head bg-surface',
       'border-border-subtle border-b px-2',
       'text-start first:pl-4 last:pr-4',
     ],
@@ -67,7 +90,12 @@ const dataTable = tv({
      * side unmounts, the incoming one rises 2 px into place, and the row
      * itself never moves.
      */
-    bulk: ['flex h-full items-center gap-1.5', swapAnimation],
+    // A phone wraps the actions onto a second line rather than pushing the
+    // last of them, and Clear, off the edge of the screen.
+    bulk: [
+      'flex h-full items-center gap-1.5 max-md:flex-wrap max-md:py-1.5',
+      swapAnimation,
+    ],
     headerSwap: ['h-full', swapAnimation],
     bulkCount: 'me-2 font-medium text-control text-fg',
     empty: [
@@ -75,8 +103,42 @@ const dataTable = tv({
       'px-6 py-16 text-center',
     ],
     skeleton: 'h-3 animate-pulse rounded-xs bg-surface-chip',
+    /*
+     * The row's actions, held to the right edge however far the table is
+     * scrolled sideways: what you can do to a row is never off screen.
+     * Sticky cells need an opaque ground, so the row's hover and selection
+     * tints are repeated on a layer of the cell's own.
+     */
+    pinned: [
+      'sticky right-0 z-10 bg-panel',
+      "before:pointer-events-none before:absolute before:inset-0 before:content-['']",
+      'group-hover/row:before:bg-surface-hover',
+      'group-data-[selected=true]/row:before:bg-surface-raised',
+      '[&>*]:relative',
+    ],
+    pinnedHead: 'right-0 z-30',
+    /*
+     * The column's right edge, made grabbable. Invisible until the header is
+     * hovered, a hairline then, brand while dragging: the reader finds it
+     * where every spreadsheet keeps it, and it never decorates a resting
+     * header.
+     */
+    resizer: [
+      'absolute top-0 -right-1 z-10 flex h-full w-2 cursor-col-resize',
+      // The last column's edge is the card's: astride it, the handle would
+      // stick out and scroll the whole table sideways by its half.
+      'group-last/th:right-0 group-last/th:justify-end',
+      'touch-none select-none justify-center',
+      'after:h-full after:w-px after:bg-transparent',
+      'group-hover/th:after:bg-border-strong',
+      'hover:after:bg-fg-ghost data-[resizing=true]:after:bg-border-brand',
+      interactiveTransition,
+    ],
   },
 });
+
+/** No column is dragged narrower than this. */
+const MIN_WIDTH = 48;
 
 const styles = dataTable();
 
@@ -114,6 +176,7 @@ function cellAttributes<TData extends RowData>(
   return {
     'data-align': meta?.align,
     'data-numeric': meta?.numeric || undefined,
+    'data-select': cell.column.id === 'select' || undefined,
   };
 }
 
@@ -125,8 +188,10 @@ export function DataTable<TData extends RowData>({
   onRowClick,
   className,
 }: DataTableProps<TData>) {
+  const labels = useDataTableLabels();
   const rows = table.getRowModel().rows;
-  const columns = table.getVisibleLeafColumns();
+  const { columns, widthOf, scroller, setResizing, shown, spanOf, minWidth } =
+    useFittedColumns(table);
   const filtered =
     table.state.columnFilters.length > 0 || Boolean(table.state.globalFilter);
   const selectedCount = Object.keys(table.state.rowSelection).length;
@@ -135,37 +200,102 @@ export function DataTable<TData extends RowData>({
   /*
    * A click that lands on a control inside the row -- the checkbox, an
    * action, a link a cell rendered -- belongs to that control. Only the inert
-   * remainder of the row opens it.
+   * remainder of the row opens it. The checkbox's whole cell is its hit
+   * area: a 14 px box is too easy to miss, and a miss must not open the row.
    */
   function handleRowClick(
     row: Row<DataTableFeatures, TData>,
     event: MouseEvent,
   ) {
-    if (!onRowClick) return;
     const target = event.target as HTMLElement;
+    // A portalled popup (the row's menu) bubbles here too, from outside the row.
+    if (!(event.currentTarget as HTMLElement).contains(target)) return;
     if (target.closest('button, a, input, label, [role="checkbox"]')) return;
-    onRowClick(row);
+    if (target.closest('[data-select]')) {
+      if (row.getCanSelect()) row.toggleSelected();
+      return;
+    }
+    onRowClick?.(row);
   }
+
+  /*
+   * The list is worked from the keyboard the way a mail client is: arrows
+   * or j/k walk the rows, x ticks the one you are on, Enter opens it.
+   * Focus moves between the rows' own tab stops, so the browser's focus ring
+   * is the cursor and screen readers follow it.
+   */
+  function handleRowKey(
+    event: KeyboardEvent<HTMLTableRowElement>,
+    row: Row<DataTableFeatures, TData>,
+  ) {
+    // Cmd+K, Ctrl+J, Cmd+ArrowDown belong to the browser or the app, not to
+    // the row: the plain keys are the row's.
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const step = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[event.key];
+    if (step) {
+      event.preventDefault();
+      const sibling =
+        step > 0
+          ? event.currentTarget.nextElementSibling
+          : event.currentTarget.previousElementSibling;
+      (sibling as HTMLElement | null)?.focus();
+      return;
+    }
+    if (event.key === 'x' && row.getCanSelect()) {
+      event.preventDefault();
+      row.toggleSelected();
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onRowClick?.(row);
+    }
+  }
+
+  // One toolbar for both heads: a selection made on a desktop outlives the
+  // window narrowing to a phone, and must still be acted on or cleared there.
+  const bulkToolbar = (
+    <div
+      role="toolbar"
+      aria-label={labels.selectionToolbar}
+      className={styles.bulk()}
+    >
+      <span aria-live="polite" className={styles.bulkCount()}>
+        {labels.selected(selectedCount)}
+      </span>
+      {bulkActions}
+      <Button
+        variant="ghost"
+        size="xs"
+        className="ms-auto"
+        onClick={() => table.toggleAllRowsSelected(false)}
+      >
+        {labels.clearSelection}
+      </Button>
+    </div>
+  );
 
   return (
     <div className={styles.card({ className })}>
-      <div className={styles.scroller()} aria-busy={loading}>
-        <table className={styles.table()}>
+      <div ref={scroller} className={styles.scroller()} aria-busy={loading}>
+        <table className={styles.table()} style={{ minWidth }}>
           <colgroup>
             {columns.map((column) => (
-              <col
-                key={column.id}
-                style={{
-                  width:
-                    column.id === 'select' ? 40 : column.columnDef.meta?.width,
-                }}
-              />
+              <col key={column.id} style={{ width: widthOf(column) }} />
             ))}
           </colgroup>
 
           <thead>
+            {/* A phone has no figure columns to head, so no sort in them:
+                its head is the list's name and one sort menu. */}
+            <DataTablePhoneHead
+              table={table}
+              columns={columns}
+              className={styles.th()}
+              bulkToolbar={bulkMode ? bulkToolbar : null}
+            />
             {table.getHeaderGroups().map((headerGroup) => (
-              <tr key={headerGroup.id}>
+              <tr key={headerGroup.id} className="max-md:hidden">
                 {bulkMode && headerGroup.headers[0]?.column.id === 'select' ? (
                   <>
                     {/* The box stays: it is how the selection is grown to the
@@ -180,33 +310,33 @@ export function DataTable<TData extends RowData>({
                     </th>
                     <th
                       scope="col"
-                      colSpan={headerGroup.headers.length - 1}
+                      colSpan={columns.length - 1}
                       className={styles.th()}
                     >
-                      <div
-                        role="toolbar"
-                        aria-label="Actions for the selected rows"
-                        className={styles.bulk()}
-                      >
-                        <span aria-live="polite" className={styles.bulkCount()}>
-                          {selectedCount} selected
-                        </span>
-                        {bulkActions}
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          className="ms-auto"
-                          onClick={() => table.toggleAllRowsSelected(false)}
-                        >
-                          Clear
-                        </Button>
-                      </div>
+                      {bulkToolbar}
                     </th>
                   </>
                 ) : (
-                  headerGroup.headers.map((header) => (
-                    <HeaderCell key={header.id} header={header} />
-                  ))
+                  headerGroup.headers.map((header) => {
+                    const colSpan = spanOf(header);
+                    return colSpan > 0 ? (
+                      <HeaderCell
+                        key={header.id}
+                        header={header}
+                        colSpan={colSpan}
+                        width={widthOf(header.column)}
+                        onResizing={(active) =>
+                          setResizing((current) =>
+                            active
+                              ? header.column.id
+                              : current === header.column.id
+                                ? undefined
+                                : current,
+                          )
+                        }
+                      />
+                    ) : null;
+                  })
                 )}
               </tr>
             ))}
@@ -224,18 +354,21 @@ export function DataTable<TData extends RowData>({
                 onClick={(event) => handleRowClick(row, event)}
                 onKeyDown={(event) => {
                   if (!onRowClick) return;
-                  if (event.key !== 'Enter' && event.key !== ' ') return;
                   if (event.target !== event.currentTarget) return;
-                  event.preventDefault();
-                  onRowClick(row);
+                  handleRowKey(event, row);
                 }}
                 className={styles.row()}
               >
-                {row.getVisibleCells().map((cell) => (
+                {shown(row.getVisibleCells()).map((cell) => (
                   <td
                     key={cell.id}
                     {...cellAttributes(cell)}
-                    className={styles.td()}
+                    className={styles.td({
+                      className:
+                        cell.column.id === 'actions'
+                          ? styles.pinned()
+                          : undefined,
+                    })}
                   >
                     {flexRender(cell.column.columnDef.cell, cell.getContext())}
                   </td>
@@ -273,12 +406,12 @@ export function DataTable<TData extends RowData>({
               className="text-fg-ghost"
             />
             <div className="flex flex-col gap-1">
-              <Text variant="card-title">{empty?.title ?? 'No results'}</Text>
+              <Text variant="card-title">
+                {empty?.title ?? labels.noResults}
+              </Text>
               <Text variant="meta" tone="subtle">
                 {empty?.description ??
-                  (filtered
-                    ? 'Nothing matches the current filters.'
-                    : 'There is nothing here yet.')}
+                  (filtered ? labels.noMatches : labels.nothingYet)}
               </Text>
             </div>
             {filtered ? (
@@ -290,7 +423,7 @@ export function DataTable<TData extends RowData>({
                   table.setGlobalFilter('');
                 }}
               >
-                Clear filters
+                {labels.clearFilters}
               </Button>
             ) : null}
           </div>
@@ -313,8 +446,16 @@ DataTable.displayName = 'DataTable';
  */
 function HeaderCell<TData extends RowData>({
   header,
+  colSpan,
+  width,
+  onResizing,
 }: {
   header: Header<DataTableFeatures, TData, unknown>;
+  /** The leaves still drawn under it, after the fit dropped any. */
+  colSpan: number;
+  /** The width the reader set or the design states; none when flexible. */
+  width: number | undefined;
+  onResizing: (active: boolean) => void;
 }) {
   const sorted = header.column.getIsSorted();
   const ariaSort =
@@ -327,11 +468,18 @@ function HeaderCell<TData extends RowData>({
   return (
     <th
       scope="col"
-      colSpan={header.colSpan}
+      colSpan={colSpan}
       aria-sort={ariaSort}
-      className={styles.th()}
+      className={styles.th({
+        className:
+          header.column.id === 'actions' ? styles.pinnedHead() : undefined,
+      })}
     >
       <HeaderContent header={header} />
+      {/* The two injected columns have one width by design. */}
+      {header.column.id !== 'select' && header.column.id !== 'actions' ? (
+        <Resizer header={header} width={width} onResizing={onResizing} />
+      ) : null}
     </th>
   );
 }
@@ -358,5 +506,110 @@ function HeaderContent<TData extends RowData>({
     <div className={styles.headerSwap()}>
       <DataTableColumnHeader header={header} />
     </div>
+  );
+}
+
+/**
+ * The handle on a column's right edge. Drag to size it, double-click to put
+ * it back to the width it was designed at -- or back to flexible, for the
+ * column that had none. The arrow keys size it too, so the gesture is not
+ * pointer-only.
+ *
+ * Every drag starts from the width the column is drawn at, measured, not
+ * from a number in state: the flexible column has no number until the
+ * reader gives it one, and it must not jump to some default when grabbed.
+ */
+function Resizer<TData extends RowData>({
+  header,
+  width,
+  onResizing,
+}: {
+  header: Header<DataTableFeatures, TData, unknown>;
+  width: number | undefined;
+  /** A drag, or arrow keys until the handle loses focus. */
+  onResizing: (active: boolean) => void;
+}) {
+  const labels = useDataTableLabels();
+  const [dragging, setDragging] = useState(false);
+  const handle = useRef<HTMLDivElement>(null);
+  const endDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => endDrag.current?.(), []);
+  // The flexible column has no width in state; what it is drawn at is still
+  // its value, and a separator a screen reader can move must say one.
+  const [drawn, setDrawn] = useState(width ?? 0);
+  useLayoutEffect(() => {
+    const cell = handle.current?.parentElement;
+    if (cell) setDrawn(Math.round(cell.getBoundingClientRect().width));
+  }, [width]);
+  const { column } = header;
+  const { table } = header.getContext();
+
+  const resize = (next: number) =>
+    table.setColumnSizing((previous) => ({
+      ...previous,
+      [column.id]: Math.max(MIN_WIDTH, Math.round(next)),
+    }));
+
+  const drawnWidth = (handle: HTMLElement) =>
+    handle.parentElement?.getBoundingClientRect().width ?? width ?? 0;
+
+  function startDrag(event: PointerEvent<HTMLDivElement>) {
+    // The primary button only: a right-click opens a menu, it does not drag.
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = drawnWidth(event.currentTarget);
+
+    const move = (moved: globalThis.PointerEvent) =>
+      resize(startWidth + moved.clientX - startX);
+    // A drag ends on release, on a cancelled touch or pen, or when the handle
+    // goes away mid-drag; any of them, or the column keeps following the
+    // pointer.
+    const end = () => {
+      setDragging(false);
+      onResizing(false);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      endDrag.current = null;
+    };
+
+    setDragging(true);
+    onResizing(true);
+    endDrag.current = end;
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  }
+
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a separator that is also a slider is the ARIA pattern for a resizable splitter; there is no element for it.
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={labels.resizeColumn}
+      aria-valuenow={width ?? drawn}
+      ref={handle}
+      tabIndex={0}
+      data-resizing={dragging || undefined}
+      className={styles.resizer()}
+      onPointerDown={startDrag}
+      onDoubleClick={() =>
+        table.setColumnSizing((previous) => {
+          const { [column.id]: _, ...rest } = previous;
+          return rest;
+        })
+      }
+      onKeyDown={(event) => {
+        const delta = { ArrowLeft: -16, ArrowRight: 16 }[event.key];
+        if (!delta) return;
+        event.preventDefault();
+        onResizing(true);
+        resize(drawnWidth(event.currentTarget) + delta);
+      }}
+      onBlur={() => {
+        if (!dragging) onResizing(false);
+      }}
+    />
   );
 }

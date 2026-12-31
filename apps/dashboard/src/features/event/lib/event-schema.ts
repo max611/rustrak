@@ -2,36 +2,62 @@ import { z } from 'zod';
 import { parseEpochSeconds } from '@/shared/lib/protocol-timestamp';
 
 /**
+ * An optional field that also accepts `null`, read as absent the way Relay
+ * reads it. sentry-ruby writes the key with `null` instead of leaving it out:
+ * `name` and `stacktrace` on its thread, `level` and `type` on a breadcrumb.
+ */
+function absent<T extends z.ZodType>(schema: T) {
+  return z.preprocess(
+    (value) => (value === null ? undefined : value),
+    schema.optional(),
+  );
+}
+
+/**
+ * Source lines around a frame. sentry-ruby pads the window with `null` where
+ * it runs past either end of the file, and one `null` made the whole
+ * `exception` parse fail. Those entries are dropped.
+ */
+const contextLines = absent(
+  z
+    .array(z.string().nullable())
+    .transform((lines) => lines.filter((line) => line !== null)),
+);
+
+/**
  * Schema for a stack frame in an exception.
  */
 const stackFrameSchema = z.object({
-  filename: z.string().optional(),
-  function: z.string().optional(),
-  module: z.string().optional(),
-  package: z.string().optional(),
-  raw_function: z.string().optional(),
-  lineno: z.number().optional(),
-  colno: z.number().optional(),
-  in_app: z.boolean().optional(),
-  context_line: z.string().optional(),
-  pre_context: z.array(z.string()).optional(),
-  post_context: z.array(z.string()).optional(),
-  vars: z.record(z.string(), z.unknown()).optional(),
+  filename: absent(z.string()),
+  function: absent(z.string()),
+  module: absent(z.string()),
+  package: absent(z.string()),
+  raw_function: absent(z.string()),
+  lineno: absent(z.number()),
+  colno: absent(z.number()),
+  in_app: absent(z.boolean()),
+  context_line: absent(z.string()),
+  pre_context: contextLines,
+  post_context: contextLines,
+  vars: absent(z.record(z.string(), z.unknown())),
 });
+
+/** Schema for a stack trace, shared by exceptions and threads. */
+const stacktraceSchema = absent(
+  z.object({
+    frames: absent(z.array(stackFrameSchema)),
+  }),
+);
 
 /**
  * Schema for an exception value.
  */
 const exceptionValueSchema = z.object({
-  type: z.string().optional(),
-  value: z.string().optional(),
+  type: absent(z.string()),
+  value: absent(z.string()),
   /** Cross-references a `Thread.id` — links this exception to the thread that raised it. */
-  thread_id: z.union([z.string(), z.number()]).optional(),
-  stacktrace: z
-    .object({
-      frames: z.array(stackFrameSchema).optional(),
-    })
-    .optional(),
+  thread_id: absent(z.union([z.string(), z.number()])),
+  stacktrace: stacktraceSchema,
 });
 
 /**
@@ -39,7 +65,7 @@ const exceptionValueSchema = z.object({
  */
 const exceptionSchema = z
   .object({
-    values: z.array(exceptionValueSchema).optional(),
+    values: absent(z.array(exceptionValueSchema)),
   })
   .optional();
 
@@ -48,17 +74,13 @@ const exceptionSchema = z
  * dumps — stack traces that arrive outside the `exception` object).
  */
 const threadSchema = z.object({
-  id: z.union([z.string(), z.number()]).optional(),
-  name: z.string().optional(),
-  crashed: z.boolean().optional(),
-  current: z.boolean().optional(),
-  main: z.boolean().optional(),
-  state: z.string().optional(),
-  stacktrace: z
-    .object({
-      frames: z.array(stackFrameSchema).optional(),
-    })
-    .optional(),
+  id: absent(z.union([z.string(), z.number()])),
+  name: absent(z.string()),
+  crashed: absent(z.boolean()),
+  current: absent(z.boolean()),
+  main: absent(z.boolean()),
+  state: absent(z.string()),
+  stacktrace: stacktraceSchema,
 });
 
 /**
@@ -83,11 +105,11 @@ const threadsSchema = z.union([
  */
 const breadcrumbSchema = z.object({
   timestamp: z.unknown().optional(),
-  type: z.string().optional(),
-  category: z.string().optional(),
-  message: z.string().optional(),
-  level: z.string().optional(),
-  data: z.record(z.string(), z.unknown()).optional(),
+  type: absent(z.string()),
+  category: absent(z.string()),
+  message: absent(z.string()),
+  level: absent(z.string()),
+  data: absent(z.record(z.string(), z.unknown())),
 });
 
 /**
@@ -99,21 +121,18 @@ const breadcrumbsSchema = z.union([
 ]);
 
 /**
- * Schema for user information.
+ * Schema for user information: the known fields plus `data` and any custom
+ * key an SDK sent, which the User card lists as `data.<key>` (#745).
  */
-const userSchema = z
-  .object({
-    id: z.string().optional(),
-    email: z.string().optional(),
-    ip_address: z.string().optional(),
-  })
-  .optional();
+const userSchema = z.record(z.string(), z.unknown()).optional();
 
 /**
  * Schema for tags. Sentry SDKs can send tag values as string, boolean, or number.
+ * A `null` is a value data scrubbing took out: it reads as an empty one,
+ * and one `null` no longer hides every tag.
  */
 const tagsSchema = z
-  .record(z.string(), z.union([z.string(), z.boolean(), z.number()]))
+  .record(z.string(), z.union([z.string(), z.boolean(), z.number(), z.null()]))
   .optional();
 
 /**
@@ -151,7 +170,7 @@ export function parseEventData(eventData: Record<string, unknown>) {
   const tags =
     tagsResult.success && tagsResult.data
       ? (Object.fromEntries(
-          Object.entries(tagsResult.data).map(([k, v]) => [k, String(v)]),
+          Object.entries(tagsResult.data).map(([k, v]) => [k, String(v ?? '')]),
         ) as Record<string, string>)
       : undefined;
 

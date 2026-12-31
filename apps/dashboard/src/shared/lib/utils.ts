@@ -1,9 +1,10 @@
-import { type ClassValue, clsx } from 'clsx';
-import { twMerge } from 'tailwind-merge';
-
-export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs));
-}
+/**
+ * The design system's `cn`, which knows its token scale as well as Tailwind's
+ * own. A plain tailwind-merge does not: it reads `text-sm` and `text-label` as
+ * unrelated classes, keeps both, and the shadcn default wins over the token a
+ * screen asked for.
+ */
+export { cn } from '@rustrak/ui';
 
 /**
  * Format a byte count as a human-readable size (e.g. 1536 → "1.5 KB").
@@ -21,4 +22,11 @@ export function formatBytes(bytes: number): string {
   const value = bytes / 1024 ** exponent;
   const formatted = exponent === 0 ? String(value) : value.toFixed(1);
   return `${formatted} ${units[exponent]}`;
+}
+
+/** The attachment formats the server serves inline, so an `<img>` can show. */
+export function isInlineImage(contentType: string): boolean {
+  return ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(
+    contentType,
+  );
 }

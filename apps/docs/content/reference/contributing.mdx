@@ -1,14 +1,18 @@
+---
+description: "Set up the Rustrak repository locally (Rust server, dashboard, docs), run the tests and get a pull request merged."
+---
+
 # Contributing
 
-How to contribute to Rustrak.
+How to set up Rustrak locally and get a change merged.
 
 ## Setup
 
 ### Prerequisites
 
-- Rust, current stable
-- Node.js 22+
-- pnpm 10+
+- Rust through `rustup`. The version is pinned in `rust-toolchain.toml` (1.100), and `rustup` installs it on the first `cargo` command
+- Node.js 22.18 or later
+- pnpm 12
 - Docker, optional: only for PostgreSQL or to build images
 
 ### Clone and install
@@ -48,13 +52,12 @@ builds the server.
 ```
 rustrak/
 ├── apps/
-│   ├── server/         # Rust server: API, ingest, and the dashboard from static/
+│   ├── server/         # Rust server: API, ingest, MCP, and the dashboard from static/
 │   ├── dashboard/      # React SPA, compiled into apps/server/static
 │   └── docs/           # Documentation site
 ├── packages/
 │   ├── ui/             # Design system
 │   ├── client/         # TypeScript API client
-│   ├── mcp/            # MCP server over the client
 │   ├── test-sentry/    # CLI that sends test events
 │   └── benchmarks/     # Load and throughput benchmarks
 ├── scripts/
@@ -66,27 +69,28 @@ rustrak/
 
 ### Branches
 
-- `main` – Stable release
-- `feat/*` – New features
-- `fix/*` – Bug fixes
+- `main`: stable releases
+- `next`: pre-releases
+- `feat/*`, `fix/*`, `docs/*`: your work, branched from `main`
 
 ### Commits
 
-Use conventional commits:
+Use conventional commits, in English:
 
 ```
-feat: Add issue muting
-fix: Correct rate limit calculation
-docs: Update deployment guide
+feat: archive issues from the list
+fix: count rate-limited events once
+docs: document user feedback
 ```
+
+A change users will notice comes with a changeset (`pnpm changeset`). Name `@rustrak/server`; the client and dashboard follow, since all three share one version.
 
 ### Pull requests
 
-1. Create feature branch
-2. Make changes
-3. Run tests
-4. Submit PR
-5. Address feedback
+1. Branch from `main`
+2. Make the change, with its tests
+3. Run `pnpm run ci`, which runs what CI runs
+4. Open the pull request
 
 ## Server (Rust)
 
@@ -106,10 +110,14 @@ cargo clippy
 
 ### Migrations
 
+Each backend has its own set, in `migrations/sqlite` and `migrations/postgres`. Add a migration to both:
+
 ```bash
-sqlx migrate add description
-sqlx migrate run
+sqlx migrate add -r --source migrations/sqlite description
+sqlx migrate add -r --source migrations/postgres description
 ```
+
+The server runs pending migrations at startup.
 
 ## Dashboard
 
@@ -128,7 +136,7 @@ pnpm lint
 
 ### Strings and translations
 
-Every user-facing sentence lives in `src/shared/i18n/messages/`, one JSON dictionary per locale, and nowhere else. A new string goes into **all five** dictionaries, and is read through a translator rather than written inline.
+Every user-facing sentence lives in `src/shared/i18n/messages/`, one JSON dictionary per locale, and nowhere else. A new string goes into **all nine** dictionaries, and is read through a translator rather than written inline.
 
 Dates, numbers and percentages are never formatted by hand. `toLocaleString()` and a bare `Intl` formatter use the browser's locale rather than the one the reader chose in Rustrak. Use `use-intl`'s `useFormatter` with one of the named formats in `src/shared/i18n/config.ts`. The architecture suites fail the build on all of this.
 
@@ -137,17 +145,19 @@ Dates, numbers and percentages are never formatted by hand. `toLocaleString()` a
 The server needs no change: it accepts any well-formed language tag, so a locale is added entirely in the dashboard.
 
 1. Copy `src/shared/i18n/messages/en.json` to your locale's tag, for example `fr.json`, and translate the values. Keep every key: a missing one renders as the raw key, not as English
-2. Add the tag to `LOCALES` in `src/shared/i18n/routing.ts`
-3. Add the dictionary to `OTHER_LOCALES` in `src/__tests__/architecture/message-keys.test.ts`, which holds every locale to the same keys as English
-4. Run `pnpm test`
+2. Add the language's name, written in that language, under `locale` in every dictionary, the new one included: the language selector reads it from there
+3. Add the tag to `LOCALES` in `src/shared/i18n/config.ts`
+4. Add a loader for the dictionary to `CATALOGUES` in `src/shared/i18n/intl.ts`
+5. Add the dictionary to `OTHER_LOCALES` in `src/__tests__/architecture/message-keys.test.ts`, which holds every locale to the same keys as English
+6. Add the tag to `LOCALES` in `packages/plugin/src/messages.ts`, so plugin authors are warned when it is missing
+7. Run `pnpm test`
 
 ## Documentation
 
 ### Run locally
 
 ```bash
-cd apps/docs
-pnpm dev
+pnpm dev:docs   # http://localhost:3001
 ```
 
 ### Add pages
@@ -158,8 +168,4 @@ pnpm dev
 
 ## Getting help
 
-- **Issues**: Report bugs
-- **Discussions**: Ask questions
-- **Docs**: Check documentation first
-
-Thanks for contributing!
+Report a bug or ask a question in [GitHub issues](https://github.com/rustrak/rustrak/issues).

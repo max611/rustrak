@@ -1,4 +1,4 @@
-//! Unit tests for gen_ai.* span attribute normalization (story-ai-agent-monitoring.md, GH #180).
+//! Unit tests for gen_ai.* span attribute normalization.
 //!
 //! Pure logic, no DB — mirrors Relay's normalize_ai() / infer_ai_operation_type().
 
@@ -6,10 +6,6 @@ use rustrak::services::gen_ai::{
     extract_gen_ai_columns, infer_operation_type, is_ai_span, normalize_gen_ai_attributes,
 };
 use serde_json::json;
-
-// =============================================================================
-// is_ai_span
-// =============================================================================
 
 #[test]
 fn test_is_ai_span_true_when_operation_type_present() {
@@ -47,10 +43,6 @@ fn test_is_ai_span_false_for_op_containing_ai_not_as_prefix() {
     let data = json!({});
     assert!(!is_ai_span(&data, Some("custom.ai.operation")));
 }
-
-// =============================================================================
-// infer_operation_type — full port of Relay's infer_ai_operation_type
-// =============================================================================
 
 #[test]
 fn test_infer_operation_type_full_matches_to_agent() {
@@ -120,10 +112,6 @@ fn test_infer_operation_type_no_match_returns_none() {
     assert_eq!(infer_operation_type("http.client"), None);
     assert_eq!(infer_operation_type("gen_ai.chat.completions"), None);
 }
-
-// =============================================================================
-// normalize_gen_ai_attributes — orchestration
-// =============================================================================
 
 #[test]
 fn test_normalize_defaults_response_model_from_request_model() {
@@ -327,4 +315,35 @@ fn test_extract_leaves_cached_and_reasoning_none_when_absent() {
 
     assert_eq!(columns.usage_cached_input_tokens, None);
     assert_eq!(columns.usage_reasoning_output_tokens, None);
+}
+
+#[test]
+fn test_extract_cuts_names_to_255_bytes_on_a_char_boundary() {
+    // 255 four-byte chars would be 1020 bytes per column; four of them in one
+    // Postgres B-tree entry pass its ~2704-byte limit and the insert fails.
+    let wide = "🦀".repeat(300);
+    let mut data = json!({
+        "gen_ai.operation.type": "agent",
+        "gen_ai.agent.name": wide,
+        "gen_ai.request.model": "gpt-4o",
+    });
+    let cols = extract_gen_ai_columns(&mut data, None);
+    let agent = cols.agent_name.unwrap();
+    assert_eq!(agent.len(), 252);
+    assert!(agent.chars().all(|c| c == '🦀'));
+    assert_eq!(cols.request_model.as_deref(), Some("gpt-4o"));
+}
+
+#[test]
+fn test_extract_keeps_conversation_ids_to_255_chars() {
+    // An identity, not a label: cutting it shorter than before would split an
+    // existing conversation from its next turns. Its index holds no other
+    // wide value, so it stays within the B-tree limit at 255 chars.
+    let id = "会".repeat(100);
+    let mut data = json!({
+        "gen_ai.operation.type": "agent",
+        "gen_ai.conversation.id": id,
+    });
+    let cols = extract_gen_ai_columns(&mut data, None);
+    assert_eq!(cols.conversation_id.as_deref(), Some(id.as_str()));
 }

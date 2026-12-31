@@ -1,4 +1,11 @@
-import { Bell, BellOff, RefreshCw, Zap } from 'lucide-react';
+import {
+  FeedbackIcon,
+  IssuesIcon,
+  NotificationIcon,
+  OkIcon,
+  PayloadIcon,
+  UnresolveIcon,
+} from '@rustrak/ui';
 
 /**
  * The mark for an alert trigger.
@@ -15,12 +22,17 @@ export function AlertTypeIcon({
 }) {
   switch (type) {
     case 'new_issue':
-      return <Zap className={className} />;
+      return <IssuesIcon className={className} />;
     case 'regression':
-      return <RefreshCw className={className} />;
-    case 'unmute':
-      return <BellOff className={className} />;
+    case 'escalating':
+      return <UnresolveIcon className={className} />;
+    case 'resolved':
+      return <OkIcon className={className} />;
+    case 'new_feedback':
+      return <FeedbackIcon className={className} />;
+    case 'new_event':
+      return <PayloadIcon className={className} />;
     default:
-      return <Bell className={className} />;
+      return <NotificationIcon className={className} />;
   }
 }

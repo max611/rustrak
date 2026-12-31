@@ -1,105 +1,38 @@
-//! Process-local Prometheus counters. Unlike the anonymous telemetry window,
-//! these never reset during a process lifetime. A restart starts a new series.
+//! The Prometheus exposition of the process counters. They never reset during
+//! a process lifetime; a restart starts a new series.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::Mutex;
-use std::time::Duration;
 
-use super::counters::{Rejection, LATENCY_BOUNDS_MS};
+use super::counters::{Counters, LATENCY_BOUNDS_MS, Rejection, Shed};
 
+/// The spool gauges. `pending` is the in-memory count of events whose digest
+/// is not over; `bytes` and `oldest_seconds` come from a periodic walk of the
+/// directory and are `None` until the first one, or when it failed.
 #[derive(Clone, Copy, Default)]
 pub struct Spool {
     pub pending: u64,
-    pub bytes: u64,
-    pub oldest_seconds: u64,
+    /// The digest's circuit breaker holds it halted.
+    pub digest_halted: bool,
+    pub bytes: Option<u64>,
+    pub oldest_seconds: Option<u64>,
 }
 
-pub struct MetricsCounters {
-    accepted: AtomicU64,
-    rejected: [AtomicU64; 5],
-    latency: [AtomicU64; LATENCY_BOUNDS_MS.len() + 1],
-    latency_us: AtomicU64,
-    digest_ok: AtomicU64,
-    digest_failed: AtomicU64,
-    digest_rate_limited: AtomicU64,
-    http_5xx: Mutex<BTreeMap<String, u64>>,
-    alert_failures: Mutex<BTreeMap<String, u64>>,
-}
-
-impl MetricsCounters {
-    pub const fn new() -> Self {
-        Self {
-            accepted: AtomicU64::new(0),
-            rejected: [const { AtomicU64::new(0) }; 5],
-            latency: [const { AtomicU64::new(0) }; LATENCY_BOUNDS_MS.len() + 1],
-            latency_us: AtomicU64::new(0),
-            digest_ok: AtomicU64::new(0),
-            digest_failed: AtomicU64::new(0),
-            digest_rate_limited: AtomicU64::new(0),
-            http_5xx: Mutex::new(BTreeMap::new()),
-            alert_failures: Mutex::new(BTreeMap::new()),
-        }
-    }
-
-    pub fn accepted(&self, duration: Duration) {
-        self.accepted.fetch_add(1, Relaxed);
-        let bucket = LATENCY_BOUNDS_MS
-            .iter()
-            .position(|bound| duration <= Duration::from_millis(*bound))
-            .unwrap_or(LATENCY_BOUNDS_MS.len());
-        self.latency[bucket].fetch_add(1, Relaxed);
-        self.latency_us.fetch_add(
-            u64::try_from(duration.as_micros()).unwrap_or(u64::MAX),
-            Relaxed,
-        );
-    }
-
-    pub fn rejected(&self, reason: Rejection) {
-        self.rejected[reason as usize].fetch_add(1, Relaxed);
-    }
-
-    pub fn digest_ok(&self) {
-        self.digest_ok.fetch_add(1, Relaxed);
-    }
-
-    pub fn digest_failed(&self) {
-        self.digest_failed.fetch_add(1, Relaxed);
-    }
-
-    pub fn digest_rate_limited(&self) {
-        self.digest_rate_limited.fetch_add(1, Relaxed);
-    }
-
-    pub fn http_5xx(&self, route: &str) {
-        bump(&self.http_5xx, route);
-    }
-
-    pub fn alert_failed(&self, provider: &str) {
-        bump(&self.alert_failures, provider);
-    }
-
-    /// `spool` and `db_bytes` come from the endpoint's short-lived reading, not
-    /// the six-hour anonymous telemetry window.
-    pub fn render(&self, spool: Option<Spool>, db_bytes: Option<u64>) -> String {
+impl Counters {
+    /// `spool` and `db_bytes` come from the endpoint's readings, not the
+    /// six-hour anonymous telemetry window.
+    pub fn render(&self, spool: Spool, db_bytes: Option<u64>) -> String {
+        let totals = self.totals();
         let mut out = String::new();
         out.push_str("# HELP rustrak_ingest_accepted_total Accepted ingest requests.\n# TYPE rustrak_ingest_accepted_total counter\n");
-        let accepted = self.accepted.load(Relaxed);
-        writeln!(out, "rustrak_ingest_accepted_total {accepted}").unwrap();
+        writeln!(out, "rustrak_ingest_accepted_total {}", totals.accepted).unwrap();
 
         out.push_str("# HELP rustrak_ingest_rejected_total Rejected ingest requests.\n# TYPE rustrak_ingest_rejected_total counter\n");
-        for (reason, label) in [
-            (Rejection::RateLimit, "rate_limit"),
-            (Rejection::Auth, "auth"),
-            (Rejection::TooLarge, "too_large"),
-            (Rejection::Malformed, "malformed"),
-            (Rejection::Other, "other"),
-        ] {
+        for (reason, label) in Rejection::ALL {
             writeln!(
                 out,
                 "rustrak_ingest_rejected_total{{reason=\"{label}\"}} {}",
-                self.rejected[reason as usize].load(Relaxed)
+                totals.rejected[reason as usize]
             )
             .unwrap();
         }
@@ -107,7 +40,7 @@ impl MetricsCounters {
         out.push_str("# HELP rustrak_ingest_duration_seconds Time to accept an ingest request.\n# TYPE rustrak_ingest_duration_seconds histogram\n");
         let mut cumulative = 0;
         for (i, bound) in LATENCY_BOUNDS_MS.iter().enumerate() {
-            cumulative += self.latency[i].load(Relaxed);
+            cumulative += totals.latency[i];
             writeln!(
                 out,
                 "rustrak_ingest_duration_seconds_bucket{{le=\"{}\"}} {cumulative}",
@@ -115,7 +48,7 @@ impl MetricsCounters {
             )
             .unwrap();
         }
-        cumulative += self.latency[LATENCY_BOUNDS_MS.len()].load(Relaxed);
+        cumulative += totals.latency[LATENCY_BOUNDS_MS.len()];
         writeln!(
             out,
             "rustrak_ingest_duration_seconds_bucket{{le=\"+Inf\"}} {cumulative}"
@@ -124,7 +57,7 @@ impl MetricsCounters {
         writeln!(
             out,
             "rustrak_ingest_duration_seconds_sum {}",
-            self.latency_us.load(Relaxed) as f64 / 1_000_000.0
+            totals.latency_us as f64 / 1_000_000.0
         )
         .unwrap();
         writeln!(out, "rustrak_ingest_duration_seconds_count {cumulative}").unwrap();
@@ -132,15 +65,58 @@ impl MetricsCounters {
         out.push_str(
             "# HELP rustrak_digest_total Digest outcomes.\n# TYPE rustrak_digest_total counter\n",
         );
-        for (result, counter) in [
-            ("ok", &self.digest_ok),
-            ("failed", &self.digest_failed),
-            ("rate_limited", &self.digest_rate_limited),
+        for (result, count) in [
+            ("ok", totals.digest_ok),
+            ("failed", totals.digest_failed),
+            ("rate_limited", totals.digest_rate_limited),
+        ] {
+            writeln!(out, "rustrak_digest_total{{result=\"{result}\"}} {count}").unwrap();
+        }
+
+        out.push_str("# HELP rustrak_ingest_shed_total Ingest requests answered 503 by load shedding.\n# TYPE rustrak_ingest_shed_total counter\n");
+        for (reason, label) in Shed::ALL {
+            writeln!(
+                out,
+                "rustrak_ingest_shed_total{{reason=\"{label}\"}} {}",
+                totals.shed[reason as usize]
+            )
+            .unwrap();
+        }
+        for (name, help, value) in [
+            (
+                "rustrak_db_unavailable_total",
+                "Requests answered 503 because the database was briefly unavailable.",
+                totals.db_unavailable,
+            ),
+            (
+                "rustrak_spool_dead_lettered_total",
+                "Spool files moved to dead/ after their digest kept failing.",
+                totals.dead_lettered,
+            ),
+            (
+                "rustrak_digest_post_commit_dropped_total",
+                "Stored events whose alert step failed for good and was skipped.",
+                totals.post_commit_dropped,
+            ),
+            (
+                "rustrak_digest_batches_total",
+                "Digest transactions run, committed or not.",
+                totals.digest_batches,
+            ),
+            (
+                "rustrak_digest_batch_events_total",
+                "Events in those transactions.",
+                totals.digest_batch_events,
+            ),
+            (
+                "rustrak_worker_restarts_total",
+                "Background workers restarted after a panic.",
+                crate::workers::restarts(),
+            ),
         ] {
             writeln!(
                 out,
-                "rustrak_digest_total{{result=\"{result}\"}} {}",
-                counter.load(Relaxed)
+                "# HELP {name} {help}\n# TYPE {name} counter\n{name} {value}"
             )
             .unwrap();
         }
@@ -150,30 +126,30 @@ impl MetricsCounters {
             "rustrak_http_5xx_total",
             "HTTP 5xx responses by matched route.",
             "route",
-            &self.http_5xx,
+            &totals.http_5xx_by_route,
         );
         write_map(
             &mut out,
             "rustrak_alert_failures_total",
             "Failed alert deliveries by provider.",
             "provider",
-            &self.alert_failures,
+            &totals.alerts_failed_by_provider,
         );
         for (name, help, value) in [
             (
                 "rustrak_spool_pending",
-                "Pending ingest files.",
-                spool.map(|s| s.pending),
+                "Accepted events waiting for their digest.",
+                Some(spool.pending),
             ),
             (
                 "rustrak_spool_bytes",
-                "Bytes in pending ingest files.",
-                spool.map(|s| s.bytes),
+                "Bytes in pending ingest files, as of the last spool sample.",
+                spool.bytes,
             ),
             (
                 "rustrak_spool_oldest_seconds",
-                "Age of oldest pending ingest file in seconds.",
-                spool.map(|s| s.oldest_seconds),
+                "Age of oldest pending ingest file in seconds, as of the last spool sample.",
+                spool.oldest_seconds,
             ),
         ] {
             writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge").unwrap();
@@ -181,6 +157,12 @@ impl MetricsCounters {
                 writeln!(out, "{name} {value}").unwrap();
             }
         }
+        writeln!(
+            out,
+            "# HELP rustrak_digest_halted 1 while the digest is halted: every event it tried failed on its own.\n# TYPE rustrak_digest_halted gauge\nrustrak_digest_halted {}",
+            u8::from(spool.digest_halted)
+        )
+        .unwrap();
         out.push_str(
             "# HELP rustrak_db_bytes Database size in bytes.\n# TYPE rustrak_db_bytes gauge\n",
         );
@@ -191,26 +173,9 @@ impl MetricsCounters {
     }
 }
 
-impl Default for MetricsCounters {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-fn bump(map: &Mutex<BTreeMap<String, u64>>, key: &str) {
-    let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
-    *map.entry(key.to_owned()).or_insert(0) += 1;
-}
-
-fn write_map(
-    out: &mut String,
-    name: &str,
-    help: &str,
-    label: &str,
-    map: &Mutex<BTreeMap<String, u64>>,
-) {
+fn write_map(out: &mut String, name: &str, help: &str, label: &str, map: &BTreeMap<String, u64>) {
     writeln!(out, "# HELP {name} {help}\n# TYPE {name} counter").unwrap();
-    for (key, value) in map.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+    for (key, value) in map {
         let escaped = key
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
@@ -222,21 +187,23 @@ fn write_map(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn slow_ingest_lands_in_infinite_bucket() {
-        let counters = MetricsCounters::new();
-        counters.accepted(Duration::from_secs(12));
-        counters.rejected(Rejection::Auth);
+        let counters = Counters::new();
+        counters.ingest_accepted(Duration::from_secs(12));
+        counters.ingest_rejected(Rejection::Auth);
         counters.digest_failed();
         counters.http_5xx("/api/issues/{id}");
         counters.alert_failed("email");
         let first = counters.render(
-            Some(Spool {
+            Spool {
                 pending: 2,
-                bytes: 512,
-                oldest_seconds: 30,
-            }),
+                bytes: Some(512),
+                oldest_seconds: Some(30),
+                digest_halted: false,
+            },
             Some(1024),
         );
         assert!(first.contains("rustrak_ingest_accepted_total 1"));
@@ -251,29 +218,49 @@ mod tests {
 
     #[test]
     fn latency_buckets_use_exact_bounds() {
-        let counters = MetricsCounters::new();
-        counters.accepted(Duration::from_millis(1) + Duration::from_nanos(1));
-        let output = counters.render(Some(Spool::default()), None);
+        let counters = Counters::new();
+        counters.ingest_accepted(Duration::from_millis(1) + Duration::from_nanos(1));
+        let output = counters.render(Spool::default(), None);
         assert!(output.contains("rustrak_ingest_duration_seconds_bucket{le=\"0.001\"} 0"));
         assert!(output.contains("rustrak_ingest_duration_seconds_bucket{le=\"0.002\"} 1"));
     }
 
     #[test]
     fn labels_are_escaped_and_missing_db_gauge_is_not_zero() {
-        let counters = MetricsCounters::new();
+        let counters = Counters::new();
         counters.http_5xx("a\"\\\nb");
-        let output = counters.render(Some(Spool::default()), None);
+        let output = counters.render(Spool::default(), None);
         assert!(output.contains("rustrak_http_5xx_total{route=\"a\\\"\\\\\\nb\"} 1"));
         assert!(!output.contains("rustrak_db_bytes 0"));
     }
 
     #[test]
-    fn unreadable_spool_omits_its_gauges_but_keeps_counters() {
-        let counters = MetricsCounters::new();
+    fn a_halted_digest_shows_in_its_gauge() {
+        let counters = Counters::new();
+        assert!(
+            counters
+                .render(Spool::default(), None)
+                .contains("\nrustrak_digest_halted 0\n")
+        );
+        let halted = Spool {
+            digest_halted: true,
+            ..Spool::default()
+        };
+        assert!(
+            counters
+                .render(halted, None)
+                .contains("\nrustrak_digest_halted 1\n")
+        );
+    }
+
+    #[test]
+    fn unsampled_spool_omits_its_size_but_keeps_the_backlog_and_counters() {
+        let counters = Counters::new();
         counters.digest_ok();
-        let output = counters.render(None, Some(1));
+        let output = counters.render(Spool::default(), Some(1));
         assert!(output.contains("rustrak_digest_total{result=\"ok\"} 1"));
-        assert!(!output.contains("rustrak_spool_pending 0"));
+        assert!(output.contains("\nrustrak_spool_pending 0\n"));
+        assert!(!output.contains("\nrustrak_spool_bytes "));
         assert!(output.contains("rustrak_db_bytes 1"));
     }
 }

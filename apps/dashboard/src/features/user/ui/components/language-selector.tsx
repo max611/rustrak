@@ -1,31 +1,22 @@
-import { useId, useTransition } from 'react';
+import { Select, SelectItem, SettingRow } from '@rustrak/ui';
+import { useMutation } from '@tanstack/react-query';
+import { useId } from 'react';
 import { toast } from 'sonner';
-import { useLocale, useTranslations } from 'use-intl';
-import { updatePreferences } from '@/features/user/api/mutations';
-import { isLocale, LOCALES } from '@/shared/i18n/routing';
-import { Label } from '@/shared/ui/components/shadcn/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/shared/ui/components/shadcn/select';
-import { useRouter } from '@/shared/ui/hooks/use-router';
+import { useLocale } from 'use-intl';
+import { userMutations } from '@/features/user/api/mutations';
+import { isLocale, LOCALES } from '@/shared/i18n/config';
+import { intl } from '@/shared/i18n/intl';
+import { useTranslations } from '@/shared/i18n/use-translations';
 
 /**
- * The language control.
- *
- * **Changing the language no longer changes the URL.** It used to replace the
- * locale prefix and navigate; now it writes the preference and asks the server
- * to render the page again. The address bar does not move, which is the point:
- * a link to an issue is a link to that issue, not to that issue in Spanish.
+ * The language control. It does not change the URL: a link to an issue is a
+ * link to that issue, not to that issue in Spanish.
  *
  * The choice is written to `users.language`, so it follows the reader to any
- * browser they log in from. `router.refresh()` rather than
- * `location.reload()`: it re-runs the Server Components against the new row
- * and reconciles, so scroll position, open dialogs and client state survive
- * the change.
+ * browser they log in from. `intl.reload()` applies it: it resolves the
+ * language again from the row `updatePreferences` just published and swaps
+ * the catalogue under the provider, so the page re-renders in place with
+ * scroll position, open dialogs and client state intact.
  *
  * **Each language names itself.** `简体中文`, not "Chinese" -- a reader who
  * needs this control is by definition not reading the current language well,
@@ -35,45 +26,43 @@ import { useRouter } from '@/shared/ui/hooks/use-router';
 export function LanguageSelector() {
   const t = useTranslations('locale');
   const locale = useLocale();
-  const router = useRouter();
-  const [isPending, startTransition] = useTransition();
+  // Pending until the new language is on screen, not only until it is saved.
+  const save = useMutation({
+    ...userMutations.updatePreferences(),
+    onSuccess: () => intl.reload(),
+  });
+  const isPending = save.isPending;
   const fieldId = useId();
 
-  const switchTo = (next: string | null) => {
-    if (!isLocale(next ?? undefined) || next === locale) return;
-
-    startTransition(async () => {
-      const result = await updatePreferences({ language: next });
-      if (!result.success) {
-        toast.error(t('saveFailed'));
-        return;
-      }
-      router.refresh();
-    });
+  const switchTo = (next: string) => {
+    if (!isLocale(next) || next === locale) return;
+    save.mutate(
+      { language: next },
+      { onError: () => toast.error(t('saveFailed')) },
+    );
   };
 
   return (
-    <div className="flex flex-col gap-2 sm:max-w-xs">
-      <Label htmlFor={fieldId}>{t('label')}</Label>
+    <SettingRow
+      title={t('label')}
+      description={t('storedOnAccount')}
+      htmlFor={fieldId}
+    >
       <Select
+        id={fieldId}
         value={locale}
         onValueChange={switchTo}
         // The re-render is a server round trip. Without the pending state a
         // slow response reads as a dead control and invites a second pick.
         disabled={isPending}
+        items={Object.fromEntries(LOCALES.map((l) => [l, t(l)]))}
       >
-        <SelectTrigger id={fieldId} className="w-full">
-          <SelectValue>{(value) => t(String(value))}</SelectValue>
-        </SelectTrigger>
-        <SelectContent>
-          {LOCALES.map((candidate) => (
-            <SelectItem key={candidate} value={candidate}>
-              {t(candidate)}
-            </SelectItem>
-          ))}
-        </SelectContent>
+        {LOCALES.map((candidate) => (
+          <SelectItem key={candidate} value={candidate}>
+            {t(candidate)}
+          </SelectItem>
+        ))}
       </Select>
-      <p className="text-xs text-muted-foreground">{t('storedOnAccount')}</p>
-    </div>
+    </SettingRow>
   );
 }

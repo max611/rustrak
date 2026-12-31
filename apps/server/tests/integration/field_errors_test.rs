@@ -10,24 +10,17 @@
 //! `.with_field(...)`.
 
 use crate::common::TestDb;
-use actix_session::{storage::CookieSessionStore, SessionMiddleware};
+use crate::common::seed_user;
 use actix_web::body::to_bytes;
-use actix_web::{cookie::Key, test, web, App, ResponseError};
-use rustrak::config::{Config, DashboardConfig, DatabaseConfig, RateLimitConfig, SecurityConfig};
+use actix_web::{ResponseError, test};
 use rustrak::db::DbPool;
 use rustrak::error::{AppError, FieldErrorCode};
 use rustrak::models::{
-    AlertRuleChannelInput, AlertType, ChannelType, CreateAlertRule, CreateAuthToken,
-    CreateInvitation, CreateNotificationChannel, CreateProject, CreateUserRequest, ProjectRole,
-    UpdateAlertIntegration, UpdateProject, User, UserRole,
+    CreateAlertIntegration, CreateAuthToken, CreateInvitation, CreateProject, ProviderType,
+    UpdateAlertIntegration, UpdateProject, UserRole,
 };
-use rustrak::routes;
-use rustrak::services::{
-    AlertService, AuthTokenService, InvitationService, ProjectMemberService, ProjectService,
-    UsersService,
-};
-use serde_json::{json, Value};
-use std::time::Duration;
+use rustrak::services::{AlertService, AuthTokenService, InvitationService, ProjectService};
+use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -67,53 +60,6 @@ async fn assert_one_field<T: std::fmt::Debug>(
     );
 }
 
-fn create_test_config() -> Config {
-    Config {
-        host: "127.0.0.1".to_string(),
-        port: 0,
-        database: DatabaseConfig {
-            url: "postgres://test:test@localhost/test".to_string(),
-            max_connections: 5,
-            min_connections: 1,
-            acquire_timeout: Duration::from_secs(5),
-            idle_timeout: Duration::from_secs(60),
-            max_lifetime: Duration::from_secs(300),
-        },
-        rate_limit: RateLimitConfig {
-            max_events_per_minute: 1000,
-            max_events_per_hour: 10000,
-            max_events_per_project_per_minute: 500,
-            max_events_per_project_per_hour: 5000,
-        },
-        security: SecurityConfig {
-            ssl_proxy: false,
-            session_secret_key: None,
-        },
-        ingest_dir: None,
-        public_url: None,
-        sourcemap_storage_path: "/tmp/test_sourcemaps".to_string(),
-        sourcemap_cache_bytes: 64 * 1024 * 1024,
-        max_chunk_size_bytes: 10 * 1024 * 1024,
-        session_flush_interval_secs: 30,
-        session_cardinality_cap: 10_000,
-        dashboard: DashboardConfig {
-            dir: "./static".to_string(),
-            enabled: true,
-            url: None,
-        },
-        telemetry: rustrak::config::TelemetryConfig {
-            enabled: false,
-            do_not_track: false,
-        },
-        monitor_tick_interval_secs: 60,
-        uptime: rustrak::config::UptimeConfig {
-            retention_days: 90,
-            max_concurrent_checks: 50,
-        },
-        trace_retention_days: 30,
-    }
-}
-
 async fn seed_project(pool: &DbPool, name: &str, slug: Option<&str>) -> rustrak::models::Project {
     ProjectService::create(
         pool,
@@ -127,25 +73,13 @@ async fn seed_project(pool: &DbPool, name: &str, slug: Option<&str>) -> rustrak:
     .expect("seed project")
 }
 
-async fn seed_user(pool: &DbPool, email: &str, role: UserRole) -> User {
-    UsersService::create_user(
-        pool,
-        &CreateUserRequest {
-            email: email.to_string(),
-            password: "password123".to_string(),
-        },
-        role,
-    )
-    .await
-    .expect("seed user")
-}
-
 async fn seed_channel(pool: &DbPool, name: &str) -> rustrak::models::AlertIntegration {
     AlertService::create_channel(
         pool,
-        CreateNotificationChannel {
+        &Default::default(),
+        CreateAlertIntegration {
             name: name.to_string(),
-            provider_type: ChannelType::Webhook,
+            provider_type: ProviderType::Webhook,
             credentials: json!({ "url": "https://example.com/webhook" }),
             is_enabled: true,
         },
@@ -153,10 +87,6 @@ async fn seed_channel(pool: &DbPool, name: &str) -> rustrak::models::AlertIntegr
     .await
     .expect("seed channel")
 }
-
-// =============================================================================
-// The shape itself
-// =============================================================================
 
 /// Every consumer written before `fields` existed reads a body with exactly
 /// two keys. An unannotated error must keep emitting exactly that.
@@ -384,10 +314,6 @@ async fn create_retrying_a_derived_slug_blames_name() {
     assert_one_field(result, 409, "Conflict", "name", "already_exists").await;
 }
 
-// =============================================================================
-// services/invitation.rs — CreateInvitation body
-// =============================================================================
-
 /// The address already belongs to a user.
 #[actix_web::test]
 async fn inviting_an_existing_user_blames_email() {
@@ -400,6 +326,8 @@ async fn inviting_an_existing_user_blames_email() {
         CreateInvitation {
             email: "taken@example.com".to_string(),
             role: "member".to_string(),
+            send_email: false,
+            ..Default::default()
         },
         admin.id,
     )
@@ -419,6 +347,8 @@ async fn inviting_a_pending_email_blames_email() {
         CreateInvitation {
             email: "pending@example.com".to_string(),
             role: "member".to_string(),
+            send_email: false,
+            ..Default::default()
         },
         admin.id,
     )
@@ -430,6 +360,8 @@ async fn inviting_a_pending_email_blames_email() {
         CreateInvitation {
             email: "pending@example.com".to_string(),
             role: "member".to_string(),
+            send_email: false,
+            ..Default::default()
         },
         admin.id,
     )
@@ -437,11 +369,6 @@ async fn inviting_a_pending_email_blames_email() {
 
     assert_one_field(result, 409, "Conflict", "email", "already_exists").await;
 }
-
-// =============================================================================
-// services/alert.rs — CreateAlertIntegration / UpdateAlertIntegration /
-// CreateAlertRule bodies
-// =============================================================================
 
 /// Creating an integration under a name already in use.
 #[actix_web::test]
@@ -451,9 +378,10 @@ async fn creating_a_duplicate_integration_blames_name() {
 
     let result = AlertService::create_channel(
         &db.pool,
-        CreateNotificationChannel {
+        &Default::default(),
+        CreateAlertIntegration {
             name: "Ops Webhook".to_string(),
-            provider_type: ChannelType::Webhook,
+            provider_type: ProviderType::Webhook,
             credentials: json!({ "url": "https://example.com/other" }),
             is_enabled: true,
         },
@@ -472,6 +400,7 @@ async fn renaming_an_integration_onto_a_taken_name_blames_name() {
 
     let result = AlertService::update_channel(
         &db.pool,
+        &Default::default(),
         target.id,
         UpdateAlertIntegration {
             name: Some("Taken Integration".to_string()),
@@ -482,56 +411,6 @@ async fn renaming_an_integration_onto_a_taken_name_blames_name() {
     .await;
 
     assert_one_field(result, 409, "Conflict", "name", "already_exists").await;
-}
-
-/// A project may hold only one rule per alert type, and `alert_type` is the
-/// body key the form binds to, not `name`.
-#[actix_web::test]
-async fn a_duplicate_alert_rule_blames_alert_type() {
-    let db = TestDb::new().await;
-    let project = seed_project(&db.pool, "Rules Project", None).await;
-    let channel = seed_channel(&db.pool, "Rules Channel").await;
-
-    let rule = |name: &str| CreateAlertRule {
-        name: name.to_string(),
-        alert_type: AlertType::NewIssue,
-        channels: vec![AlertRuleChannelInput {
-            integration_id: channel.id,
-            routing_override: json!({}),
-        }],
-        conditions: json!({}),
-        cooldown_minutes: 0,
-    };
-
-    AlertService::create_rule(&db.pool, project.id, rule("First Rule"))
-        .await
-        .expect("first rule must succeed");
-
-    let result = AlertService::create_rule(&db.pool, project.id, rule("Duplicate Rule")).await;
-
-    assert_one_field(result, 409, "Conflict", "alert_type", "already_exists").await;
-}
-
-// =============================================================================
-// services/project_member.rs — UpsertProjectMember body
-// =============================================================================
-
-/// Downgrading the only project admin. `role` is the input the caller can
-/// change; `remove` (a DELETE, no body) stays deliberately field-less.
-#[actix_web::test]
-async fn downgrading_the_last_project_admin_blames_role() {
-    let db = TestDb::new().await;
-    let project = seed_project(&db.pool, "Members Project", None).await;
-    let user = seed_user(&db.pool, "member@example.com", UserRole::Member).await;
-
-    ProjectMemberService::upsert(&db.pool, project.id, user.id, ProjectRole::Admin)
-        .await
-        .expect("seeding the only project admin must succeed");
-
-    let result =
-        ProjectMemberService::upsert(&db.pool, project.id, user.id, ProjectRole::Editor).await;
-
-    assert_one_field(result, 409, "Conflict", "role", "invalid").await;
 }
 
 // =============================================================================
@@ -553,23 +432,12 @@ async fn demoting_the_last_admin_blames_role() {
     seed_user(&db.pool, "primary@example.com", UserRole::Member).await;
     let last_admin = seed_user(&db.pool, "admin@example.com", UserRole::Admin).await;
 
-    let token = AuthTokenService::create(&db.pool, CreateAuthToken { description: None })
+    let token = AuthTokenService::create(&db.pool, CreateAuthToken::default())
         .await
         .expect("seed admin-equivalent token")
         .token;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(create_test_config()))
-            .wrap(
-                SessionMiddleware::builder(CookieSessionStore::default(), Key::from(&[0u8; 64]))
-                    .cookie_secure(false)
-                    .build(),
-            )
-            .configure(routes::team::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, crate::common::config()).await;
 
     let request = test::TestRequest::patch()
         .uri(&format!("/api/team/{}/role", last_admin.id))
@@ -596,23 +464,12 @@ async fn an_unparseable_global_role_blames_role() {
     let db = TestDb::new().await;
     let target = seed_user(&db.pool, "member@example.com", UserRole::Member).await;
 
-    let token = AuthTokenService::create(&db.pool, CreateAuthToken { description: None })
+    let token = AuthTokenService::create(&db.pool, CreateAuthToken::default())
         .await
         .expect("seed admin-equivalent token")
         .token;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(create_test_config()))
-            .wrap(
-                SessionMiddleware::builder(CookieSessionStore::default(), Key::from(&[0u8; 64]))
-                    .cookie_secure(false)
-                    .build(),
-            )
-            .configure(routes::team::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, crate::common::config()).await;
 
     let request = test::TestRequest::patch()
         .uri(&format!("/api/team/{}/role", target.id))
@@ -630,40 +487,24 @@ async fn an_unparseable_global_role_blames_role() {
     );
 }
 
-// =============================================================================
-// routes/members.rs — UpsertProjectMember body
-// =============================================================================
-
-/// The 400 sibling of `downgrading_the_last_project_admin_blames_role` above:
-/// a project role the enum does not contain, blamed on the same `role` key.
+/// A role id that does not exist, blamed on `role_ids`.
 #[actix_web::test]
-async fn an_unparseable_project_role_blames_role() {
+async fn an_unknown_project_role_blames_role_ids() {
     let db = TestDb::new().await;
     let project = seed_project(&db.pool, "Role Parsing Project", None).await;
     let user = seed_user(&db.pool, "member@example.com", UserRole::Member).await;
 
-    let token = AuthTokenService::create(&db.pool, CreateAuthToken { description: None })
+    let token = AuthTokenService::create(&db.pool, CreateAuthToken::default())
         .await
         .expect("seed admin-equivalent token")
         .token;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(create_test_config()))
-            .wrap(
-                SessionMiddleware::builder(CookieSessionStore::default(), Key::from(&[0u8; 64]))
-                    .cookie_secure(false)
-                    .build(),
-            )
-            .configure(routes::members::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, crate::common::config()).await;
 
     let request = test::TestRequest::put()
         .uri(&format!("/api/projects/{}/members", project.id))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .set_json(json!({ "user_id": user.id, "role": "overlord" }))
+        .set_json(json!({ "user_id": user.id, "role_ids": [999_999] }))
         .to_request();
     let response = test::call_service(&app, request).await;
 
@@ -672,6 +513,6 @@ async fn an_unparseable_project_role_blames_role() {
     assert_eq!(body["error"]["type"], "ValidationError");
     assert_eq!(
         body["error"]["fields"],
-        json!([{ "field": "role", "code": "invalid" }])
+        json!([{ "field": "role_ids", "code": "invalid" }])
     );
 }
