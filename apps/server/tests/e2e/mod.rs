@@ -8,6 +8,8 @@ mod bootstrap_file_test;
 #[cfg(all(feature = "sqlite", unix))]
 mod crash_test;
 #[cfg(feature = "postgres")]
+mod fork_upgrade_test;
+#[cfg(feature = "postgres")]
 mod monitor_locks_test;
 #[cfg(feature = "postgres")]
 mod replay_purge_test;
