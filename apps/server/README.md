@@ -17,7 +17,7 @@ API. `RUSTRAK_DASHBOARD=off` keeps it API-only.
 ## Requirements
 
 - Rust 1.80+
-- No database to run: SQLite is the default. PostgreSQL 16+ is optional, with
+- No database to run: SQLite is the default. PostgreSQL 19 is recommended and optional, with
   `--features postgres` (or the `:postgres` image)
 
 ## Quick Start
@@ -27,6 +27,7 @@ export SESSION_SECRET_KEY="$(openssl rand -hex 32)"
 export CREATE_SUPERUSER="admin@example.com:password123"
 export DATABASE_URL="sqlite://./rustrak.db"
 export SOURCEMAP_STORAGE_PATH="./data/sourcemaps"
+export REPLAY_STORAGE_PATH="./data/replays"
 
 cargo run
 ```
@@ -76,15 +77,17 @@ The database and uploaded source maps live in the `/data` volume. Use the
 | `RUSTRAK_DASHBOARD_DIR` | No | `./static` | Where the compiled dashboard is; skipped when absent |
 | `DASHBOARD_URL` | No | `PUBLIC_URL` | Base of alert links, for a dashboard on another host |
 | `SOURCEMAP_STORAGE_PATH` | No | `/data/sourcemaps` | Where uploaded source maps are stored |
+| `REPLAY_STORAGE_PATH` | No | `/data/replays` | Where session replay recordings are stored |
 | `RUSTRAK_TELEMETRY` | No | `on` | `off` stops the anonymous heartbeat |
 
-The full list is in the [environment reference](https://rustrak.github.io/rustrak/configuration/environment).
+The full list is in the [environment reference](https://rustrak.dev/configuration/environment).
 
 ## API Endpoints
 
 | Endpoint | Method | Auth | Description |
 |----------|--------|------|-------------|
 | `/api/{project_id}/envelope/` | POST | Sentry | Event ingestion |
+| `/api/{project_id}/integration/otlp/v1/traces` | POST | Sentry | OpenTelemetry traces (OTLP over HTTP) |
 | `/api/projects` | GET/POST | Bearer | List/create projects |
 | `/api/projects/{id}` | GET/PATCH/DELETE | Bearer | Project CRUD |
 | `/api/projects/{id}/issues` | GET | Bearer | List issues |
@@ -121,7 +124,7 @@ git add openapi.json
 git commit -m "chore(openapi): update spec"
 ```
 
-The docs site copies the spec at CI build time; `apps/docs/public/openapi.json` is not committed.
+The docs site copies the spec at build time; `apps/docs/public/openapi.json` is not committed.
 
 To run the server with the interactive explorer at `/docs`:
 
@@ -133,4 +136,4 @@ cargo run --features openapi
 
 ## License
 
-GPL-3.0
+AGPL-3.0

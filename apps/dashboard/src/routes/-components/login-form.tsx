@@ -1,23 +1,19 @@
-import { zodResolver } from '@hookform/resolvers/zod';
-import type { RustrakError, SsoConfig } from '@rustrak/client';
-import { Eye, EyeOff } from 'lucide-react';
-import { useState, useTransition } from 'react';
-import { useForm } from 'react-hook-form';
-import { useTranslations } from 'use-intl';
-import { z } from 'zod';
-import { login, startSso } from '@/features/user/api/mutations';
-import { SERVER_ERROR_PATH } from '@/shared/lib/form-errors';
-import { Button } from '@/shared/ui/components/shadcn/button';
+import type { RustrakError, SsoConfigResponse } from '@rustrak/client';
 import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-  FormRootError,
-} from '@/shared/ui/components/shadcn/form';
-import { Input } from '@/shared/ui/components/shadcn/input';
+  Button,
+  ConcealIcon,
+  InputAction,
+  RevealIcon,
+  Separator,
+  Text,
+} from '@rustrak/ui';
+import { useMutation } from '@tanstack/react-query';
+import { useState } from 'react';
+import { z } from 'zod';
+import { userMutations } from '@/features/user/api/mutations';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { setServerErrors } from '@/shared/lib/form-errors';
+import { revalidateLogic, useAppForm } from '@/shared/ui/components/app-form';
 import { useRouter } from '@/shared/ui/hooks/use-router';
 
 type LoginFormData = {
@@ -38,6 +34,10 @@ function loginFailureMessage(error: RustrakError, t: LoginTranslator): string {
   switch (error.kind) {
     case 'network':
       return t('form.failureNetwork');
+    case 'forbidden':
+      // The only 403 this form can get is the SSO-only switch: the account
+      // exists but may not sign in with a password.
+      return t('form.passwordLoginDisallowed');
     case 'rate_limited':
       // `retryAfter` is reachable only on this arm, which is what branching on
       // the client's own union buys over a flattened domain enum.
@@ -51,6 +51,44 @@ function loginFailureMessage(error: RustrakError, t: LoginTranslator): string {
   }
 }
 
+/** Still busy once it succeeded: the browser is on its way out. */
+function stillBusy(mutation: { isPending: boolean; isSuccess: boolean }) {
+  return mutation.isPending || mutation.isSuccess;
+}
+
+/** Where a failed sign-in is shown on the form, and what it says. */
+function loginFailure(
+  error: RustrakError,
+  t: LoginTranslator,
+): { form?: string; fields?: Record<string, string> } {
+  if (error.kind === 'unauthenticated') {
+    // **This form deliberately gets no per-field errors, and that is not an
+    // oversight the field-error work should "fix".**
+    //
+    // Every other form in the app now reads `error.fields` and marks the
+    // input the server named. Login must not, because here the server's
+    // answer is itself the secret. "This email exists but the password is
+    // wrong" is user enumeration: it turns the login page into an oracle
+    // that confirms whether an address has an account, which is the first
+    // step of a credential-stuffing run and, on a self-hosted instance, of
+    // working out who the team is.
+    //
+    // So all three real outcomes -- unknown address, wrong password,
+    // disabled account -- collapse into this one sentence, and it is
+    // attached to `password` only so it lands next to the field the user
+    // will retype. The server helps by making them indistinguishable
+    // upstream too: it checks `is_active` *before* verifying the password,
+    // so a distinct "account disabled" answer would leak the same fact.
+    return { fields: { password: t('form.invalidCredentials') } };
+  }
+
+  // Not a verdict on the credentials, so it does not go on a credential
+  // field. "An unexpected error occurred" under the password box, when the
+  // API is simply down, sends the user off to retype a password that was
+  // right all along.
+  return { form: loginFailureMessage(error, t) };
+}
+
 function formatWait(seconds: number, t: LoginTranslator): string {
   if (seconds < 60) return t('form.waitSeconds', { count: seconds });
   const minutes = Math.round(seconds / 60);
@@ -59,228 +97,334 @@ function formatWait(seconds: number, t: LoginTranslator): string {
   return t('form.waitHours', { count: hours });
 }
 
+/**
+ * The note shown when the operator turned password sign-in off, and the one
+ * generic way back to the form: the account that may still use a password is
+ * the first one, and naming it would publish which account that is.
+ */
+function PasswordLoginDisabled({
+  provider,
+  revealed,
+  onReveal,
+}: {
+  provider: string;
+  revealed: boolean;
+  onReveal: () => void;
+}) {
+  const t = useTranslations('auth');
+
+  return (
+    <>
+      <Text render={<p />} tone="muted">
+        {t('form.passwordLoginDisabled', { provider })}
+      </Text>
+      {!revealed && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="lg"
+          className="w-full"
+          onClick={onReveal}
+        >
+          {t('form.usePassword')}
+        </Button>
+      )}
+    </>
+  );
+}
+
+/**
+ * The second step of a password login for an account with two-factor
+ * sign-in: a code from the authenticator app, or a recovery code. The server
+ * keeps the pending sign-in for five minutes; after that every code is
+ * refused and "Back" starts over.
+ */
+function TwoFactorStep({ onBack }: { onBack: () => void }) {
+  const t = useTranslations('auth');
+  const router = useRouter();
+  const complete = useMutation(userMutations.completeTwoFactorLogin());
+  const isPending = stillBusy(complete);
+
+  const form = useAppForm({
+    defaultValues: { code: '' },
+    validationLogic: revalidateLogic(),
+    validators: {
+      onDynamic: z.object({
+        code: z.string().trim().min(1, t('twoFactor.codeRequired')),
+      }),
+    },
+    onSubmit: ({ value }) => {
+      if (isPending) return;
+      complete.mutate(value.code.trim(), {
+        onSuccess: () => router.push('/'),
+        onError: ({ error }) =>
+          setServerErrors(
+            form,
+            error.kind === 'unauthenticated'
+              ? { fields: { code: t('twoFactor.invalidCode') } }
+              : { form: loginFailureMessage(error, t) },
+          ),
+      });
+    },
+  });
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-1">
+        <h1 className="text-fg text-page-title">{t('twoFactor.title')}</h1>
+        <Text render={<p />} tone="muted">
+          {t('twoFactor.subtitle')}
+        </Text>
+      </div>
+
+      <form.AppForm>
+        <form.Form className="flex flex-col gap-4">
+          <form.AppField name="code">
+            {(field) => (
+              <field.TextField
+                label={t('twoFactor.codeLabel')}
+                placeholder="123456"
+                autoComplete="one-time-code"
+                autoFocus
+                disabled={isPending}
+              />
+            )}
+          </form.AppField>
+
+          <Text variant="hint" tone="muted" render={<p />}>
+            {t('twoFactor.recoveryHint')}
+          </Text>
+
+          <form.RootError />
+
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            className="mt-2 w-full"
+            loading={isPending}
+            disabled={isPending}
+          >
+            {isPending ? t('twoFactor.verifying') : t('twoFactor.verify')}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="lg"
+            className="w-full"
+            disabled={isPending}
+            onClick={onBack}
+          >
+            {t('twoFactor.back')}
+          </Button>
+        </form.Form>
+      </form.AppForm>
+    </div>
+  );
+}
+
 export function LoginForm({
   ssoConfig,
   ssoFailed,
+  codeStep,
 }: {
-  ssoConfig: SsoConfig | null;
+  ssoConfig: SsoConfigResponse | null;
   ssoFailed: boolean;
+  /** An SSO login is waiting for the account's two-factor code. */
+  codeStep: boolean;
+}) {
+  const router = useRouter();
+  const [awaitingCode, setAwaitingCode] = useState(false);
+
+  if (awaitingCode || codeStep) {
+    return (
+      <TwoFactorStep
+        onBack={() => {
+          setAwaitingCode(false);
+          if (codeStep) router.push('/login');
+        }}
+      />
+    );
+  }
+  // Unmounted while the code step shows, so "Back" finds it empty again.
+  return (
+    <PasswordStep
+      ssoConfig={ssoConfig}
+      ssoFailed={ssoFailed}
+      onCodeRequired={() => setAwaitingCode(true)}
+    />
+  );
+}
+
+function PasswordStep({
+  ssoConfig,
+  ssoFailed,
+  onCodeRequired,
+}: {
+  ssoConfig: SsoConfigResponse | null;
+  ssoFailed: boolean;
+  onCodeRequired: () => void;
 }) {
   const t = useTranslations('auth');
   const router = useRouter();
-  const [isPending, startTransition] = useTransition();
-  const [isSsoPending, startSsoTransition] = useTransition();
+  const login = useMutation(userMutations.login());
+  const sso = useMutation(userMutations.startSso());
+  const isPending = stillBusy(login);
+  const isSsoPending = stillBusy(sso);
+  const busy = isPending || isSsoPending;
   const [showPassword, setShowPassword] = useState(false);
   // Not `useState(ssoFailed)`: a callback failure arrives as `?error=sso`, so
   // the prop is the source of truth and copying it into state would freeze it
   // at the value the first render saw. These two flags only record what the
   // reader did about it -- retried, or hit a failure while starting.
   const [ssoErrorDismissed, setSsoErrorDismissed] = useState(false);
-  const [ssoStartFailed, setSsoStartFailed] = useState(false);
-  const hasSsoError = ssoStartFailed || (ssoFailed && !ssoErrorDismissed);
+  const hasSsoError = sso.isError || (ssoFailed && !ssoErrorDismissed);
+  // A failed or absent config lookup means the login page is all we have, so
+  // the password form stays; the server decides whether it is allowed.
+  const passwordLoginEnabled = ssoConfig?.password_login_enabled ?? true;
+  // The switch hides the form for everyone, but the first account can still
+  // sign in with its password as a break-glass when the provider is down. That
+  // account cannot be named here without publishing which one it is, so the
+  // recovery is one generic link, and the server rejects everyone else.
+  const [passwordFormRevealed, setPasswordFormRevealed] = useState(false);
+  const passwordFormVisible = passwordLoginEnabled || passwordFormRevealed;
+  const providerName = ssoConfig?.provider_name ?? 'SSO';
 
   const loginSchema = z.object({
     email: z.email(t('form.emailInvalid')),
     password: z.string().min(1, t('form.passwordRequired')),
   });
 
-  const form = useForm<LoginFormData>({
-    resolver: zodResolver(loginSchema),
-    defaultValues: {
-      email: '',
-      password: '',
+  const form = useAppForm({
+    defaultValues: { email: '', password: '' } as LoginFormData,
+    validationLogic: revalidateLogic(),
+    validators: { onDynamic: loginSchema },
+    onSubmit: ({ value }) => {
+      if (busy) return;
+
+      login.mutate(value, {
+        onSuccess: ({ twoFactorRequired }) => {
+          if (twoFactorRequired) onCodeRequired();
+          else router.push('/');
+        },
+        onError: ({ error }) => setServerErrors(form, loginFailure(error, t)),
+      });
     },
   });
 
-  const onSubmit = (data: LoginFormData) => {
-    if (isPending || isSsoPending) return;
-
-    form.clearErrors();
-
-    startTransition(async () => {
-      const result = await login(data);
-
-      if (result.success) {
-        router.push('/');
-        return;
-      }
-
-      if (result.error.kind === 'unauthenticated') {
-        // **This form deliberately gets no per-field errors, and that is not an
-        // oversight the field-error work should "fix".**
-        //
-        // Every other form in the app now reads `error.fields` and marks the
-        // input the server named. Login must not, because here the server's
-        // answer is itself the secret. "This email exists but the password is
-        // wrong" is user enumeration: it turns the login page into an oracle
-        // that confirms whether an address has an account, which is the first
-        // step of a credential-stuffing run and, on a self-hosted instance, of
-        // working out who the team is.
-        //
-        // So all three real outcomes -- unknown address, wrong password,
-        // disabled account -- collapse into this one sentence, and it is
-        // attached to `password` only so it lands next to the field the user
-        // will retype. The server helps by making them indistinguishable
-        // upstream too: it checks `is_active` *before* verifying the password,
-        // so a distinct "account disabled" answer would leak the same fact.
-        form.setError('password', {
-          type: 'server',
-          message: t('form.invalidCredentials'),
-        });
-        return;
-      }
-
-      // Not a verdict on the credentials, so it does not go on a credential
-      // field. "An unexpected error occurred" under the password box, when the
-      // API is simply down, sends the user off to retype a password that was
-      // right all along.
-      //
-      // The path is imported rather than written out: `FormRootError` reads
-      // the same key, so a literal here would be a third copy of a constant
-      // nothing checks.
-      form.setError(SERVER_ERROR_PATH, {
-        type: 'server',
-        message: loginFailureMessage(result.error, t),
-      });
-    });
-  };
-
   const onSsoLogin = () => {
     setSsoErrorDismissed(true);
-    setSsoStartFailed(false);
-    startSsoTransition(async () => {
-      const result = await startSso();
-      if (!result.success) {
-        setSsoStartFailed(true);
-        return;
-      }
-
-      window.location.assign(result.data);
+    sso.mutate(undefined, {
+      onSuccess: (url) => window.location.assign(url),
     });
   };
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-2">
-        <h1 className="text-3xl font-bold tracking-tight">{t('form.title')}</h1>
-        <p className="text-muted-foreground">{t('form.subtitle')}</p>
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-1">
+        <h1 className="text-fg text-page-title">{t('form.title')}</h1>
+        <Text render={<p />} tone="muted">
+          {t('form.subtitle')}
+        </Text>
       </div>
 
       {ssoConfig?.enabled && (
         <>
-          <div className="space-y-2">
+          <div className="flex flex-col gap-2">
             <Button
               type="button"
-              variant="outline"
-              className="w-full font-extrabold uppercase tracking-widest text-xs py-6"
-              disabled={isSsoPending || isPending}
+              size="lg"
+              className="w-full"
+              loading={isSsoPending}
+              disabled={busy}
               onClick={onSsoLogin}
             >
               {isSsoPending
                 ? t('form.ssoRedirecting')
-                : t('form.continueWithSso', {
-                    provider: ssoConfig.provider_name ?? 'SSO',
-                  })}
+                : t('form.continueWithSso', { provider: providerName })}
             </Button>
             {hasSsoError && (
-              <p className="text-sm font-medium text-destructive" role="alert">
+              <Text variant="hint" tone="error" render={<p role="alert" />}>
                 {t('form.ssoFailure')}
-              </p>
+              </Text>
             )}
           </div>
 
-          <div className="flex items-center gap-3" aria-hidden="true">
-            <div className="h-px flex-1 bg-border" />
-            <span className="text-xs uppercase tracking-widest text-muted-foreground">
-              {t('form.or')}
-            </span>
-            <div className="h-px flex-1 bg-border" />
-          </div>
+          {passwordFormVisible && (
+            <div className="flex items-center gap-3" aria-hidden="true">
+              <Separator className="flex-1" />
+              <Text variant="meta" tone="subtle">
+                {t('form.or')}
+              </Text>
+              <Separator className="flex-1" />
+            </div>
+          )}
         </>
       )}
 
-      <Form {...form}>
-        <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-          <FormField
-            control={form.control}
-            name="email"
-            render={({ field }) => (
-              <FormItem className="space-y-2">
-                <FormLabel className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
-                  {t('form.emailLabel')}
-                </FormLabel>
-                <FormControl>
-                  <Input
-                    type="email"
-                    placeholder={t('form.emailPlaceholder')}
-                    autoComplete="email"
-                    disabled={isPending || isSsoPending}
-                    className="bg-background border-border px-4 py-3.5 text-sm placeholder:text-muted-foreground/30"
-                    {...field}
-                  />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
+      {!passwordLoginEnabled && (
+        <PasswordLoginDisabled
+          provider={providerName}
+          revealed={passwordFormRevealed}
+          onReveal={() => setPasswordFormRevealed(true)}
+        />
+      )}
 
-          <FormField
-            control={form.control}
-            name="password"
-            render={({ field }) => (
-              <FormItem className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <FormLabel className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
-                    {t('form.passwordLabel')}
-                  </FormLabel>
-                </div>
-                <FormControl>
-                  <div className="relative">
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      placeholder={t('form.passwordPlaceholder')}
-                      autoComplete="current-password"
-                      disabled={isPending || isSsoPending}
-                      className="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-4 py-3.5 pr-10 text-sm shadow-xs outline-none placeholder:text-muted-foreground/30 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
-                      {...field}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      disabled={isPending || isSsoPending}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+      {passwordFormVisible && (
+        <form.AppForm>
+          <form.Form className="flex flex-col gap-4">
+            <form.AppField name="email">
+              {(field) => (
+                <field.TextField
+                  label={t('form.emailLabel')}
+                  type="email"
+                  placeholder={t('form.emailPlaceholder')}
+                  autoComplete="email"
+                  autoFocus
+                  disabled={busy}
+                />
+              )}
+            </form.AppField>
+
+            <form.AppField name="password">
+              {(field) => (
+                <field.TextField
+                  label={t('form.passwordLabel')}
+                  type={showPassword ? 'text' : 'password'}
+                  placeholder={t('form.passwordPlaceholder')}
+                  autoComplete="current-password"
+                  disabled={busy}
+                  action={
+                    <InputAction
+                      icon={showPassword ? ConcealIcon : RevealIcon}
                       tabIndex={-1}
+                      onClick={() => setShowPassword((prev) => !prev)}
                       aria-label={
                         showPassword
                           ? t('form.hidePassword')
                           : t('form.showPassword')
                       }
-                    >
-                      {showPassword ? (
-                        <EyeOff className="size-4" />
-                      ) : (
-                        <Eye className="size-4" />
-                      )}
-                    </button>
-                  </div>
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
+                    />
+                  }
+                />
+              )}
+            </form.AppField>
 
-          {/* Where an outage lands, kept off the credential fields. */}
-          <FormRootError />
+            <form.RootError />
 
-          <Button
-            type="submit"
-            className="w-full font-extrabold uppercase tracking-widest text-xs py-6 mt-2"
-            disabled={isPending || isSsoPending}
-          >
-            {isPending ? t('form.signingIn') : t('form.login')}
-          </Button>
-        </form>
-      </Form>
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              className="mt-2 w-full"
+              loading={isPending}
+              disabled={busy}
+            >
+              {isPending ? t('form.signingIn') : t('form.login')}
+            </Button>
+          </form.Form>
+        </form.AppForm>
+      )}
     </div>
   );
 }

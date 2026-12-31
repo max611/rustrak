@@ -1,38 +1,70 @@
+import { SettingSection, SettingsHeader, Skeleton } from '@rustrak/ui';
+import { useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { useTranslations } from 'use-intl';
-import { getProject } from '@/features/project/api/queries';
+import { projectQueries } from '@/features/project/api/queries';
 import { ClientKeysSettings } from '@/features/project/ui/components/client-keys-settings';
-import { translator } from '@/shared/i18n/intl';
-import { LoadFailure } from '@/shared/ui/components/load-failure';
+import { ForwardSettings } from '@/features/project/ui/components/forward-settings';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { NotAuthorized } from '@/shared/ui/components/not-authorized';
+import { PageLoading } from '@/shared/ui/components/page-loading';
+import { usePermissions } from '@/shared/ui/hooks/use-permissions';
 
 export const Route = createFileRoute(
   '/_authenticated/projects/$id/settings/client-keys',
 )({
-  head: () => ({
-    meta: [{ title: translator('settings')('clientKeys.meta.title') }],
-  }),
-  loader: ({ params }) => getProject(Number.parseInt(params.id, 10)),
+  pendingComponent: ClientKeysLoading,
   component: ClientKeysPage,
 });
 
 function ClientKeysPage() {
   const t = useTranslations('settings');
-  const project = Route.useLoaderData();
-
-  if (!project.success) {
-    return <LoadFailure error={project.error} title={t('loadProjectFailed')} />;
-  }
+  const { id } = Route.useParams();
+  // Started by the project layout's loader.
+  const { data: project } = useSuspenseQuery(projectQueries.detail(id));
+  const permissions = usePermissions();
+  const canRead = permissions.can('client-keys', 'read', project.id);
 
   return (
     <>
-      <div className="mb-6 md:mb-8">
-        <h1 className="text-xl font-extrabold tracking-tight md:text-2xl">
-          {t('clientKeys.title')}
-        </h1>
-        <p className="mt-1 text-muted-foreground">{t('clientKeys.subtitle')}</p>
-      </div>
+      <title>{t('clientKeys.meta.title')}</title>
+      <SettingsHeader
+        title={t('clientKeys.title')}
+        description={t('clientKeys.subtitle')}
+      />
 
-      <ClientKeysSettings project={project.data} />
+      {canRead && project.dsn ? (
+        <>
+          <ClientKeysSettings project={project} dsn={project.dsn} />
+          <ForwardSettings
+            project={project}
+            readOnly={!permissions.can('project', 'update', project.id)}
+          />
+        </>
+      ) : (
+        <NotAuthorized />
+      )}
     </>
+  );
+}
+
+function ClientKeysLoading() {
+  const t = useTranslations('settings');
+  const tProjects = useTranslations('projects');
+  return (
+    <PageLoading>
+      <title>{t('clientKeys.meta.title')}</title>
+      <SettingsHeader
+        title={t('clientKeys.title')}
+        description={t('clientKeys.subtitle')}
+      />
+      <SettingSection
+        title={tProjects('clientKeys.dsn')}
+        description={tProjects('clientKeys.dsnDescription')}
+      >
+        <div className="px-5 py-3">
+          <Skeleton className="h-8 w-full rounded-lg" />
+        </div>
+      </SettingSection>
+    </PageLoading>
   );
 }

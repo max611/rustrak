@@ -1,8 +1,8 @@
 {
   "name": "@rustrak/client",
-  "version": "0.16.4",
+  "version": "0.42.0",
   "description": "Type-safe TypeScript client for the Rustrak self-hosted error tracking API",
-  "homepage": "https://rustrak.github.io/rustrak/sdks/client",
+  "homepage": "https://rustrak.dev/sdks/client",
   "repository": {
     "type": "git",
     "url": "https://github.com/rustrak/rustrak.git",
@@ -16,26 +16,29 @@
   },
   "type": "module",
   "main": "./dist/index.cjs",
-  "module": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.cts",
+  "sideEffects": false,
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
+      "import": "./dist/index.mjs",
       "require": "./dist/index.cjs"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "README.md"
   ],
   "scripts": {
-    "build": "tsup",
-    "dev": "tsup --watch",
+    "build": "tsdown",
+    "generate": "openapi-ts && node scripts/generate.ts",
+    "generate:check": "export RUSTRAK_CLIENT_OUT=node_modules/.cache/generated-check && openapi-ts && node scripts/generate.ts --check && diff -r $RUSTRAK_CLIENT_OUT src/generated",
     "test": "vitest run",
-    "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "check-types": "tsc --noEmit",
+    "lint": "biome check .",
+    "format:check": "biome format .",
     "clean": "rm -rf dist"
   },
   "keywords": [
@@ -50,20 +53,20 @@
     "observability"
   ],
   "author": "AbianS",
-  "license": "GPL-3.0",
+  "license": "MIT",
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
-    "ky": "2.2.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "26.6.5",
-    "@vitest/coverage-v8": "5.0.4",
-    "msw": "3.0.3",
-    "tsup": "8.5.1",
+    "@hey-api/openapi-ts": "0.99.0",
+    "@types/node": "26.6.12",
+    "@vitest/coverage-v8": "5.1.2",
+    "msw": "3.0.12",
+    "tsdown": "0.23.11",
     "typescript": "6.0.3",
-    "vitest": "5.0.4"
+    "vitest": "5.1.2"
   }
 }

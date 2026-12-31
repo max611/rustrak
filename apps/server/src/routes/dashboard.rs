@@ -37,12 +37,10 @@
 
 use actix_files::Files;
 use actix_web::body::BoxBody;
-use actix_web::dev::{fn_service, ServiceRequest, ServiceResponse};
-use actix_web::http::header::{
-    CacheControl, CacheDirective, ETag, EntityTag, IfNoneMatch, CONTENT_TYPE,
-};
+use actix_web::dev::{ServiceRequest, ServiceResponse, fn_service};
+use actix_web::http::header::{CONTENT_TYPE, CacheControl, CacheDirective};
 use actix_web::middleware::DefaultHeaders;
-use actix_web::{web, Error, HttpMessage, HttpRequest, HttpResponse, ResponseError};
+use actix_web::{Error, HttpResponse, ResponseError, web};
 use bytes::Bytes;
 use std::path::{Path, PathBuf};
 
@@ -55,7 +53,18 @@ use crate::error::AppError;
 /// not a handler claimed it. The dashboard's Vite proxy keeps the same list in
 /// `apps/dashboard/vite.config.ts`, so that development routes requests the
 /// same way production does; the two must not drift.
-pub const API_PREFIXES: [&str; 6] = ["/api", "/auth", "/health", "/docs", "/api-docs", "/metrics"];
+pub const API_PREFIXES: [&str; 9] = [
+    "/api",
+    "/auth",
+    "/health",
+    "/docs",
+    "/api-docs",
+    "/metrics",
+    "/mcp",
+    "/.well-known",
+    // What plugins hand out to anyone: a tracker script a website loads.
+    "/public",
+];
 
 /// How long a hashed asset may be cached: one year, the maximum HTTP defines
 /// as meaningful.
@@ -75,8 +84,6 @@ pub struct Dashboard {
     /// that cannot change while the process lives. `Bytes` clones by
     /// refcount, so handing it out costs nothing.
     shell: Bytes,
-    /// The shell's identity, for revalidation. See [`Dashboard::shell_response`].
-    etag: EntityTag,
 }
 
 impl Dashboard {
@@ -100,11 +107,7 @@ impl Dashboard {
         // request rather than at the time it started.
         let root = root.canonicalize().ok()?;
         let shell = Bytes::from(std::fs::read(&index).ok()?);
-        let etag = EntityTag::new_weak(hex::encode(
-            &<sha2::Sha256 as sha2::Digest>::digest(&shell)[..8],
-        ));
-
-        Some(Self { root, shell, etag })
+        Some(Self { root, shell })
     }
 
     /// The dashboard the configuration describes, if it is to be served.
@@ -118,6 +121,19 @@ impl Dashboard {
         Self::detect(&config.dir)
     }
 
+    /// The same dashboard, opened under `base` (`/rustrak`) instead of `/`.
+    ///
+    /// The build is made for the root, and its shell is the only file that
+    /// names others by an absolute path: the bundles find their chunks, fonts
+    /// and images relative to themselves. So the shell's own attributes get
+    /// the prefix, once, at startup. One of them is the `rustrak-base` meta
+    /// tag, where the application reads it.
+    pub fn under(mut self, base: &str) -> Self {
+        let shell = String::from_utf8_lossy(&self.shell).replace("=\"/", &format!("=\"{base}/"));
+        self.shell = Bytes::from(shell);
+        self
+    }
+
     /// Where the build was found. Logged at startup so an operator can see
     /// which directory the server actually picked up.
     pub fn root(&self) -> &Path {
@@ -126,35 +142,24 @@ impl Dashboard {
 
     /// The application shell.
     ///
-    /// `no-cache` is not `no-store`: the browser may keep it, it just may not
-    /// use it without asking. It has to ask, because the shell names the
-    /// hashed bundles and a cached copy keeps pointing at chunks a deploy has
-    /// already removed. The ETag is what makes that cheap -- a navigation
-    /// after the first costs a 304 and no body.
-    fn shell_response(&self, req: &HttpRequest) -> HttpResponse {
-        let unchanged = req
-            .get_header::<IfNoneMatch>()
-            .is_some_and(|if_none_match| match if_none_match {
-                IfNoneMatch::Any => true,
-                IfNoneMatch::Items(tags) => tags.iter().any(|tag| tag.weak_eq(&self.etag)),
-            });
-
-        let mut builder = if unchanged {
-            HttpResponse::NotModified()
-        } else {
-            HttpResponse::Ok()
-        };
-
-        builder
+    /// `no-store`, as Django's `never_cache` (which Sentry's pages use) also
+    /// sends. Never reused from a cache, because the shell names the hashed
+    /// bundles and a cached copy keeps pointing at chunks a deploy has
+    /// already removed. And never stored, because a page that may be stored
+    /// is kept whole in the browser's back/forward cache: Back after a logout
+    /// showed the signed-in page with its data still in memory. Nothing is
+    /// stored, so there is no ETag to revalidate against; the shell is a few
+    /// hundred bytes.
+    fn shell_response(&self) -> HttpResponse {
+        HttpResponse::Ok()
             .insert_header((CONTENT_TYPE, "text/html; charset=utf-8"))
-            .insert_header(ETag(self.etag.clone()))
-            .insert_header(CacheControl(vec![CacheDirective::NoCache]));
-
-        if unchanged {
-            builder.finish()
-        } else {
-            builder.body(self.shell.clone())
-        }
+            .insert_header(CacheControl(vec![CacheDirective::NoStore]))
+            // No page of the dashboard may be framed: `/oauth/authorize` is a
+            // consent screen, and inside another site's frame one disguised
+            // click would connect an attacker's client to the account.
+            .insert_header(("X-Frame-Options", "DENY"))
+            .insert_header(("Content-Security-Policy", "frame-ancestors 'none'"))
+            .body(self.shell.clone())
     }
 
     /// The service configuration. Register it **last**: it ends in a catch-all,
@@ -176,7 +181,10 @@ impl Dashboard {
                         CacheDirective::MaxAge(ONE_YEAR),
                         CacheDirective::Extension("immutable".to_owned(), None),
                     ])))
-                    .service(Files::new("", &assets).prefer_utf8(true)),
+                    // The build writes `.br` and `.gz` beside each asset at
+                    // the highest levels: served as they are, smaller than
+                    // `Compress` makes them and with no CPU spent per request.
+                    .service(Files::new("", &assets).prefer_utf8(true).try_compressed()),
             );
 
             // The root, claimed before the catch-all.
@@ -187,15 +195,23 @@ impl Dashboard {
             // keeps every shell response coming from one place, headers
             // included; `index_file` would have served it from a second.
             let root_shell = shell.clone();
-            let serve_shell = move |req: HttpRequest| {
+            let serve_shell = move || {
                 let dashboard = root_shell.clone();
-                async move { dashboard.shell_response(&req) }
+                async move { dashboard.shell_response() }
             };
             cfg.service(
                 web::resource("/")
                     .route(web::get().to(serve_shell.clone()))
                     .route(web::head().to(serve_shell)),
             );
+
+            // An API path no handler claimed is a JSON 404 whatever its method:
+            // `Files` would answer anything but GET/HEAD with its own 405.
+            for prefix in API_PREFIXES {
+                cfg.service(web::scope(prefix).default_service(fn_service(
+                    |req: ServiceRequest| async move { Ok(not_found(req)) },
+                )));
+            }
 
             // Everything else.
             cfg.service(
@@ -210,34 +226,28 @@ impl Dashboard {
     }
 }
 
-/// The fallback: the shell for a client route, a JSON 404 for anything the API
-/// owns.
+fn not_found(req: ServiceRequest) -> ServiceResponse<BoxBody> {
+    let (http_req, _payload) = req.into_parts();
+    let response = AppError::NotFound(http_req.path().to_string()).error_response();
+    ServiceResponse::new(http_req, response)
+}
+
+/// The fallback: the shell for a client route.
 fn shell_or_not_found(
     req: ServiceRequest,
     dashboard: Dashboard,
 ) -> Result<ServiceResponse<BoxBody>, Error> {
-    let (http_req, _payload) = req.into_parts();
-    let path = http_req.path();
-
-    let api_path = API_PREFIXES.iter().any(|prefix| {
-        // Prefix *segments*, not string prefixes: `/api` and `/api/x` are the
-        // API's, `/apidocs-for-humans` is a client route the dashboard may
-        // legitimately own one day.
-        path == *prefix || path.starts_with(&format!("{prefix}/"))
-    });
-
     // A miss under `/assets` is a missing build artifact, never a client
     // route. Answering it with the shell hands the browser HTML under a `.js`
     // URL, and the syntax error that follows names the bundle rather than the
     // deploy that dropped it.
-    let missing_asset = path == "/assets" || path.starts_with("/assets/");
-
-    if api_path || missing_asset {
-        let response = AppError::NotFound(path.to_string()).error_response();
-        return Ok(ServiceResponse::new(http_req, response));
+    let path = req.path();
+    if path == "/assets" || path.starts_with("/assets/") {
+        return Ok(not_found(req));
     }
 
-    let response = dashboard.shell_response(&http_req);
+    let (http_req, _payload) = req.into_parts();
+    let response = dashboard.shell_response();
 
     Ok(ServiceResponse::new(http_req, response))
 }

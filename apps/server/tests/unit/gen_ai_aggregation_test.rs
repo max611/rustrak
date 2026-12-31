@@ -1,11 +1,11 @@
 //! Unit tests for the AI Agent Monitoring aggregation queries
-//! (story-ai-agent-monitoring.md, GH #180) — powers the 7 dashboard widgets.
+//! — powers the 7 dashboard widgets.
 
 use chrono::Utc;
-use rustrak::digest::processors::{Processor, ProcessorCtx, SpanProcessor};
+use rustrak::digest::processors::{ProcessorCtx, SpanProcessor};
 use rustrak::models::CreateProject;
-use rustrak::services::span::{SpanFilters, SpanService};
 use rustrak::services::ProjectService;
+use rustrak::services::span::{SpanFilters, SpanService};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -18,6 +18,8 @@ fn ctx(pool: &rustrak::db::DbPool, project_id: i32) -> ProcessorCtx {
         event_id: Uuid::nil(),
         ingested_at: Utc::now(),
         remote_addr: None,
+        keep_ai_spans: true,
+        scrub: Default::default(),
     }
 }
 
@@ -28,10 +30,6 @@ async fn store_span(pool: &rustrak::db::DbPool, project_id: i32, payload: serde_
         .await
         .unwrap();
 }
-
-// =============================================================================
-// SpanFilters::operation_type
-// =============================================================================
 
 #[tokio::test]
 async fn test_list_spans_filters_by_operation_type() {
@@ -79,10 +77,6 @@ async fn test_list_spans_filters_by_operation_type() {
     assert_eq!(total, 1);
     assert_eq!(list[0].span_id.as_deref(), Some("aaaaaaaaaaaaaaaa"));
 }
-
-// =============================================================================
-// Breakdown widgets: LLM Calls by Model / Tokens Used by Model / Tool Calls by Tool
-// =============================================================================
 
 #[tokio::test]
 async fn test_llm_calls_by_model_counts_and_orders_by_frequency() {
@@ -241,10 +235,6 @@ async fn test_tool_calls_by_tool_counts() {
     assert_eq!(rows[0].value, 2.0);
 }
 
-// =============================================================================
-// Time-series widgets: Agent Runs / Duration avg+p95
-// =============================================================================
-
 #[tokio::test]
 async fn test_agent_runs_timeseries_counts_agent_spans() {
     let db = TestDb::new().await;
@@ -337,10 +327,6 @@ async fn test_agent_duration_timeseries_computes_avg_and_p95() {
     );
 }
 
-// =============================================================================
-// Traces table
-// =============================================================================
-
 #[tokio::test]
 async fn test_agent_traces_aggregates_per_trace_id() {
     let db = TestDb::new().await;
@@ -398,10 +384,17 @@ async fn test_agent_traces_aggregates_per_trace_id() {
     )
     .await;
 
-    let (traces, total) =
-        SpanService::agent_traces(&db.pool, project.id, 1, 20, None, &Default::default())
-            .await
-            .unwrap();
+    let (traces, total) = SpanService::agent_traces(
+        &db.pool,
+        project.id,
+        1,
+        20,
+        None,
+        &Default::default(),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(total, 1, "one distinct trace_id with AI spans");
     assert_eq!(traces.len(), 1);
@@ -462,10 +455,17 @@ async fn test_agent_traces_lists_every_agent_in_a_handoff_trace() {
     )
     .await;
 
-    let (traces, _) =
-        SpanService::agent_traces(&db.pool, project.id, 1, 20, None, &Default::default())
-            .await
-            .unwrap();
+    let (traces, _) = SpanService::agent_traces(
+        &db.pool,
+        project.id,
+        1,
+        20,
+        None,
+        &Default::default(),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(traces.len(), 1);
     assert_eq!(
@@ -540,10 +540,17 @@ async fn test_agent_traces_excludes_agent_span_usage_from_token_sum() {
     )
     .await;
 
-    let (traces, _) =
-        SpanService::agent_traces(&db.pool, project.id, 1, 20, None, &Default::default())
-            .await
-            .unwrap();
+    let (traces, _) = SpanService::agent_traces(
+        &db.pool,
+        project.id,
+        1,
+        20,
+        None,
+        &Default::default(),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(traces.len(), 1);
     assert_eq!(
@@ -614,10 +621,17 @@ async fn test_agent_traces_does_not_double_count_root_span_rollup_totals() {
     )
     .await;
 
-    let (traces, _) =
-        SpanService::agent_traces(&db.pool, project.id, 1, 20, None, &Default::default())
-            .await
-            .unwrap();
+    let (traces, _) = SpanService::agent_traces(
+        &db.pool,
+        project.id,
+        1,
+        20,
+        None,
+        &Default::default(),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(traces.len(), 1);
     assert_eq!(
@@ -664,10 +678,17 @@ async fn test_agent_traces_reports_zero_tokens_for_root_only_trace() {
     )
     .await;
 
-    let (traces, _) =
-        SpanService::agent_traces(&db.pool, project.id, 1, 20, None, &Default::default())
-            .await
-            .unwrap();
+    let (traces, _) = SpanService::agent_traces(
+        &db.pool,
+        project.id,
+        1,
+        20,
+        None,
+        &Default::default(),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(traces.len(), 1);
     assert_eq!(

@@ -1,9 +1,11 @@
 import type { RustrakError } from '@rustrak/client';
+import { Wordmark } from '@rustrak/ui';
+import { noop, useQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { getInvitation } from '@/features/user/api/queries';
-import { translator } from '@/shared/i18n/intl';
+import { userQueries } from '@/features/user/api/queries';
+import { useTranslations } from '@/shared/i18n/use-translations';
 import { OutageScreen } from '@/shared/ui/components/outage-screen';
-import { RustrakWordmark } from '@/shared/ui/components/rustrak-wordmark';
+import { AuthScreenLoading } from '../-components/auth-screen-loading';
 import { AcceptInvitationForm } from './-components/accept-invitation-form';
 import { InvitationUnavailable } from './-components/invitation-unavailable';
 
@@ -12,7 +14,7 @@ import { InvitationUnavailable } from './-components/invitation-unavailable';
  *
  * The server emits exactly two of them: `404` when no invitation carries the
  * token, and `400` when one does but is expired or already spent. `gone` is
- * listed because the docstring on `getInvitation` promises this page branches
+ * listed because the docstring on `userQueries.invitation` promises this page branches
  * on `kind`, and a `410` is the natural way for that endpoint to grow.
  *
  * **Written as an allowlist on purpose.** Every other kind -- an outage, a rate
@@ -30,36 +32,40 @@ function isDeadToken(error: RustrakError): boolean {
 }
 
 export const Route = createFileRoute('/invite/$token')({
-  head: () => {
-    const t = translator('invite');
-    return {
-      meta: [
-        { title: t('meta.title') },
-        { name: 'description', content: t('meta.description') },
-      ],
-    };
+  loader: ({ context: { queryClient }, params }) => {
+    void queryClient.query(userQueries.invitation(params.token)).catch(noop);
   },
-  loader: ({ params }) => getInvitation(params.token),
   component: InvitePage,
 });
 
 function InvitePage() {
-  const { token } = Route.useParams();
-  const result = Route.useLoaderData();
+  const t = useTranslations('invite');
+  return (
+    <>
+      <title>{t('meta.title')}</title>
+      <Invite />
+    </>
+  );
+}
 
-  // Three outcomes, where there used to be two. `!result.success` alone folded
-  // a transient outage into "this invitation link is invalid ... ask an
-  // administrator to send you a new one" -- false, and the single action that
-  // cannot fix an unreachable API. The invitee would burn an admin's time on a
-  // link that was fine all along.
-  if (!result.success && !isDeadToken(result.error)) {
-    return <OutageScreen error={result.error} />;
+// `useQuery`, not a suspending read: a dead token is an answer this page
+// renders, not a failure for the error boundary.
+function Invite() {
+  const { token } = Route.useParams();
+  const result = useQuery(userQueries.invitation(token));
+
+  if (result.isPending) return <AuthScreenLoading />;
+
+  // An outage is not a dead link: "ask an administrator for a new one" is the
+  // one action that cannot fix an unreachable API.
+  if (result.isError && !isDeadToken(result.error.error)) {
+    return <OutageScreen error={result.error.error} />;
   }
 
   // Belt and braces: the server's `is_acceptable` already rejects both of these
   // with a `400`, so this only fires if the two halves disagree about the
   // clock or the status.
-  const invitation = result.success ? result.data : null;
+  const invitation = result.data ?? null;
   const isAcceptable =
     invitation !== null &&
     invitation.status === 'pending' &&
@@ -73,10 +79,10 @@ function InvitePage() {
   }
 
   return (
-    <div className="min-h-screen bg-card flex items-center justify-center p-8 lg:p-12">
+    <div className="min-h-screen bg-surface flex items-center justify-center p-8 lg:p-12">
       <div className="w-full max-w-[420px] space-y-10">
         <div className="flex items-center">
-          <RustrakWordmark className="h-[22px] w-auto" />
+          <Wordmark className="h-[22px] w-auto" />
         </div>
 
         <AcceptInvitationForm token={token} email={invitation.email} />

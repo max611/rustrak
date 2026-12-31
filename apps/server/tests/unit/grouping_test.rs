@@ -3,14 +3,10 @@
 //! Tests event grouping logic, hash generation, and denormalized field extraction.
 
 use rustrak::services::grouping::{
-    calculate_grouping_key, get_denormalized_fields, get_title, get_type_and_value,
-    hash_grouping_key,
+    calculate_grouping_key, calculate_grouping_key_v2, get_denormalized_fields, get_title,
+    get_type_and_value, hash_grouping_key,
 };
 use serde_json::json;
-
-// =============================================================================
-// Basic Grouping Tests
-// =============================================================================
 
 #[test]
 fn test_grouping_key_with_exception() {
@@ -26,7 +22,7 @@ fn test_grouping_key_with_exception() {
 
     let key = calculate_grouping_key(&event);
     assert!(key.contains("TypeError"));
-    assert!(key.contains("/api/users"));
+    assert!(!key.contains("/api/users"));
 }
 
 #[test]
@@ -61,10 +57,6 @@ fn test_get_type_and_value_log_message() {
     assert_eq!(type_, "Log Message");
     assert_eq!(value, "Something happened");
 }
-
-// =============================================================================
-// Exception Grouping Tests
-// =============================================================================
 
 #[test]
 fn test_exception_with_values_array() {
@@ -145,10 +137,6 @@ fn test_exception_multiline_value() {
     let (_, value) = get_type_and_value(&event);
     assert!(value.contains("Second line"));
 }
-
-// =============================================================================
-// Log Message Grouping Tests
-// =============================================================================
 
 #[test]
 fn test_logentry_message() {
@@ -372,10 +360,6 @@ fn test_log_multiline_uses_first_line() {
     assert_eq!(value, "First line of log");
 }
 
-// =============================================================================
-// Exception Group Tests
-// =============================================================================
-
 /// Python 3.11 `ExceptionGroup` / .NET `AggregateException` / JS `AggregateError`:
 /// a wrapper whose only job is to hold the real errors.
 fn exception_group_event(inner: &[(&str, &str)]) -> serde_json::Value {
@@ -524,10 +508,6 @@ fn test_a_malformed_exception_tree_changes_nothing() {
     assert_eq!(type_, "Outer");
     assert_eq!(value, "b");
 }
-
-// =============================================================================
-// Wrapper Exceptions (payloads and expectations from Sentry's own tests)
-// =============================================================================
 
 #[test]
 fn test_rxjava_wrapper_does_not_title_the_issue() {
@@ -691,22 +671,16 @@ fn test_a_chain_groups_by_every_exception_in_it() {
 }
 
 #[test]
-fn test_a_single_exception_keeps_its_grouping_key() {
-    // The common case must not move: one exception, one component.
+fn test_a_single_exception_groups_by_its_type_and_message() {
+    // One exception, one component, and no transaction: Sentry never groups
+    // by it.
     let event = json!({
         "exception": { "values": [{ "type": "TypeError", "value": "boom" }] },
         "transaction": "/api/users"
     });
 
-    assert_eq!(
-        calculate_grouping_key(&event),
-        "TypeError: boom ⋄ /api/users"
-    );
+    assert_eq!(calculate_grouping_key(&event), "TypeError: boom");
 }
-
-// =============================================================================
-// Message Parameterization in the Grouping Key
-// =============================================================================
 
 #[test]
 fn test_the_same_bug_with_different_ids_is_one_issue() {
@@ -763,12 +737,8 @@ fn test_genuinely_different_bugs_still_split() {
     assert_ne!(calculate_grouping_key(&a), calculate_grouping_key(&b));
 }
 
-// =============================================================================
-// Transaction Grouping Tests
-// =============================================================================
-
 #[test]
-fn test_transaction_included_in_grouping() {
+fn test_the_same_error_in_two_transactions_is_one_issue() {
     let event1 = json!({
         "exception": { "values": [{ "type": "Error", "value": "same error" }] },
         "transaction": "/api/v1/users"
@@ -781,25 +751,8 @@ fn test_transaction_included_in_grouping() {
     let key1 = calculate_grouping_key(&event1);
     let key2 = calculate_grouping_key(&event2);
 
-    // Same error, different transaction = different groups
-    assert_ne!(key1, key2);
-    assert!(key1.contains("/api/v1/users"));
-    assert!(key2.contains("/api/v2/users"));
+    assert_eq!(key1, key2);
 }
-
-#[test]
-fn test_missing_transaction() {
-    let event = json!({
-        "exception": { "values": [{ "type": "Error", "value": "test" }] }
-    });
-
-    let key = calculate_grouping_key(&event);
-    assert!(key.contains("<no transaction>"));
-}
-
-// =============================================================================
-// Fingerprint Tests
-// =============================================================================
 
 #[test]
 fn test_custom_fingerprint_only() {
@@ -839,7 +792,7 @@ fn test_fingerprint_multiple_defaults() {
 
     let key = calculate_grouping_key(&event);
     // Default is expanded twice
-    let default_key = "Error: test ⋄ /api";
+    let default_key = "Error: test";
     assert!(key.contains(default_key));
 }
 
@@ -855,7 +808,7 @@ fn test_empty_fingerprint_array() {
     // Empty fingerprint = falls back to default. sentry-ruby always sends
     // `"fingerprint": []` and Sentry treats it as "no custom fingerprint"
     // (sentry/grouping/api.py: `event.data.get("fingerprint") or ["{{ default }}"]`).
-    assert_eq!(key, "Error: test ⋄ /api");
+    assert_eq!(key, "Error: test");
 }
 
 #[test]
@@ -889,7 +842,7 @@ fn test_fingerprint_of_only_dropped_elements_falls_back_to_default() {
         "fingerprint": [null, [1, 2], {"k": "v"}]
     });
 
-    assert_eq!(calculate_grouping_key(&event), "Error: test ⋄ /api");
+    assert_eq!(calculate_grouping_key(&event), "Error: test");
 }
 
 // =============================================================================
@@ -1053,10 +1006,6 @@ fn test_non_synthetic_exception_still_groups_by_type() {
     assert_eq!(value, "boom");
 }
 
-// =============================================================================
-// Fallback and Edge Cases
-// =============================================================================
-
 #[test]
 fn test_no_exception_no_message() {
     let event = json!({
@@ -1074,8 +1023,7 @@ fn test_empty_event() {
     let event = json!({});
 
     let key = calculate_grouping_key(&event);
-    assert!(key.contains("Unknown"));
-    assert!(key.contains("<no transaction>"));
+    assert_eq!(key, "Unknown");
 }
 
 #[test]
@@ -1093,10 +1041,6 @@ fn test_null_values_in_exception() {
     assert_eq!(type_, "Error"); // fallback
     assert_eq!(value, "");
 }
-
-// =============================================================================
-// Hash Tests
-// =============================================================================
 
 #[test]
 fn test_hash_is_deterministic() {
@@ -1119,10 +1063,6 @@ fn test_different_keys_different_hashes() {
     assert_ne!(hash1, hash2);
 }
 
-// =============================================================================
-// Title Generation Tests
-// =============================================================================
-
 #[test]
 fn test_title_with_value() {
     let title = get_title("TypeError", "undefined is not a function");
@@ -1140,10 +1080,6 @@ fn test_title_multiline_value() {
     let title = get_title("Error", "first line\nsecond line\nthird line");
     assert_eq!(title, "Error: first line");
 }
-
-// =============================================================================
-// Denormalized Fields Tests
-// =============================================================================
 
 #[test]
 fn test_denormalized_fields_basic() {
@@ -1238,10 +1174,6 @@ fn test_denormalized_fields_no_stacktrace() {
     assert_eq!(fields.last_frame_function, "");
 }
 
-// =============================================================================
-// Truncation Tests
-// =============================================================================
-
 #[test]
 fn test_type_truncation() {
     let long_type = "A".repeat(200);
@@ -1301,23 +1233,6 @@ fn test_release_truncation_matches_relay_limit() {
     let fields = get_denormalized_fields(&event);
     assert_eq!(fields.release.len(), 200);
 }
-
-#[test]
-fn test_transaction_truncation() {
-    let long_transaction = "/".to_string() + &"x".repeat(300);
-    let event = json!({
-        "exception": { "values": [{ "type": "Error", "value": "test" }] },
-        "transaction": long_transaction
-    });
-
-    let key = calculate_grouping_key(&event);
-    // Transaction is truncated to 200 chars
-    assert!(key.len() < long_transaction.len() + 200);
-}
-
-// =============================================================================
-// Unicode and Special Characters
-// =============================================================================
 
 #[test]
 fn test_unicode_in_error_message() {
@@ -1506,4 +1421,324 @@ fn grouping_key_on_a_bounded_stack(event: serde_json::Value) -> String {
         .expect("spawn")
         .join()
         .expect("the grouping walk aborted the process")
+}
+
+// =============================================================================
+// Culprit (#456). The first six are Sentry's `tests/sentry/test_culprit.py`
+// @2458718b2c, with the exception in the `values` shape Rustrak reads.
+// =============================================================================
+
+fn culprit(event: serde_json::Value) -> String {
+    get_denormalized_fields(&event).culprit
+}
+
+#[test]
+fn test_cocoa_culprit() {
+    let event = json!({
+        "platform": "cocoa",
+        "exception": { "values": [{
+            "type": "Crash",
+            "stacktrace": { "frames": [{
+                "filename": "foo/baz.c",
+                "package": "/foo/bar/baz.dylib",
+                "lineno": 1,
+                "in_app": true,
+                "function": "-[CRLCrashAsyncSafeThread crash]"
+            }]}
+        }]}
+    });
+    assert_eq!(culprit(event), "-[CRLCrashAsyncSafeThread crash]");
+}
+
+#[test]
+fn test_emoji_culprit() {
+    let event = json!({
+        "platform": "native",
+        "exception": { "values": [{
+            "type": "Crash",
+            "stacktrace": { "frames": [{
+                "filename": "foo/baz.c",
+                "package": "/foo/bar/baz.dylib",
+                "module": "\u{1f62d}",
+                "lineno": 1,
+                "in_app": true,
+                "function": "\u{1f60d}"
+            }]}
+        }]}
+    });
+    assert_eq!(culprit(event), "\u{1f60d}");
+}
+
+#[test]
+fn test_cocoa_strict_stacktrace() {
+    let event = json!({
+        "platform": "native",
+        "exception": { "values": [{
+            "type": "Crash",
+            "stacktrace": { "frames": [
+                {
+                    "filename": "foo/baz.c",
+                    "package": "/foo/bar/libswiftCore.dylib",
+                    "lineno": 1,
+                    "in_app": false,
+                    "function": "fooBar"
+                },
+                { "package": "/foo/bar/MyApp", "in_app": true, "function": "fooBar2" },
+                {
+                    "filename": "Mycontroller.swift",
+                    "package": "/foo/bar/MyApp",
+                    "in_app": true,
+                    "function": "-[CRLCrashAsyncSafeThread crash]"
+                }
+            ]}
+        }]}
+    });
+    assert_eq!(culprit(event), "-[CRLCrashAsyncSafeThread crash]");
+}
+
+#[test]
+fn test_culprit_for_synthetic_event() {
+    // Synthetic events do not generate a culprit
+    let event = json!({
+        "platform": "javascript",
+        "exception": { "values": [{
+            "type": "Error",
+            "value": "I threw up stringly",
+            "mechanism": { "type": "string-error", "synthetic": true },
+            "stacktrace": { "frames": [{
+                "filename": "foo/baz.js",
+                "package": "node_modules/blah/foo/bar.js",
+                "lineno": 42,
+                "in_app": true,
+                "function": "fooBar"
+            }]}
+        }]}
+    });
+    assert_eq!(culprit(event), "");
+}
+
+#[test]
+fn test_culprit_for_javascript_event() {
+    let event = json!({
+        "platform": "javascript",
+        "exception": { "values": [{
+            "type": "Error",
+            "value": "I fail hard",
+            "stacktrace": { "frames": [{
+                "filename": "foo/baz.js",
+                "package": "node_modules/blah/foo/bar.js",
+                "lineno": 42,
+                "in_app": true,
+                "function": "fooBar"
+            }]}
+        }]}
+    });
+    assert_eq!(culprit(event), "fooBar(foo/baz.js)");
+}
+
+#[test]
+fn test_culprit_for_python_event() {
+    let event = json!({
+        "platform": "python",
+        "exception": { "values": [{
+            "type": "ZeroDivisionError",
+            "value": "integer division or modulo by zero",
+            "stacktrace": { "frames": [{
+                "filename": "foo/baz.py",
+                "module": "foo.baz",
+                "package": "foo/baz.py",
+                "lineno": 23,
+                "in_app": true,
+                "function": "it_failed"
+            }]}
+        }]}
+    });
+    assert_eq!(culprit(event), "foo.baz in it_failed");
+}
+
+/// The crash from #456: a deobfuscated Android frame.
+fn java_event() -> serde_json::Value {
+    json!({
+        "platform": "java",
+        "exception": { "values": [{
+            "type": "IllegalStateException",
+            "value": "boom",
+            "stacktrace": { "frames": [
+                { "module": "android.os.Handler", "function": "dispatchMessage", "in_app": false },
+                { "module": "com.example.Greeter", "function": "greet", "in_app": true },
+                { "module": "kotlin.Preconditions", "function": "check", "in_app": false }
+            ]}
+        }]}
+    })
+}
+
+#[test]
+fn test_culprit_for_java_event() {
+    assert_eq!(culprit(java_event()), "com.example.Greeter in greet");
+}
+
+#[test]
+fn test_culprit_prefers_the_transaction_over_the_stack_trace() {
+    // Sentry's `get_culprit`: culprit, else transaction, else the frames.
+    let mut event = java_event();
+    event["transaction"] = json!("MainActivity");
+    assert_eq!(culprit(event.clone()), "MainActivity");
+
+    event["culprit"] = json!("sent by the SDK");
+    assert_eq!(culprit(event), "sent by the SDK");
+}
+
+#[test]
+fn test_culprit_without_an_in_app_frame_is_the_innermost_frame() {
+    let event = json!({
+        "platform": "python",
+        "exception": { "values": [{
+            "type": "Error",
+            "stacktrace": { "frames": [
+                { "module": "django.core", "function": "get_response" },
+                { "filename": "bundle.js", "function": "render", "platform": "javascript" }
+            ]}
+        }]}
+    });
+    // The frame's own platform decides the format.
+    assert_eq!(culprit(event), "render(bundle.js)");
+}
+
+#[test]
+fn test_culprit_falls_back_to_the_request_url() {
+    let event = json!({
+        "platform": "python",
+        "request": { "url": "https://example.com/checkout" },
+        "exception": { "values": [{
+            "type": "Error",
+            "stacktrace": { "frames": [{ "function": "handler", "in_app": true }] }
+        }]}
+    });
+    // A frame with neither module nor filename names nothing.
+    assert_eq!(culprit(event), "https://example.com/checkout");
+}
+
+#[test]
+fn test_generated_culprit_is_cut_to_200_characters() {
+    let event = json!({
+        "platform": "python",
+        "exception": { "values": [{
+            "type": "Error",
+            "stacktrace": { "frames": [{
+                "module": "m".repeat(300), "function": "f", "in_app": true
+            }]}
+        }]}
+    });
+    // Sentry's `truncatechars(culprit, MAX_CULPRIT_LENGTH)`.
+    assert_eq!(culprit(event), format!("{}...", "m".repeat(197)));
+}
+
+/// A chain of Kotlin diagnostic wrappers with no real parent: each node is
+/// walked once, not once per wrapper. Eight times the chain must not cost
+/// sixty-four times as much.
+#[test]
+fn test_kotlin_wrapper_walk_is_linear_in_the_chain() {
+    let chain = |n: u64| {
+        let values: Vec<serde_json::Value> = (1..=n)
+            .map(|i| {
+                json!({"type": "DiagnosticComposeException",
+                       "module": "androidx.compose.runtime.tooling",
+                       "mechanism": {"exception_id": i, "parent_id": i - 1}})
+            })
+            .collect();
+        json!({"exception": {"values": values}})
+    };
+    let best = |event: &serde_json::Value| {
+        (0..3)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(get_denormalized_fields(event));
+                t.elapsed().as_secs_f64()
+            })
+            .fold(f64::MAX, f64::min)
+    };
+    let (small, large) = (best(&chain(500)), best(&chain(4_000)));
+    assert!(
+        large < small * 24.0,
+        "8x the wrappers took {:.1}x the time",
+        large / small
+    );
+}
+
+// =============================================================================
+// The key before stack traces counted (v2), pinned: issues opened under it are
+// found through it, so it must never move.
+// =============================================================================
+
+#[test]
+fn test_v2_key_is_every_message_then_the_transaction() {
+    let event = json!({
+        "platform": "php",
+        "transaction": "/{slug}",
+        "exception": { "values": [
+            { "type": "PDOException", "value": "row 1 too long",
+              "stacktrace": { "frames": [{ "filename": "a.php", "function": "f", "in_app": true }] } },
+            { "type": "QueryException", "value": "insert /img/a.jpg" }
+        ]}
+    });
+
+    assert_eq!(
+        calculate_grouping_key_v2(&event),
+        "PDOException: row <int> too long ⋄ QueryException: insert /img/a.jpg ⋄ /{slug}"
+    );
+}
+
+#[test]
+fn test_v2_key_of_a_message_with_a_stacktrace_ignores_the_frames() {
+    let event = json!({
+        "message": "cache miss",
+        "stacktrace": { "frames": [{ "module": "m", "function": "f", "in_app": true }] },
+        "fingerprint": ["{{ default }}", "pinned"]
+    });
+
+    assert_eq!(
+        calculate_grouping_key_v2(&event),
+        "Log Message: cache miss ⋄ <no transaction> ⋄ pinned"
+    );
+}
+
+/// An exception group of two `ValueError`s raised in `a` and `b`, with the
+/// messages and function names given.
+fn value_error_group(siblings: [(&str, &str); 2]) -> serde_json::Value {
+    let sibling = |id: u64, (value, function): (&str, &str)| {
+        json!({ "type": "ValueError", "value": value,
+                "stacktrace": { "frames": [
+                    { "module": "app", "function": function, "in_app": true } ] },
+                "mechanism": { "exception_id": id, "parent_id": 0 } })
+    };
+    json!({
+        "exception": { "values": [
+            sibling(1, siblings[0]),
+            sibling(2, siblings[1]),
+            { "type": "ExceptionGroup", "value": "2 sub-exceptions",
+              "mechanism": { "exception_id": 0, "is_exception_group": true } }
+        ]}
+    })
+}
+
+#[test]
+fn test_siblings_with_the_same_message_but_different_stacks_both_group() {
+    // Sentry de-duplicates siblings by their grouping components, not their
+    // message: two `ValueError: boom` raised in different places both count.
+    let base = calculate_grouping_key(&value_error_group([("boom", "a"), ("boom", "b")]));
+    let first_moved = calculate_grouping_key(&value_error_group([("boom", "c"), ("boom", "b")]));
+    let second_moved = calculate_grouping_key(&value_error_group([("boom", "a"), ("boom", "c")]));
+
+    assert_ne!(base, first_moved);
+    assert_ne!(base, second_moved);
+}
+
+#[test]
+fn test_sibling_messages_do_not_reorder_their_frames() {
+    // Sentry sorts siblings by type alone, so swapping their messages leaves
+    // the key alone when their stacks did not change.
+    let before = calculate_grouping_key(&value_error_group([("alpha", "a"), ("zulu", "b")]));
+    let after = calculate_grouping_key(&value_error_group([("zulu", "a"), ("alpha", "b")]));
+
+    assert_eq!(before, after);
 }

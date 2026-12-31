@@ -3,45 +3,29 @@
 //! Sends alerts via SMTP using the lettre crate.
 //! Supports both plain text and HTML email formats.
 //!
-//! Routing override (flat struct, no provider_type discriminator — SCL-1):
+//! Routing override (flat struct, no provider_type discriminator):
 //! `{"recipients": ["a@b.com", "c@d.com"]}`
 
 use async_trait::async_trait;
 use lettre::message::header::ContentType;
-use lettre::transport::smtp::authentication::Credentials;
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use lettre::{AsyncTransport, Message};
 
 use super::{NotificationDispatcher, NotificationResult};
+use crate::config::{DEFAULT_FROM, SmtpSettings};
 use crate::error::{AppError, AppResult};
 use crate::models::{AlertIntegration, AlertPayload, EmailConfig, EmailRoutingOverride};
+use crate::services::mail::{self, html_escape};
 
-/// Email notification dispatcher
 pub struct EmailNotifier {
-    // Global SMTP configuration (fallback if integration doesn't specify)
-    global_smtp_host: Option<String>,
-    global_smtp_port: u16,
-    global_smtp_username: Option<String>,
-    global_smtp_password: Option<String>,
-    global_from_address: String,
+    /// `Config::smtp`, which an integration's own settings override.
+    global: SmtpSettings,
 }
 
 impl EmailNotifier {
-    /// Creates a new email notifier with global SMTP settings from environment
-    pub fn new() -> Self {
-        Self {
-            global_smtp_host: std::env::var("SMTP_HOST").ok(),
-            global_smtp_port: std::env::var("SMTP_PORT")
-                .unwrap_or_else(|_| "587".to_string())
-                .parse()
-                .unwrap_or(587),
-            global_smtp_username: std::env::var("SMTP_USERNAME").ok(),
-            global_smtp_password: std::env::var("SMTP_PASSWORD").ok(),
-            global_from_address: std::env::var("SMTP_FROM")
-                .unwrap_or_else(|_| "alerts@rustrak.local".to_string()),
-        }
+    pub fn new(global: SmtpSettings) -> Self {
+        Self { global }
     }
 
-    /// Formats an alert as HTML email body
     fn format_html(payload: &AlertPayload) -> String {
         let level_color = match payload.issue.level.as_deref() {
             Some("fatal") => "#dc2626",
@@ -128,7 +112,6 @@ impl EmailNotifier {
         )
     }
 
-    /// Formats an alert as plain text email body
     fn format_text(payload: &AlertPayload) -> String {
         let alert_type_display = payload
             .alert_type
@@ -176,24 +159,6 @@ This alert was sent by Rustrak for project {project_name}."#,
         recipients: &[String],
         payload: &AlertPayload,
     ) -> NotificationResult {
-        // Determine SMTP settings (integration credentials override global)
-        let smtp_host = credentials
-            .smtp_host
-            .as_ref()
-            .or(self.global_smtp_host.as_ref());
-        let smtp_host = match smtp_host {
-            Some(h) => h,
-            None => {
-                return NotificationResult::failure("SMTP host not configured".to_string(), None)
-            }
-        };
-
-        let smtp_port = credentials.smtp_port.unwrap_or(self.global_smtp_port);
-        let from_address = credentials
-            .from_address
-            .as_ref()
-            .unwrap_or(&self.global_from_address);
-
         // Build email subject
         let alert_type_display = payload
             .alert_type
@@ -216,130 +181,144 @@ This alert was sent by Rustrak for project {project_name}."#,
 
         let html_body = Self::format_html(payload);
         let text_body = Self::format_text(payload);
+        self.send_each(credentials, recipients, &subject, |message| {
+            message.multipart(
+                lettre::message::MultiPart::alternative()
+                    .singlepart(
+                        lettre::message::SinglePart::builder()
+                            .header(ContentType::TEXT_PLAIN)
+                            .body(text_body.clone()),
+                    )
+                    .singlepart(
+                        lettre::message::SinglePart::builder()
+                            .header(ContentType::TEXT_HTML)
+                            .body(html_body.clone()),
+                    ),
+            )
+        })
+        .await
+    }
 
-        let mut sent_any = false;
+    /// Sends one plain-text email for a plugin, through an integration's
+    /// SMTP (the instance's fills in what it leaves out), as alerts are sent.
+    /// It carries `X-Rustrak-Plugin`, naming the plugin.
+    pub async fn send_text(
+        &self,
+        credentials: &EmailConfig,
+        recipients: &[String],
+        subject: &str,
+        body: &str,
+        plugin: &str,
+    ) -> NotificationResult {
+        let from_plugin = lettre::message::header::HeaderValue::new(
+            lettre::message::header::HeaderName::new_from_ascii_str("X-Rustrak-Plugin"),
+            plugin.to_string(),
+        );
+        self.send_each(credentials, recipients, subject, |message| {
+            message
+                .raw_header(from_plugin.clone())
+                .header(ContentType::TEXT_PLAIN)
+                .body(body.to_string())
+        })
+        .await
+    }
+
+    /// Sends the message `body` finishes to each of `recipients`, one at a
+    /// time, through the integration's SMTP.
+    async fn send_each(
+        &self,
+        credentials: &EmailConfig,
+        recipients: &[String],
+        subject: &str,
+        body: impl Fn(lettre::message::MessageBuilder) -> Result<Message, lettre::error::Error>,
+    ) -> NotificationResult {
+        // Integration credentials override the global settings field by field.
+        let smtp = self.global.clone().overridden_by(credentials);
+        let Some(smtp_host) = smtp.host.as_ref() else {
+            return NotificationResult::failure("SMTP host not configured".to_string(), None);
+        };
+
+        let mut delivered = 0usize;
+        let mut refused: Vec<String> = Vec::new();
         for recipient in recipients {
-            let email = match Message::builder()
-                .from(
-                    from_address
-                        .parse()
-                        .unwrap_or_else(|_| "alerts@rustrak.local".parse().unwrap()),
-                )
-                .to(match recipient.parse() {
-                    Ok(addr) => addr,
-                    Err(_) => {
-                        log::warn!("Invalid email recipient: {}", recipient);
-                        continue;
-                    }
-                })
-                .subject(&subject)
-                .multipart(
-                    lettre::message::MultiPart::alternative()
-                        .singlepart(
-                            lettre::message::SinglePart::builder()
-                                .header(ContentType::TEXT_PLAIN)
-                                .body(text_body.clone()),
-                        )
-                        .singlepart(
-                            lettre::message::SinglePart::builder()
-                                .header(ContentType::TEXT_HTML)
-                                .body(html_body.clone()),
-                        ),
-                ) {
+            let email = match body(
+                Message::builder()
+                    .from(
+                        smtp.from_address
+                            .parse()
+                            .unwrap_or_else(|_| DEFAULT_FROM.parse().unwrap()),
+                    )
+                    .to(match recipient.parse() {
+                        Ok(addr) => addr,
+                        Err(_) => {
+                            log::warn!("Invalid email recipient: {}", recipient);
+                            continue;
+                        }
+                    })
+                    .subject(subject),
+            ) {
                 Ok(email) => email,
                 Err(e) => {
                     return NotificationResult::failure(
                         format!("Failed to build email: {}", e),
                         None,
-                    )
+                    );
                 }
             };
 
-            let mailer_builder = if smtp_port == 465 {
-                let tls_params = match lettre::transport::smtp::client::TlsParameters::new(
-                    smtp_host.to_string(),
-                ) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        return NotificationResult::failure(
-                            format!("Invalid TLS parameters for SMTP host: {}", e),
-                            None,
-                        )
-                    }
-                };
-
-                AsyncSmtpTransport::<Tokio1Executor>::relay(smtp_host)
-                    .map(|b| {
-                        b.port(smtp_port)
-                            .tls(lettre::transport::smtp::client::Tls::Wrapper(tls_params))
-                    })
-                    .map_err(|e| {
-                        NotificationResult::failure(format!("Invalid SMTP host: {}", e), None)
-                    })
-            } else {
-                AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(smtp_host)
-                    .map(|b| b.port(smtp_port))
-                    .map_err(|e| {
-                        NotificationResult::failure(format!("Invalid SMTP host: {}", e), None)
-                    })
-            };
-
-            let mailer_builder = match mailer_builder {
-                Ok(b) => b,
-                Err(result) => return result,
-            };
-
-            let mailer = if let (Some(username), Some(password)) = (
-                credentials
-                    .smtp_username
-                    .as_ref()
-                    .or(self.global_smtp_username.as_ref()),
-                credentials
-                    .smtp_password
-                    .as_ref()
-                    .or(self.global_smtp_password.as_ref()),
-            ) {
-                mailer_builder
-                    .credentials(Credentials::new(username.clone(), password.clone()))
-                    .build()
-            } else {
-                mailer_builder.build()
+            let mailer = match mail::build_transport(
+                smtp_host,
+                smtp.port,
+                smtp.tls,
+                smtp.username.as_ref(),
+                smtp.password.as_ref(),
+                (&smtp.host, smtp.port) != (&self.global.host, self.global.port),
+            )
+            .await
+            {
+                Ok(mailer) => mailer,
+                Err(e) => return NotificationResult::failure(e, None),
             };
 
             match mailer.send(email).await {
                 Ok(_) => {
-                    sent_any = true;
+                    delivered += 1;
                     log::debug!("Email sent successfully to {}", recipient);
+                }
+                // A 5xx reply refuses this recipient for good, so the rest
+                // are still tried. Failing here would retry the delivery
+                // whole: everyone before this one gets the alert again on
+                // every attempt, and nobody after it ever gets it.
+                Err(e) if e.is_permanent() => {
+                    refused.push(format!("Failed to send email to {}: {}", recipient, e));
                 }
                 Err(e) => {
                     return NotificationResult::failure(
                         format!("Failed to send email to {}: {}", recipient, e),
                         None,
-                    )
+                    );
                 }
             }
         }
 
-        if !sent_any {
-            return NotificationResult::failure("No valid email recipients".to_string(), None);
+        if delivered == 0 {
+            let message = if refused.is_empty() {
+                "No valid email recipients".to_string()
+            } else {
+                refused.join("; ")
+            };
+            return NotificationResult::failure(message, None);
         }
 
-        NotificationResult::success(None)
+        if !refused.is_empty() {
+            log::warn!(
+                "Alert email reached {} of its recipients: {}",
+                delivered,
+                refused.join("; ")
+            );
+        }
+        NotificationResult::success(None).with_response_body(refused.join("; "))
     }
-}
-
-impl Default for EmailNotifier {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Simple HTML escaping for email content
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 #[async_trait]
@@ -350,17 +329,6 @@ impl NotificationDispatcher for EmailNotifier {
         routing: &serde_json::Value,
         payload: &AlertPayload,
     ) -> NotificationResult {
-        // is_enabled check FIRST (SCL-1)
-        if !integration.is_enabled {
-            log::debug!(
-                "Skipping dispatch to disabled Email integration {} ({})",
-                integration.id,
-                integration.name
-            );
-            return NotificationResult::success(None);
-        }
-
-        // Parse credentials (SMTP config, no recipients)
         let credentials: EmailConfig = match serde_json::from_value(integration.credentials.clone())
         {
             Ok(c) => c,
@@ -368,15 +336,15 @@ impl NotificationDispatcher for EmailNotifier {
                 return NotificationResult::failure(
                     format!("Invalid email credentials: {}", e),
                     None,
-                )
+                );
             }
         };
 
-        // Parse flat routing override — recipients come from here (SCL-1, no tag)
+        // Recipients come from the routing override.
         let routing_override: EmailRoutingOverride = match serde_json::from_value(routing.clone()) {
             Ok(r) => r,
             Err(e) => {
-                return NotificationResult::failure(format!("Invalid email routing: {}", e), None)
+                return NotificationResult::failure(format!("Invalid email routing: {}", e), None);
             }
         };
 
@@ -390,7 +358,7 @@ impl NotificationDispatcher for EmailNotifier {
             .map_err(|e| AppError::Validation(format!("Invalid email config: {}", e)))?;
 
         // If no global SMTP and no integration SMTP, warn
-        if email_config.smtp_host.is_none() && self.global_smtp_host.is_none() {
+        if email_config.smtp_host.is_none() && self.global.host.is_none() {
             return Err(AppError::Validation(
                 "SMTP host must be configured either globally or per-integration".to_string(),
             ));
@@ -425,49 +393,12 @@ mod tests {
                 event_count: 5,
             },
             issue_url: "https://example.com/issues/abc-123".to_string(),
+            event: crate::models::EventInfo {
+                id: "00000000000000000000000000000000".to_string(),
+                url: "https://example.com/events/test".to_string(),
+            },
             actor: "Rustrak".to_string(),
         }
-    }
-
-    fn make_email_integration(is_enabled: bool) -> AlertIntegration {
-        AlertIntegration {
-            id: 2,
-            name: "Test Email".to_string(),
-            provider_type: crate::models::ProviderType::Email,
-            credentials: serde_json::json!({
-                "smtp_host": "smtp.example.com",
-                "smtp_port": 587,
-                "smtp_username": "user",
-                "smtp_password": "pass",
-                "from_address": "alerts@example.com"
-            }),
-            is_enabled,
-            failure_count: 0,
-            last_failure_at: None,
-            last_failure_message: None,
-            last_success_at: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Task 4 RED→GREEN: Email dispatcher reads recipients from flat routing
-    // -------------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn test_disabled_email_integration_skipped() {
-        let notifier = EmailNotifier::new();
-        let integration = make_email_integration(false);
-        let routing = serde_json::json!({"recipients": ["a@b.com"]});
-        let payload = create_test_payload();
-
-        let result = notifier.send(&integration, &routing, &payload).await;
-
-        assert!(
-            result.success,
-            "disabled integration must return success (skip)"
-        );
     }
 
     #[test]
@@ -490,12 +421,5 @@ mod tests {
         assert!(text.contains("TEST-1"));
         assert!(text.contains("TypeError"));
         assert!(text.contains("https://example.com/issues/abc-123"));
-    }
-
-    #[test]
-    fn test_html_escape() {
-        assert_eq!(html_escape("<script>"), "&lt;script&gt;");
-        assert_eq!(html_escape("a & b"), "a &amp; b");
-        assert_eq!(html_escape("\"quote\""), "&quot;quote&quot;");
     }
 }

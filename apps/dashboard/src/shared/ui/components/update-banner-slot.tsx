@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
-import { checkForUpdate } from '@/shared/api/version-check';
-import type { UpdateCheck } from '@/shared/lib/version';
+import { useQuery } from '@tanstack/react-query';
+import { updateCheckQuery } from '@/shared/api/version-check';
 import { UpdateBanner } from '@/shared/ui/components/update-banner';
 
 /**
@@ -13,27 +12,14 @@ import { UpdateBanner } from '@/shared/ui/components/update-banner';
  * Silence is the only honest output there, and it is also the only output the
  * type system cannot check, which is why it has its own test.
  *
- * The check runs after paint rather than before it, which is what `<Suspense>`
- * bought around this component under Next: it makes two requests — the
- * server's version and a public feed on GitHub Pages — and neither may hold up
- * the page. Arriving late shifts nothing, because the banner is fixed-
- * positioned.
+ * The check runs after paint: it makes two requests (the server's version
+ * and the public release feed) and neither may hold up the page. Arriving
+ * late shifts nothing, because the banner is fixed-positioned.
  *
- * Once per mount of the shell, not once per navigation: it is mounted by the
- * authenticated layout, which survives every route change under it.
+ * Once per tab: the query never goes stale.
  */
 export function UpdateBannerSlot() {
-  const [check, setCheck] = useState<UpdateCheck | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    void checkForUpdate().then((result) => {
-      if (live) setCheck(result);
-    });
-    return () => {
-      live = false;
-    };
-  }, []);
+  const { data: check } = useQuery(updateCheckQuery());
 
   return check?.state === 'update-available' ? (
     <UpdateBanner info={check.info} />

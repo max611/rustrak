@@ -1,24 +1,31 @@
-import type { Invitation } from '@rustrak/client';
-import { Copy, Mail, X } from 'lucide-react';
-import { useTransition } from 'react';
+import type { InvitationResponse } from '@rustrak/client';
+import {
+  Avatar,
+  Button,
+  CloseIcon,
+  CopyIcon,
+  EmptyIcon,
+  RefreshIcon,
+  SettingSection,
+  SettingsEmpty,
+  SettingsListItem,
+  Tag,
+  Tooltip,
+} from '@rustrak/ui';
+import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { useFormatter, useTranslations } from 'use-intl';
-import { revokeInvitation } from '@/features/user/api/mutations';
+import { useFormatter } from 'use-intl';
+import { userMutations } from '@/features/user/api/mutations';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { absoluteUrl } from '@/shared/lib/base-path';
 import { copyToClipboard } from '@/shared/lib/clipboard';
 import { type Translate } from '@/shared/lib/error-copy';
-import { Badge } from '@/shared/ui/components/shadcn/badge';
-import { Button } from '@/shared/ui/components/shadcn/button';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/shared/ui/components/shadcn/card';
-import { useRouter } from '@/shared/ui/hooks/use-router';
+import { useToastFailure } from '@/shared/ui/hooks/use-toast-failure';
 
 interface PendingInvitationsProps {
-  invitations: Invitation[];
+  invitations: InvitationResponse[];
+  /** Whether the server can send invitation emails. */
+  emailAvailable: boolean;
 }
 
 /**
@@ -27,8 +34,8 @@ interface PendingInvitationsProps {
  * Module scope: it reads  and the invitation it is handed, and closes
  * over nothing in the component.
  */
-async function handleCopy(invitation: Invitation, t: Translate) {
-  const link = `${window.location.origin}/invite/${invitation.token}`;
+async function handleCopy(token: string, t: Translate) {
+  const link = absoluteUrl(`/invite/${token}`);
   if (await copyToClipboard(link)) {
     toast.success(t('toast.linkCopied'));
   } else {
@@ -36,101 +43,127 @@ async function handleCopy(invitation: Invitation, t: Translate) {
   }
 }
 
-export function PendingInvitations({ invitations }: PendingInvitationsProps) {
-  const router = useRouter();
+export function PendingInvitations({
+  invitations,
+  emailAvailable,
+}: PendingInvitationsProps) {
   const t = useTranslations('user');
+  const toastFailure = useToastFailure();
   const format = useFormatter();
-  const [isPending, startTransition] = useTransition();
+  const revoke = useMutation(userMutations.revokeInvitation());
+  const resend = useMutation(userMutations.resendInvitation());
+  const isPending = revoke.isPending;
 
-  const handleRevoke = (invitation: Invitation) => {
-    startTransition(async () => {
-      const result = await revokeInvitation(invitation.token);
-      if (result.success) {
-        toast.success(t('toast.revoked'));
-        router.refresh();
-      } else {
-        // No form here, so there is no input to attach a `fields` entry to;
-        // the message is what the row can show.
-        toast.error(t('toast.revokeFailed'), {
-          description: result.error.message,
-        });
-      }
+  const handleRevoke = (invitation: InvitationResponse) => {
+    revoke.mutate(invitation.id, {
+      onSuccess: () => toast.success(t('toast.revoked')),
+      // No form here, so there is no input to attach a `fields` entry to;
+      // the message is what the row can show.
+      onError: (error) => toastFailure(t('toast.revokeFailed'), error),
+    });
+  };
+
+  /** Email the invite link again, like Sentry's "Resend invite". */
+  const handleResend = (invitation: InvitationResponse) => {
+    resend.mutate(invitation.id, {
+      onSuccess: () =>
+        toast.success(t('toast.resendSent'), {
+          description: t('toast.resendSentHint', {
+            email: invitation.email,
+          }),
+        }),
+      onError: (error) => toastFailure(t('toast.resendFailed'), error),
     });
   };
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{t('pending.title')}</CardTitle>
-        <CardDescription>{t('pending.description')}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {invitations.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-8 text-center">
-            <Mail className="size-10 text-muted-foreground/50 mb-3" />
-            <p className="text-muted-foreground text-sm">
-              {t('pending.empty')}
-            </p>
-          </div>
-        ) : (
-          <ul className="space-y-3">
-            {invitations.map((invitation) => (
-              <li
-                key={invitation.token}
-                className="flex items-center justify-between gap-3 rounded-lg border p-3"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <p className="text-sm font-medium truncate">
-                      {invitation.email}
-                    </p>
-                    <Badge
-                      variant={
-                        invitation.role === 'admin' ? 'default' : 'secondary'
-                      }
-                    >
-                      {invitation.role === 'admin'
-                        ? t('roles.admin')
-                        : t('roles.member')}
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {t('pending.expires', {
-                      date: format.dateTime(
-                        new Date(invitation.expires_at),
-                        'date',
-                      ),
-                    })}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
+    <SettingSection
+      title={t('pending.title')}
+      description={t('pending.description')}
+    >
+      {invitations.length === 0 ? (
+        <SettingsEmpty
+          icon={<EmptyIcon size="2xl" />}
+          title={t('pending.empty')}
+        />
+      ) : (
+        invitations.map((invitation) => (
+          <SettingsListItem
+            key={invitation.id}
+            leading={<Avatar name={invitation.email} />}
+            title={
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate">{invitation.email}</span>
+                <Tag
+                  variant="soft"
+                  tone={invitation.role === 'admin' ? 'brand' : 'neutral'}
+                >
+                  {invitation.role === 'admin'
+                    ? t('roles.admin')
+                    : t('roles.member')}
+                </Tag>
+                <Tag
+                  variant="soft"
+                  tone={invitation.email_sent_at ? 'brand' : 'neutral'}
+                >
+                  {invitation.email_sent_at
+                    ? t('pending.emailSent')
+                    : t('pending.emailNotSent')}
+                </Tag>
+              </span>
+            }
+            description={t('pending.expires', {
+              date: format.dateTime(new Date(invitation.expires_at), 'date'),
+            })}
+            actions={
+              <>
+                {/* No token: the reader could not have created this one. */}
+                {invitation.token !== null &&
+                  emailAvailable &&
+                  new Date(invitation.expires_at).getTime() > Date.now() && (
+                    <Tooltip content={t('pending.resend')}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={RefreshIcon}
+                        onClick={() => handleResend(invitation)}
+                        disabled={resend.isPending}
+                        aria-label={t('pending.resendAria', {
+                          email: invitation.email,
+                        })}
+                      />
+                    </Tooltip>
+                  )}
+                {invitation.token !== null && (
+                  <Tooltip content={t('pending.copy')}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={CopyIcon}
+                      onClick={() => handleCopy(invitation.token ?? '', t)}
+                      aria-label={t('pending.copyAria', {
+                        email: invitation.email,
+                      })}
+                    />
+                  </Tooltip>
+                )}
+                <Tooltip content={t('pending.revoke')}>
                   <Button
                     variant="ghost"
-                    size="icon"
-                    onClick={() => handleCopy(invitation, t)}
-                    aria-label={t('pending.copyAria', {
-                      email: invitation.email,
-                    })}
-                  >
-                    <Copy className="size-4" />
-                  </Button>
-                  <Button
-                    variant="destructive"
-                    size="icon"
+                    size="sm"
+                    icon={CloseIcon}
                     onClick={() => handleRevoke(invitation)}
                     disabled={isPending}
                     aria-label={t('pending.revokeAria', {
                       email: invitation.email,
                     })}
-                  >
-                    <X className="size-4" />
-                  </Button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </CardContent>
-    </Card>
+                  />
+                </Tooltip>
+              </>
+            }
+          />
+        ))
+      )}
+    </SettingSection>
   );
 }

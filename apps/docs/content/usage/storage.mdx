@@ -1,100 +1,109 @@
+---
+description: "See how much disk your Rustrak instance uses, set retention per data type, and delete old errors, transactions, logs, metrics, uptime checks, cron check-ins, session replays and source maps."
+---
+
 # Storage
 
-Rustrak accumulates data fast — every error event, transaction, span, and source map adds up. The **Storage** page lets an admin see exactly what the instance is holding and reclaim space by deleting old data, much like a server's disk-cleanup tools.
+Every error, transaction, log, uptime check, cron check-in, session replay and source map takes disk space. **Settings → Storage** shows what the instance holds, sets how long each kind of data is kept, and deletes old data. Seeing it takes the **Storage and retention** permission, so by default only owners do: every cleanup deletes for good.
 
-Storage is **instance-admin only**. Members never see it, and every cleanup is destructive, so it lives behind the admin gate.
+## Usage
 
-## Where to find it
+- **Storage used**: the total, one bar split by kind (errors, transactions, logs, metrics, uptime checks, cron check-ins, session replays, source maps) with what each weighs and how many rows or files it is, and a line saying when the next cleanup runs and roughly how much it frees.
+- **Age of the data**: bytes by how long ago they arrived (under 7 days, 7–14, 14–30, 30–90, 90–180, 180 days to a year, over a year), stacked by kind. What the next cleanup deletes is hatched.
+- **Projects**: what each one holds, largest first, its size per kind, and whether it uses the general retention or its own.
 
-Go to **Settings → Storage** (visible only to admins).
+Sizes of errors, transactions, logs and metrics are the length of the payloads Rustrak holds, estimated from a sample of each project's rows and scaled by how many it has, so the page stays fast however much data there is: the newest rows for errors, transactions, logs and metrics, and for spans a random sample of the project's transactions. Session replay and source-map sizes are exact, summed from the stored file sizes. Row counts are exact, except spans, which are estimated from that sample. Ages are keyed on **ingestion time** (when Rustrak received the data), not on the client-supplied timestamp, like retention itself. Uptime checks and cron check-ins carry no payload: their size is estimated from their columns, and their age is when the check ran or the check-in arrived (a missed check-in counts from the slot it missed). A session replay's age counts from its last recorded part.
 
-## Usage overview
+## Retention
 
-The top of the page summarises what the whole instance is holding:
+- **Configure retention**, at the top of the page, sets how long each kind is kept in every project (7, 14, 30, 90, 180 or 365 days, or **Forever**) and when the cleanup runs: every day or every week, at an hour, in UTC. Everything is kept forever until you choose otherwise, and the cleanup only runs while some kind has a limit. **Source maps and debug files** (source maps, dSYMs, ELF debug files, ProGuard mappings) have their own period, counted from when each was last uploaded or used to symbolicate an event, as in Sentry: one still in use is never deleted, however old.
+- **Change**, on a project's row, gives that project its own periods, or puts it back on the general ones.
 
-- **Database size** — total size reported by the database, with the event count.
-- **Transactions** and **Spans** — performance data row counts (a transaction has many spans, so spans are usually the largest by count).
-- **Source maps** — the on-disk weight of uploaded source-map artifacts and how many files.
+Both say what the next cleanup would delete with your changes before you save. **Save** applies them at the next cleanup; **Save and clean up now** asks once more, with the size, and deletes in the background straight away.
 
-Row counts are exact. The database size is the figure the backend reports (`pg_database_size` on PostgreSQL, page count × page size on SQLite); source-map weight is summed exactly from stored file sizes.
+<InteractiveDemo src="/demos/storage.openshowcase" />
 
-## By project
+### Deleting now
 
-A per-project table breaks the same data down by project: events, transactions, spans, source maps, and an estimated size for each. Empty projects still appear with zeros, so you can see at a glance which project is accumulating the most.
-
-The estimated size is the length of the JSON payloads a project holds across events, transactions, spans, and logs. It is estimated from a sample of each project's newest rows (spans have no ingest time, so theirs are sampled in no particular order), scaled by how many rows it has, so the page stays fast however much data the instance holds; the row counts next to it are exact.
-
-## Cleaning up old data
-
-Under **Clean up old data** you pick:
-
-- **Retention period** — older than 7, 30, 60, or 90 days.
-- **Scope** — all projects, or a single project.
-
-Then **Preview** runs a **dry-run**: it counts exactly what would be removed and **deletes nothing**. You see how many events, transactions, spans, and empty issues a cleanup would remove before committing. Confirm in the dialog to delete.
-
-The cleanup then runs **in the background on the server**. The page shows its progress as it goes, and you can leave it: the cleanup keeps running, and coming back to the page picks it up again. Only one cleanup runs at a time.
+**Delete data now**, beside **Configure retention**, deletes without waiting for the cleanup: pick the kinds (errors, transactions, logs, metrics, uptime checks, cron check-ins, session replays), how old (older than 1 to 365 days) and where (every project or one). The dialog counts what goes as you choose, and the button says how much. It runs in the background like the cleanup, and only one of them runs at a time. It can also delete the source maps no upload uses, and, when you tick them, the **source maps and debug files** not uploaded or used within the chosen age, by the same rule as the cleanup. If the server restarts while it runs, what it already deleted stays deleted, but nothing picks the rest up: run it again (the cleanup, by contrast, finishes the rest on its next run).
 
 What a cleanup does:
 
-- Deletes **events** and **transactions** older than the cutoff (a transaction's **spans** cascade away with it).
-- Removes any **issue** left with zero events — no empty ghost issues are kept.
-- Keeps the denormalized event counts on projects and issues in sync, exactly like deleting an issue does.
-- Deletes in **small batches**, each committed on its own, so it never holds the database for the whole purge and ingestion keeps working while it runs. If the server restarts mid-cleanup, what was already deleted stays deleted; run it again to finish the rest.
+- Deletes **events**, **transactions** (their **spans** go with them), **logs**, **metrics**, **uptime checks**, **cron check-ins** and **session replays** older than each project's period for that kind. A replay's recording files go in an hourly sweep, up to about two hours after the cleanup reports it done. Two kinds of cron check-in stay whatever their age: a run still in progress, and the newest 720 of each monitor environment, the most a failure threshold can count.
+- Deletes the **source maps and debug files** not uploaded or used within each project's period for them. Events already stored keep their symbolicated stack traces: Rustrak symbolicates when an event arrives, not when you read it.
+- Removes any **issue** left with zero events, and keeps the event counts on projects and issues in sync.
+- Deletes the **source maps no upload references** any more: the ones the step above left unused, and the ones a deleted project left behind. Referenced files are never touched.
+- Works in small batches, each committed on its own, so ingestion keeps working. If the server restarts mid-cleanup, what was already deleted stays deleted and the next run finishes the rest. If the server was down at run time, it runs once when it comes back.
+- On SQLite, gives the space it freed back to the disk once the deletes are done, a few megabytes at a time, so the database file shrinks. This needs a database Rustrak created with incremental auto-vacuum, which every new one is; an older file reuses the freed space for new data but keeps its size until it is compacted once, with the **Compact database** button on this page (see [Reclaiming disk space](/configuration/database#reclaiming-disk-space)). Compaction needs free disk of about twice the data it keeps and blocks writes while it runs: errors that arrive meanwhile are kept and processed afterwards, but logs, metrics, traces and sessions are lost. Run it at a quiet time.
+- On PostgreSQL, the freed space is reused for new data, so the tables stop growing, but the database does not shrink. **Compact tables** on this page gives the space back by rewriting each table, locking it while it does: errors keep being accepted, but transactions, spans, logs and metrics sent while their table is rewritten are turned away and lost; see [Reclaiming disk space](/configuration/database#reclaiming-disk-space-on-postgresql) for when it is worth it and what it costs.
 
-Retention is keyed on **ingestion time** (when Rustrak received the data), not on the client-supplied timestamp, so a bad clock on a sender can't hide data from cleanup.
-
-> **Warning:** Cleanup permanently deletes data and **cannot be undone**. Always run the preview first and check the counts.
-
-## Orphaned source maps
-
-Source maps are content-addressed and shared, so deleting a project leaves its source-map files behind with nothing referencing them. The **Orphaned source maps** panel reclaims that space:
-
-- **Preview** counts the orphaned files and the bytes a cleanup would free — it deletes nothing.
-- **Remove** deletes those files from the database and disk.
-
-It only ever touches files that **no upload references** — files still used for symbolication are never removed. Chunks from completed uploads are already cleaned up automatically during assembly, so they don't accumulate.
+> **Warning:** Deleted data is gone for good. Check what the panel says will go before you save.
 
 ## API access
 
-Every endpoint requires an **admin** bearer token (or admin session). Non-admins get `403 Forbidden`.
+Every endpoint takes a [token](/usage/tokens) or a session whose user holds the permission: `storage:read` to look, `storage:update` to change retention, `storage:delete` to delete. Anyone else gets `403 Forbidden`.
 
 ```bash
 # Instance-wide summary
-curl -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+curl -H "Authorization: Bearer YOUR_TOKEN" \
   http://localhost:8080/api/storage/summary
 
 # Per-project breakdown
-curl -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+curl -H "Authorization: Bearer YOUR_TOKEN" \
   http://localhost:8080/api/storage/projects
 
 # Dry-run a cleanup (deletes nothing)
-curl -X POST -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+curl -X POST -H "Authorization: Bearer YOUR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"older_than_days":30}' \
   http://localhost:8080/api/storage/cleanup/preview
 
 # Start the cleanup (optionally scoped to one project). Answers 202 at once.
-curl -X POST -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+curl -X POST -H "Authorization: Bearer YOUR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"older_than_days":30,"project_id":1}' \
   http://localhost:8080/api/storage/cleanup
 
 # Follow it until it is no longer "running"
-curl -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+curl -H "Authorization: Bearer YOUR_TOKEN" \
   http://localhost:8080/api/storage/cleanup/status
 
+# How long ago each project's data arrived, per kind
+curl -H "Authorization: Bearer YOUR_TOKEN" \
+  http://localhost:8080/api/storage/age
+
+# Enforce the saved retention now (202, then follow the cleanup status)
+curl -X POST -H "Authorization: Bearer YOUR_TOKEN" \
+  http://localhost:8080/api/storage/retention/run
+
+# Retention: read it, see what new settings would delete, save them.
+# A null period keeps that kind forever; an override replaces the defaults
+# whole for its project, so a kind it leaves out is kept forever there.
+curl -H "Authorization: Bearer YOUR_TOKEN" \
+  http://localhost:8080/api/storage/retention
+curl -X POST -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"defaults": {"events_days": 90, "transactions_days": 30, "logs_days": 14, "metrics_days": 30, "uptime_days": 30, "crons_days": 90, "replays_days": 30, "debug_files_days": 90},
+       "overrides": [{"project_id": 1, "events_days": 365, "transactions_days": null, "logs_days": 7, "metrics_days": null, "uptime_days": 30, "crons_days": 90, "replays_days": 7}],
+       "frequency": "daily", "hour": 3, "weekday": 0}' \
+  http://localhost:8080/api/storage/retention/preview
+curl -X PUT -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"defaults": {"events_days": 90, "transactions_days": 30, "logs_days": 14, "metrics_days": 30, "uptime_days": 30, "crons_days": 90, "replays_days": 30, "debug_files_days": 90},
+       "overrides": [], "frequency": "weekly", "hour": 4, "weekday": 0}' \
+  http://localhost:8080/api/storage/retention
+
 # Dry-run, then remove, orphaned source maps
-curl -X POST -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+curl -X POST -H "Authorization: Bearer YOUR_TOKEN" \
   http://localhost:8080/api/storage/source-maps/gc/preview
-curl -X POST -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+curl -X POST -H "Authorization: Bearer YOUR_TOKEN" \
   http://localhost:8080/api/storage/source-maps/gc
 ```
 
 The preview returns the counts a cleanup would remove:
 
 ```json
-{ "events": 1240, "transactions": 80000, "spans": 1200000, "logs": 5000, "issues_removed": 37 }
+{ "events": 1240, "transactions": 80000, "spans": 1200000, "logs": 5000, "metrics": 90000, "uptime_checks": 86400, "cron_checkins": 720, "replays": 310, "issues_removed": 37 }
 ```
 
 Starting a cleanup and asking for its status both return the job. `state` is `idle` (none since the server started), `running`, `completed` or `failed`, and `removed` has the same shape as the preview: the rows deleted so far while it runs, the total once it has finished.
@@ -102,25 +111,30 @@ Starting a cleanup and asking for its status both return the job. `state` is `id
 ```json
 {
   "state": "completed",
-  "removed": { "events": 1240, "transactions": 80000, "spans": 1200000, "logs": 5000, "issues_removed": 37 },
+  "removed": { "events": 1240, "transactions": 80000, "spans": 1200000, "logs": 5000, "metrics": 90000, "uptime_checks": 86400, "cron_checkins": 720, "replays": 310, "issues_removed": 37 },
   "started_at": "2026-10-07T10:00:00Z",
   "finished_at": "2026-10-07T10:04:12Z",
   "error": null
 }
 ```
 
-You can also drive all of this from an AI assistant via the [MCP server](/sdks/mcp) — the destructive cleanup tool requires an explicit confirmation flag before it will run.
+You can also drive all of this from an AI assistant via the [MCP server](/sdks/mcp): the cleanup tool, and saving retention that deletes anything, both require an explicit confirmation flag.
 
 ## Behavior reference
 
 | Situation | Result |
 |---|---|
 | Member opens **Settings → Storage** or calls a storage endpoint | `403 Forbidden` |
-| Preview (cleanup or source-map GC) | Counts only — nothing is deleted |
+| Preview (cleanup or source-map GC) | Counts only; nothing is deleted |
 | Start a cleanup | `202 Accepted`; it runs in the background |
 | Start a cleanup while one is running | `409 Conflict` |
 | Server restarts during a cleanup | Batches already deleted stay deleted; run it again for the rest |
 | Cleanup scoped to one project | Other projects' data is never touched |
+| Every kind kept forever, by default and in every override | The cleanup never runs |
+| Project with an override | Its own periods apply; the defaults don't |
 | Issue left with zero events after cleanup | Issue is deleted |
 | Source-map GC | Only unreferenced (orphaned) files are removed |
 | Deleting events | Project and issue event counts stay consistent |
+| Cleanup on SQLite | The freed space goes back to the disk (a database created before incremental auto-vacuum needs a one-off `VACUUM` first) |
+| Cleanup on PostgreSQL | The freed space is reused; it goes back to the disk only with **Compact tables** |
+| Compact tables on PostgreSQL | `202 Accepted`; each table is locked while it is rewritten, and one that stays busy for 5 s fails the run, unchanged. Meanwhile, transactions, spans, logs and metrics for that table get `429` with `X-Sentry-Rate-Limits`; errors are accepted |

@@ -18,7 +18,7 @@
  * template on its own, rather than a paragraph in the alerts page.
  */
 export const TEMPLATE_DOCS_URL =
-  'https://rustrak.github.io/rustrak/usage/alerts/message-body-template';
+  'https://rustrak.dev/usage/alerts/message-body-template';
 
 /**
  * The editor's placeholder: a minimal body, not copy. Held here rather than
@@ -74,6 +74,13 @@ export const TEMPLATE_VARIABLES: readonly TemplateVariable[] = [
     'issue_url',
     'string',
     'https://rustrak.example/issues/sample',
+  ),
+  variable('issue', 'event.id', 'string', '0123456789abcdef0123456789abcdef'),
+  variable(
+    'issue',
+    'event.url',
+    'string',
+    'https://rustrak.example/projects/1/events/sentry/0123456789abcdef0123456789abcdef',
   ),
   variable(
     'issue',
@@ -151,6 +158,21 @@ export const TEMPLATE_PRESETS: readonly TemplatePreset[] = [
     'Slack-compatible',
     `{
   "text": "*{{ issue.title }}* ({{ issue.short_id }})\\n{{ issue_url }}"
+}`,
+  ),
+  preset(
+    'mattermost',
+    'Mattermost',
+    `{
+  "attachments": [
+    {
+      "fallback": "{{ issue.title }} ({{ issue.short_id }})",
+      "color": "#d24b4e",
+      "title": "{{ issue.title }}",
+      "title_link": "{{ issue_url }}",
+      "text": "{{ project.name }} · {{ issue.short_id }} · {{ issue.event_count }} events"
+    }
+  ]
 }`,
   ),
   preset(

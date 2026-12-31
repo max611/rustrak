@@ -1,58 +1,99 @@
+import {
+  SettingSection,
+  SettingsHeader,
+  SettingsListSkeleton,
+} from '@rustrak/ui';
+import { noop, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { useTranslations } from 'use-intl';
-import { getProject } from '@/features/project/api/queries';
-import { listProjectMembers } from '@/features/user/api/queries';
-import { MembersSettings } from '@/features/user/ui/components/members-settings';
-import { translator } from '@/shared/i18n/intl';
-import { loadAll } from '@/shared/lib/results';
-import { LoadFailure } from '@/shared/ui/components/load-failure';
+import { userQueries } from '@/features/user/api/queries';
+import { ProjectMembersList } from '@/features/user/ui/components/project-members-list';
+import { startIfAllowed } from '@/shared/api/permissions';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { NotAuthorized } from '@/shared/ui/components/not-authorized';
+import { PageLoading } from '@/shared/ui/components/page-loading';
+import { usePermissions } from '@/shared/ui/hooks/use-permissions';
 import { useSessionUser } from '@/shared/ui/hooks/use-session-user';
 
+/** Who holds a role on this project, for who manages it without the team page. */
 export const Route = createFileRoute(
   '/_authenticated/projects/$id/settings/members',
 )({
-  head: () => ({
-    meta: [{ title: translator('settings')('members.meta.title') }],
-  }),
-  // Each answer still gets its own branch. `listProjectMembers` used to
-  // `.catch(() => [])`, so an outage rendered "this project has no members"
-  // next to a permission verdict computed from that same empty list.
-  loader: ({ params }) => {
-    const projectId = Number.parseInt(params.id, 10);
-    return loadAll([getProject(projectId), listProjectMembers(projectId)]);
+  loader: ({ context: { queryClient }, params }) => {
+    const projectId = params.id;
+    startIfAllowed(
+      queryClient,
+      (p) => p.can('project-members', 'read', projectId),
+      () => void queryClient.query(userQueries.members(projectId)).catch(noop),
+    );
+    startIfAllowed(
+      queryClient,
+      (p) => p.can('project-members', 'update', projectId),
+      () =>
+        void queryClient
+          .query(userQueries.memberCandidates(projectId))
+          .catch(noop),
+    );
   },
-  component: MembersSettingsPage,
+  pendingComponent: MembersLoading,
+  component: MembersPage,
 });
 
-function MembersSettingsPage() {
+function MembersPage() {
   const t = useTranslations('settings');
-  const { id } = Route.useParams();
-  const loaded = Route.useLoaderData();
-  // The old code fell straight from a `null` user into `canManage: false`, so
-  // an API outage silently rendered a read-only members page that looked
-  // exactly like the one a non-admin sees. The gate above makes that call once
-  // now, and renders the outage screen rather than a plausible demotion.
-  const currentUser = useSessionUser();
-  const projectId = Number.parseInt(id, 10);
-
-  if (!loaded.success) {
-    return <LoadFailure error={loaded.error} title={t('members.loadFailed')} />;
+  const tUser = useTranslations('user');
+  const projectId = Route.useParams().id;
+  const canRead = usePermissions().can('project-members', 'read', projectId);
+  if (canRead) {
+    return <Members projectId={projectId} />;
   }
-
-  const [, members] = loaded.data;
-
-  const currentMembership = members.find(
-    (member) => member.user_id === currentUser.id,
-  );
-  const canManageMembers =
-    currentUser.role === 'admin' || currentMembership?.role === 'admin';
-
   return (
-    <MembersSettings
-      projectId={projectId}
-      members={members}
-      currentUserId={currentUser.id}
-      canManage={canManageMembers}
-    />
+    <>
+      <title>{t('members.meta.title')}</title>
+      <SettingsHeader title={tUser('members.title')} />
+      <NotAuthorized />
+    </>
+  );
+}
+
+/** Separate so the members are only read by who may read them. */
+function Members({ projectId }: { projectId: number }) {
+  const t = useTranslations('settings');
+  const user = useSessionUser();
+  const canUpdate = usePermissions().can(
+    'project-members',
+    'update',
+    projectId,
+  );
+  const { data: members } = useSuspenseQuery(userQueries.members(projectId));
+  // Not suspended: without them the list still stands, and can still remove.
+  const { data: candidates } = useQuery({
+    ...userQueries.memberCandidates(projectId),
+    enabled: canUpdate,
+  });
+  return (
+    <>
+      <title>{t('members.meta.title')}</title>
+      <ProjectMembersList
+        projectId={projectId}
+        members={members}
+        candidates={candidates ?? null}
+        canUpdate={canUpdate}
+        currentUserId={user.id}
+      />
+    </>
+  );
+}
+
+function MembersLoading() {
+  const t = useTranslations('settings');
+  const tUser = useTranslations('user');
+  return (
+    <PageLoading>
+      <title>{t('members.meta.title')}</title>
+      <SettingsHeader title={tUser('members.title')} />
+      <SettingSection title={tUser('members.title')}>
+        <SettingsListSkeleton />
+      </SettingSection>
+    </PageLoading>
   );
 }

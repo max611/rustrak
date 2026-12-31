@@ -1,3 +1,7 @@
+---
+description: "Reference for the Custom Webhook message body template in Rustrak alerts: available fields, syntax and examples."
+---
+
 # Message body template
 
 The Custom Webhook integration sends a request body that you write. This page
@@ -23,7 +27,7 @@ The body field is a small JSON editor rather than a plain text box.
 
 | What | How it works |
 |---|---|
-| **Start from** | Drops in the shape a known service expects: Slack-compatible, Discord, Microsoft Teams, WeCom, DingTalk, Feishu, or a typed body for your own API. Replacing a body you had written shows an **Undo** toast. |
+| **Start from** | Drops in the shape a known service expects: one line of text and a link, Slack-compatible, Discord, Microsoft Teams, WeCom (text or markdown), DingTalk, Feishu, or a typed body for your own API. Replacing a body you had written shows an **Undo** toast. |
 | **Insert field** | Puts a field at the caret. Typing `{{` offers the same list inline, with a one-line description and the sample value of each field. |
 | **Pills** | An inserted field is drawn as one object: it is deleted in one keystroke and never edited from inside. A pill turns red when it names a field the alert does not have. |
 | **Preview** | Under the editor, the body rendered against a sample alert, byte for byte what a delivery would send. It updates a moment after you stop typing. |
@@ -44,6 +48,8 @@ The context is the alert payload. Every field below is available:
 | `issue.level` | string or null | `error`, `warning`, `info`, or absent |
 | `issue.event_count` | number | How many times it has happened |
 | `issue_url` | string | Link to the issue in Rustrak |
+| `event.id` | string | Id of the event that fired the alert |
+| `event.url` | string | Link to that event in Rustrak |
 | `issue.id` | string | Internal issue id |
 | `issue.first_seen` | timestamp | When it was first seen |
 | `issue.last_seen` | timestamp | When it was last seen |
@@ -141,6 +147,22 @@ same way.
 }
 ```
 
+**Mattermost** (an incoming webhook, rendered as a card)
+
+```json
+{
+  "attachments": [
+    {
+      "fallback": "{{ issue.title }} ({{ issue.short_id }})",
+      "color": "#d24b4e",
+      "title": "{{ issue.title }}",
+      "title_link": "{{ issue_url }}",
+      "text": "{{ project.name }} · {{ issue.short_id }} · {{ issue.event_count }} events"
+    }
+  ]
+}
+```
+
 **Discord**
 
 ```json
@@ -184,7 +206,18 @@ same way.
 }
 ```
 
-**DingTalk group bot** (钉钉) takes the same shape. Its `access_token` goes in
+The WeCom markdown preset uses `"msgtype": "markdown"`:
+
+```json
+{
+  "msgtype": "markdown",
+  "markdown": {
+    "content": "### {{ issue.title }}\n> Project: {{ project.name }}\n> Level: {{ issue.level }}\n> [View issue]({{ issue_url }})"
+  }
+}
+```
+
+**DingTalk group bot** (钉钉) takes the same shape as WeCom text. Its `access_token` goes in
 the URL, so paste the full URL from the bot settings into **Webhook URL**.
 
 **Feishu / Lark group bot** (飞书) uses `msg_type`, not `msgtype`:

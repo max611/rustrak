@@ -1,6 +1,8 @@
-import type { TransactionDetail } from '@rustrak/client';
+import type { TransactionDetailResponse } from '@rustrak/client';
 import type { Span, TraceContext } from '@/features/transaction/model/span';
 import { parseEpochSeconds } from '@/shared/lib/protocol-timestamp';
+import { type WaterfallRow, waterfallRows } from '@/shared/lib/waterfall';
+import { rateVital, type VitalRating } from '@/shared/lib/web-vitals';
 
 function asObject(value: unknown): Record<string, unknown> | null {
   // `typeof [] === 'object'`, and a list is never one of the key/value panels
@@ -68,7 +70,7 @@ export interface TransactionPayload {
  * the page and provable on their own.
  */
 export function readTransactionPayload(
-  txn: TransactionDetail,
+  txn: TransactionDetailResponse,
 ): TransactionPayload {
   const data = (txn.data ?? {}) as Record<string, unknown>;
   const trace = asObject(asObject(data.contexts)?.trace) ?? undefined;
@@ -95,4 +97,78 @@ export function readTransactionPayload(
     op: asString(trace?.op),
     status: asString(trace?.status),
   };
+}
+
+/**
+ * The transaction as a tree of rows on its own clock: the transaction itself
+ * at the root, named after it, and every span under its parent. A span whose
+ * parent was never sent hangs off the root rather than off nothing.
+ */
+export function waterfallSpans(
+  payload: TransactionPayload,
+  name: string,
+): WaterfallRow[] {
+  const start = payload.transactionStart;
+  const ms = (seconds: number | null | undefined) =>
+    seconds == null ? null : (seconds - start) * 1000;
+  const rootId = payload.trace?.span_id ?? 'root';
+
+  return waterfallRows(
+    [
+      {
+        id: rootId,
+        spanId: rootId,
+        op: payload.op,
+        description: name,
+        startMs: 0,
+        endMs: ms(payload.transactionEnd),
+        status: payload.status,
+      },
+      ...payload.spans.map((span, index) => ({
+        id: span.span_id ?? `span-${index}`,
+        spanId: span.span_id,
+        parentSpanId: span.parent_span_id,
+        op: span.op,
+        description: span.description,
+        startMs: ms(span.start_timestamp),
+        endMs: ms(span.timestamp),
+        status: span.status,
+        exclusiveMs: span.exclusive_time,
+      })),
+    ],
+    { origin: 0, orphanParentId: rootId },
+  );
+}
+
+export interface MeasurementRow {
+  key: string;
+  value: number;
+  unit?: string;
+  /** One of the web vitals, with a known label and thresholds. */
+  vital: boolean;
+  rating: VitalRating | null;
+}
+
+/** The numeric measurements, the web vitals first and rated. */
+export function readMeasurements(
+  measurements: Record<string, unknown> | null,
+): MeasurementRow[] {
+  if (!measurements) return [];
+  const rows = Object.entries(measurements).flatMap(
+    ([key, raw]): MeasurementRow[] => {
+      const m = asObject(raw);
+      if (!m || typeof m.value !== 'number') return [];
+      const rating = rateVital(key, m.value);
+      return [
+        {
+          key,
+          value: m.value,
+          unit: asString(m.unit),
+          vital: rating !== null,
+          rating,
+        },
+      ];
+    },
+  );
+  return rows.sort((a, b) => Number(b.vital) - Number(a.vital));
 }

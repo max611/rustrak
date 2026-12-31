@@ -22,6 +22,7 @@ import {
   type DataTableFeatures,
   type FilterOption,
 } from './features';
+import { DataTableLabelsProvider } from './labels';
 import { type DataTableQuery, emptyTableQuery } from './query';
 import { useDataTable } from './use-data-table';
 
@@ -330,6 +331,7 @@ function IssuesTable({
   loading = false,
   data = undefined as Issue[] | undefined,
   onRowClick = (row: { id: string }) => console.info('open', row.id),
+  rowMenu = issueRowMenu,
 }) {
   const [query, setQuery] = useState<DataTableQuery>(() => ({
     ...emptyTableQuery(10),
@@ -349,7 +351,7 @@ function IssuesTable({
     onQueryChange: (updater) => setQuery((previous) => updater(previous)),
     getRowId: (issue) => issue.id,
     enableSelection: true,
-    rowMenu: issueRowMenu,
+    rowMenu,
   });
 
   return (
@@ -532,6 +534,70 @@ export const RowMenu: Story = {
   },
 };
 
+/**
+ * The menu is portalled, and React bubbles a portal's clicks through the
+ * component tree: picking an item must not also open the row under it.
+ */
+const menuItemLeavesRowSpy = fn();
+const menuItemDeleteSpy = fn();
+
+export const MenuItemLeavesRowClosed: Story = {
+  render: () => (
+    <IssuesTable
+      onRowClick={menuItemLeavesRowSpy}
+      rowMenu={(row) =>
+        issueRowMenu(row).map((action) =>
+          action.id === 'delete'
+            ? { ...action, onSelect: () => menuItemDeleteSpy(row.original) }
+            : action,
+        )
+      }
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const body = within(document.body);
+    const firstRow = canvas.getAllByRole('row')[1] as HTMLElement;
+    await userEvent.click(
+      within(firstRow).getByRole('button', { name: 'Row actions' }),
+    );
+    const menu = await body.findByRole('menu');
+    await userEvent.click(
+      within(menu).getByRole('menuitem', { name: /Delete/ }),
+    );
+    // The action ran, once, for the row whose menu was opened...
+    await expect(menuItemDeleteSpy).toHaveBeenCalledTimes(1);
+    const [issue] = menuItemDeleteSpy.mock.calls[0] as [Issue];
+    await expect(firstRow).toHaveTextContent(issue.title);
+    await expect(firstRow).toHaveTextContent(issue.culprit);
+    // ...and the row under it did not open.
+    await expect(menuItemLeavesRowSpy).not.toHaveBeenCalled();
+  },
+};
+
+/**
+ * The checkbox is 14 px in a 40 px cell: a click that misses it but lands
+ * in its cell ticks the row instead of opening it (#563).
+ */
+const selectCellLeavesRowSpy = fn();
+
+export const SelectCellTicksRow: Story = {
+  render: () => <IssuesTable onRowClick={selectCellLeavesRowSpy} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const firstRow = canvas.getAllByRole('row')[1] as HTMLElement;
+    const box = within(firstRow).getByRole('checkbox', { name: 'Select row' });
+    const cell = box.closest('td') as HTMLElement;
+
+    await userEvent.click(cell);
+    await expect(box).toBeChecked();
+    await expect(selectCellLeavesRowSpy).not.toHaveBeenCalled();
+
+    await userEvent.click(cell);
+    await expect(box).not.toBeChecked();
+  },
+};
+
 /** A row opens with Enter once focus reaches it -- the keyboard path for `onRowClick`. */
 const rowOpensFromKeyboardSpy = fn();
 
@@ -589,6 +655,284 @@ export const BarAndHeaderStayInSync: Story = {
     await expect(canvas.getAllByText(/PaymentDeclined/).length).toBeGreaterThan(
       0,
     );
+  },
+};
+
+/** A sized column takes the arrow keys on its edge, and the drag's width. */
+export const ResizesColumns: Story = {
+  render: () => <IssuesTable />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const [handle] = canvas.getAllByRole('separator', {
+      name: 'Resize column',
+    });
+    const before = Number(handle?.getAttribute('aria-valuenow'));
+
+    handle?.focus();
+    await userEvent.keyboard('{ArrowRight}');
+
+    await waitFor(() =>
+      expect(Number(handle?.getAttribute('aria-valuenow'))).toBe(before + 16),
+    );
+  },
+};
+
+/** j and k walk the rows, x ticks the one you are on. */
+export const WalksRowsFromKeyboard: Story = {
+  render: () => <IssuesTable />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const [, first, second] = canvas.getAllByRole('row') as HTMLElement[];
+
+    first?.focus();
+    await userEvent.keyboard('j');
+    await expect(second).toHaveFocus();
+
+    await userEvent.keyboard('x');
+    await expect(second).toHaveAttribute('data-selected', 'true');
+
+    await userEvent.keyboard('k');
+    await expect(first).toHaveFocus();
+  },
+};
+
+/** With a modifier held the keys are the browser's or the app's, not the row's. */
+export const LeavesModifiedKeysAlone: Story = {
+  render: () => <IssuesTable />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const [, first] = canvas.getAllByRole('row') as HTMLElement[];
+
+    first?.focus();
+    await userEvent.keyboard('{Control>}j{/Control}');
+    await expect(first).toHaveFocus();
+
+    await userEvent.keyboard('{Meta>}x{/Meta}');
+    await expect(first).not.toHaveAttribute('data-selected', 'true');
+  },
+};
+
+/** A cancelled touch or pen drag ends the resize, like a release does. */
+export const CancelledDragStopsResizing: Story = {
+  render: () => <IssuesTable />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const [handle] = canvas.getAllByRole('separator', {
+      name: 'Resize column',
+    });
+    if (!handle) throw new Error('no resize handle');
+    const pointer = (type: string, clientX: number) =>
+      new PointerEvent(type, { bubbles: true, clientX, pointerId: 1 });
+
+    handle.dispatchEvent(pointer('pointerdown', 100));
+    window.dispatchEvent(pointer('pointercancel', 100));
+    const before = handle.getAttribute('aria-valuenow');
+    window.dispatchEvent(pointer('pointermove', 300));
+
+    await expect(handle).not.toHaveAttribute('data-resizing');
+    await expect(handle.getAttribute('aria-valuenow')).toBe(before);
+  },
+};
+
+/** Every word comes from the provider, so a screen is never half translated. */
+export const SpeaksTheReadersLanguage: Story = {
+  render: () => (
+    <DataTableLabelsProvider
+      labels={{
+        locale: 'es-ES',
+        range: (first, last, total) => `${first}–${last} de ${total}`,
+        chooseColumns: 'Elegir columnas',
+      }}
+    >
+      <IssuesTable />
+    </DataTableLabelsProvider>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByText(/1–10 de 60/)).toBeInTheDocument();
+    await expect(
+      canvas.getByRole('button', { name: 'Elegir columnas' }),
+    ).toBeInTheDocument();
+  },
+};
+
+/** A tick leaves with its row: the selection only ever holds visible rows. */
+export const SelectionFollowsTheRows: Story = {
+  render: () => <IssuesTable />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const [box] = canvas.getAllByRole('checkbox', { name: 'Select row' });
+    if (box) await userEvent.click(box);
+    await expect(canvas.getAllByText('1 selected').length).toBeGreaterThan(0);
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Next page' }));
+
+    await waitFor(() =>
+      expect(canvas.queryAllByText(/selected/)).toHaveLength(0),
+    );
+  },
+};
+
+/*
+ * The fit stories: a level, a flexible title and a "Volume" group whose two
+ * leaves are optional -- 88 + 320 + 96 + 88 = 592 px when all are shown.
+ */
+const fitColumns = columnHelper.columns([
+  ...columns.slice(0, 2),
+  columnHelper.group({
+    id: 'volume',
+    header: 'Volume',
+    columns: columnHelper.columns([
+      columnHelper.accessor('events', {
+        id: 'events',
+        header: 'Events',
+        meta: { label: 'Events', width: 96, align: 'end', drop: 1 },
+      }),
+      columnHelper.accessor('users', {
+        id: 'users',
+        header: 'Users',
+        meta: { label: 'Users', width: 88, align: 'end', drop: 2 },
+      }),
+    ]),
+  }),
+]);
+
+function FitTable({ width }: { width: number }) {
+  const [query, setQuery] = useState<DataTableQuery>(() => emptyTableQuery(5));
+  const table = useDataTable({
+    data: ISSUES.slice(0, 5),
+    columns: fitColumns,
+    rowCount: 5,
+    query,
+    onQueryChange: (updater) => setQuery((previous) => updater(previous)),
+    getRowId: (issue) => issue.id,
+  });
+  return (
+    <TooltipProvider>
+      {/* The card's border takes 2 px of this. */}
+      <div style={{ width }}>
+        <DataTable table={table} />
+      </div>
+    </TooltipProvider>
+  );
+}
+
+const headerOf = (canvasElement: HTMLElement, name: string) =>
+  Array.from(canvasElement.querySelectorAll('th')).find(
+    (th) => th.textContent?.trim() === name,
+  );
+
+/** Every header row spans exactly the leaf columns the body draws. */
+const expectHeaderRowsAligned = async (canvasElement: HTMLElement) => {
+  const leaves = canvasElement.querySelectorAll('tbody tr:first-child td');
+  for (const tr of canvasElement.querySelectorAll('thead tr')) {
+    const span = Array.from(tr.querySelectorAll('th')).reduce(
+      (sum, th) => sum + th.colSpan,
+      0,
+    );
+    await expect(span).toBe(leaves.length);
+  }
+};
+
+/** One leaf of a group steps aside: the group narrows to the leaf left. */
+export const GroupNarrowsWithDroppedLeaf: Story = {
+  render: () => <FitTable width={562} />,
+  play: async ({ canvasElement }) => {
+    await waitFor(() =>
+      expect(headerOf(canvasElement, 'Events')).toBeUndefined(),
+    );
+    await expect(headerOf(canvasElement, 'Users')).toBeDefined();
+    await expect(headerOf(canvasElement, 'Volume')?.colSpan).toBe(1);
+    await expectHeaderRowsAligned(canvasElement);
+  },
+};
+
+/** With every leaf gone, the group heading goes with them. */
+export const GroupLeavesWithItsLastLeaf: Story = {
+  render: () => <FitTable width={452} />,
+  play: async ({ canvasElement }) => {
+    await waitFor(() =>
+      expect(headerOf(canvasElement, 'Users')).toBeUndefined(),
+    );
+    await expect(headerOf(canvasElement, 'Events')).toBeUndefined();
+    await expect(headerOf(canvasElement, 'Volume')).toBeUndefined();
+    await expectHeaderRowsAligned(canvasElement);
+  },
+};
+
+/** The columns fit before the first paint, without the observer's callback. */
+export const FitsBeforeTheFirstPaint: Story = {
+  beforeEach: () => {
+    const observer = window.ResizeObserver;
+    window.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    return () => {
+      window.ResizeObserver = observer;
+    };
+  },
+  render: () => <FitTable width={562} />,
+  play: async ({ canvasElement }) => {
+    await expect(headerOf(canvasElement, 'Events')).toBeUndefined();
+    await expect(headerOf(canvasElement, 'Users')).toBeDefined();
+  },
+};
+
+/**
+ * A table that fits draws no sideways scroll: the last column's resize
+ * handle stays inside the card instead of sitting astride its edge.
+ */
+export const FittedTableDoesNotScrollSideways: Story = {
+  render: () => <FitTable width={600} />,
+  play: async ({ canvasElement }) => {
+    await expect(headerOf(canvasElement, 'Users')).toBeDefined();
+    const scroller = canvasElement.querySelector('table')?.parentElement;
+    if (!scroller) throw new Error('no scroller');
+    await expect(scroller.scrollWidth).toBe(scroller.clientWidth);
+  },
+};
+
+/**
+ * Widening an optional column past the fit must not drop that column: its
+ * handle holds the focus, and the next key has to be able to undo the last.
+ * Once the handle lets go, the fit is decided again.
+ */
+export const ResizedColumnStaysWhileResizing: Story = {
+  render: () => <FitTable width={600} />,
+  play: async ({ canvasElement }) => {
+    const events = await waitFor(() => {
+      const th = headerOf(canvasElement, 'Events');
+      if (!th) throw new Error('Events not shown yet');
+      return th;
+    });
+    const handle = within(events).getByRole('separator');
+    const before = Number(handle.getAttribute('aria-valuenow'));
+
+    handle.focus();
+    await userEvent.keyboard('{ArrowRight}');
+    await waitFor(() =>
+      expect(Number(handle.getAttribute('aria-valuenow'))).toBe(before + 16),
+    );
+    // The other optional column made the room instead.
+    await expect(handle.isConnected).toBe(true);
+    await expect(handle).toHaveFocus();
+    await expect(headerOf(canvasElement, 'Users')).toBeUndefined();
+
+    await userEvent.keyboard('{ArrowLeft}');
+    await waitFor(() =>
+      expect(Number(handle.getAttribute('aria-valuenow'))).toBe(before),
+    );
+    await waitFor(() => expect(headerOf(canvasElement, 'Users')).toBeDefined());
+
+    // Widen again and let go: now Events is the first to step aside.
+    await userEvent.keyboard('{ArrowRight}');
+    handle.blur();
+    await waitFor(() =>
+      expect(headerOf(canvasElement, 'Events')).toBeUndefined(),
+    );
+    await expectHeaderRowsAligned(canvasElement);
   },
 };
 

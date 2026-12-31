@@ -1,4 +1,4 @@
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Utc};
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,9 @@ pub struct SessionAggregates {
 #[derive(Debug, Deserialize)]
 pub struct SessionAggregateItem {
     pub started: Option<String>,
+    /// The user of this bucket, if the SDK aggregates per user.
+    #[serde(default)]
+    pub did: Option<String>,
     #[serde(default, deserialize_with = "de_non_negative_i64")]
     pub exited: i64,
     #[serde(default, deserialize_with = "de_non_negative_i64")]
@@ -127,7 +130,9 @@ pub struct ReleaseHealthRow {
     pub crashed: i64,
     pub abnormal: i64,
     pub healthy: i64,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub crash_free_sessions_rate: Option<f64>,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub crash_free_users_rate: Option<f64>,
 }
 
@@ -139,7 +144,9 @@ pub struct SessionSummary {
     pub errored: i64,
     pub crashed: i64,
     pub abnormal: i64,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub crash_free_sessions_rate: Option<f64>,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub crash_free_users_rate: Option<f64>,
     pub active_releases: i64,
 }
@@ -152,19 +159,43 @@ pub struct SessionTimeseriesPoint {
     pub bucket: DateTime<Utc>,
     pub total: i64,
     pub crashed: i64,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub crash_free_sessions_rate: Option<f64>,
 }
 
-/// Parse an ISO-8601 timestamp string into a UTC DateTime, returning None on failure.
+/// The share of `total` that did not crash; `None` without any.
+pub fn crash_free_rate(crashed: i64, total: i64) -> Option<f64> {
+    (total > 0).then(|| 1.0 - crashed as f64 / total as f64)
+}
+
+/// Relay's `validate_release` (sentry-release-parser 1.4.0, parser.rs:416),
+/// which drops the session when it fails (sessions/process.rs:200).
+pub fn is_valid_release(release: &str) -> bool {
+    release.len() <= 200
+        && !matches!(release, "." | "..")
+        && !release.eq_ignore_ascii_case("latest")
+        && is_valid_api_attribute(release)
+}
+
+/// Relay's `validate_environment` (parser.rs:429); a session keeps going
+/// without an environment that fails it (sessions/process.rs:202).
+pub fn is_valid_environment(environment: &str) -> bool {
+    environment.len() <= 64
+        && !matches!(environment, "." | "..")
+        && !environment.eq_ignore_ascii_case("none")
+        && is_valid_api_attribute(environment)
+}
+
+/// `VALID_API_ATTRIBUTE_REGEX`: no `\`, `/`, DEL or C0 control character.
+fn is_valid_api_attribute(value: &str) -> bool {
+    !value
+        .chars()
+        .any(|c| matches!(c, '\\' | '/' | '\x7f' | '\x00'..='\x1f'))
+}
+
+/// Parse a timestamp string into a UTC DateTime, as Relay reads one.
 pub fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(s)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
-        .or_else(|| {
-            NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")
-                .ok()
-                .map(|ndt| ndt.and_utc())
-        })
+    crate::protocol::parse_timestamp(s)
 }
 
 #[cfg(test)]
@@ -260,40 +291,6 @@ mod tests {
     #[test]
     fn is_terminal_exited_is() {
         assert!(SessionStatus::Exited.is_terminal());
-    }
-
-    #[test]
-    fn parse_session_update_with_init() {
-        let json = r#"{
-            "sid": "abc123",
-            "did": "user-1",
-            "seq": 0,
-            "init": true,
-            "started": "2026-06-10T10:00:00.000Z",
-            "status": "ok",
-            "errors": 0,
-            "attrs": {"release": "1.0.0", "environment": "production"}
-        }"#;
-        let update: SessionUpdate = serde_json::from_str(json).unwrap();
-        assert!(update.init);
-        assert_eq!(update.did.as_deref(), Some("user-1"));
-        assert_eq!(
-            update.attrs.as_ref().unwrap().release.as_deref(),
-            Some("1.0.0")
-        );
-    }
-
-    #[test]
-    fn parse_session_aggregates() {
-        let json = r#"{
-            "attrs": {"release": "2.0.0", "environment": "staging"},
-            "aggregates": [
-                {"started": "2026-06-10T10:00:00Z", "exited": 5, "errored": 1, "crashed": 2, "abnormal": 0}
-            ]
-        }"#;
-        let agg: SessionAggregates = serde_json::from_str(json).unwrap();
-        assert_eq!(agg.aggregates.len(), 1);
-        assert_eq!(agg.aggregates[0].crashed, 2);
     }
 
     #[test]

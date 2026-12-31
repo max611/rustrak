@@ -1,11 +1,52 @@
 pub mod cursor;
 
-pub use cursor::{EventCursor, IssueCursor, TransactionCursor};
+pub use cursor::EventCursor;
 
 use serde::{Deserialize, Serialize};
 
-/// Default page size for pagination
+/// The page size of a list that names no other.
 pub const PAGE_SIZE: i64 = 20;
+
+/// The largest page any list serves.
+pub const MAX_PER_PAGE: i64 = 100;
+
+/// The most rows a list over `spans` or `transactions` counts. Sentry's
+/// `MAX_HITS_LIMIT` (`sentry/api/paginator.py`): past it the total reads
+/// "1000+", because an exact count reads every matching row.
+pub const MAX_HITS: i64 = 1000;
+
+/// A requested page size, refused outside 1..=[`MAX_PER_PAGE`] with Sentry's
+/// own message (`clamp_pagination_per_page`, `utils/pagination_factory.py`):
+/// a page silently smaller than asked for reads as the end of the list.
+pub fn per_page(requested: i64) -> crate::error::AppResult<i64> {
+    if (1..=MAX_PER_PAGE).contains(&requested) {
+        Ok(requested)
+    } else {
+        Err(crate::error::AppError::Validation(format!(
+            "Invalid per_page value. Must be between 1 and {MAX_PER_PAGE}."
+        )))
+    }
+}
+
+/// A requested 1-indexed page, refused below 1.
+pub fn page(requested: i64) -> crate::error::AppResult<i64> {
+    if requested >= 1 {
+        Ok(requested)
+    } else {
+        Err(crate::error::AppError::Validation(format!(
+            "page must be >= 1, got {requested}"
+        )))
+    }
+}
+
+/// The rows before a 1-indexed `page`. `page` comes from the query string, so
+/// a page below 1 is the first and one past any offset saturates: an empty
+/// page rather than an overflow or a negative `OFFSET`.
+pub fn offset(page: i64, per_page: i64) -> i64 {
+    page.max(1)
+        .saturating_sub(1)
+        .saturating_mul(per_page.max(0))
+}
 
 /// Paginated response wrapper (cursor-based)
 #[derive(Debug, Serialize)]
@@ -43,7 +84,7 @@ pub struct OffsetPaginatedResponse<T> {
 impl<T> OffsetPaginatedResponse<T> {
     pub fn new(items: Vec<T>, total_count: i64, page: i64, per_page: i64) -> Self {
         let per_page = per_page.max(1);
-        let total_pages = (total_count + per_page - 1) / per_page;
+        let total_pages = total_count.saturating_add(per_page - 1) / per_page;
         Self {
             items,
             total_count,
@@ -54,8 +95,41 @@ impl<T> OffsetPaginatedResponse<T> {
     }
 }
 
+/// A page of a list over a table too large to count: [`OffsetPaginatedResponse`]
+/// whose total stops at [`MAX_HITS`].
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(bound = "T: utoipa::ToSchema"))]
+pub struct CappedPaginatedResponse<T> {
+    pub items: Vec<T>,
+    /// How many rows match, counted no further than 1000.
+    pub total_count: i64,
+    /// More rows match than `total_count` says, on pages past `total_pages`.
+    /// To read them all, ask for pages until one comes back short.
+    pub total_capped: bool,
+    pub page: i64,
+    pub per_page: i64,
+    pub total_pages: i64,
+}
+
+impl<T> CappedPaginatedResponse<T> {
+    /// The page of a list that counted `hits` rows and stopped one past
+    /// [`MAX_HITS`].
+    pub fn new(items: Vec<T>, hits: i64, page: i64, per_page: i64) -> Self {
+        let page_of = OffsetPaginatedResponse::new(items, hits.min(MAX_HITS), page, per_page);
+        Self {
+            items: page_of.items,
+            total_count: page_of.total_count,
+            total_capped: hits > MAX_HITS,
+            page: page_of.page,
+            per_page: page_of.per_page,
+            total_pages: page_of.total_pages,
+        }
+    }
+}
+
 /// Sort mode for issues listing
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum IssueSort {
@@ -66,6 +140,10 @@ pub enum IssueSort {
     LastSeen,
     /// Sort by digested_event_count (most/least frequent issues)
     EventCount,
+    /// Sort by first_seen (newest or oldest issues)
+    FirstSeen,
+    /// Sort by priority: high, then medium, then low
+    Priority,
 }
 
 impl IssueSort {
@@ -74,6 +152,8 @@ impl IssueSort {
             IssueSort::DigestOrder => "digest_order",
             IssueSort::LastSeen => "last_seen",
             IssueSort::EventCount => "event_count",
+            IssueSort::FirstSeen => "first_seen",
+            IssueSort::Priority => "priority",
         }
     }
 }
@@ -84,8 +164,46 @@ impl std::fmt::Display for IssueSort {
     }
 }
 
+/// Sort mode for the projects list
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectSort {
+    /// When the project was created
+    #[default]
+    Created,
+    /// When its most recent issue was last seen; projects with none come last
+    LastSeen,
+    /// Its name, case-insensitively
+    Name,
+}
+
+/// What a replay list sorts by: the figures it shows
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ReplaySort {
+    /// When it started
+    #[default]
+    StartedAt,
+    /// How long it ran
+    Duration,
+    /// Its browser's name
+    Browser,
+    /// Its operating system's name
+    Os,
+    /// Clicks nothing answered
+    CountDeadClicks,
+    /// Clicks nothing answered, clicked 5 times or more
+    CountRageClicks,
+    /// Errors sent while it recorded
+    CountErrors,
+    /// Its errors and the pages it went through, as Sentry weighs them
+    Activity,
+}
+
 /// Sort order direction
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum SortOrder {
@@ -101,11 +219,6 @@ impl SortOrder {
             SortOrder::Desc => "desc",
         }
     }
-
-    #[allow(dead_code)] // Utility method for future use
-    pub fn is_desc(&self) -> bool {
-        matches!(self, SortOrder::Desc)
-    }
 }
 
 impl std::fmt::Display for SortOrder {
@@ -114,47 +227,18 @@ impl std::fmt::Display for SortOrder {
     }
 }
 
-/// Query parameters for listing issues (offset-based)
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct ListIssuesQuery {
-    /// Page number (1-indexed, default: 1)
-    #[serde(default = "default_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1))]
-    pub page: i64,
-
-    /// Items per page (default: 20, max: 100)
-    #[serde(default = "default_per_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1, maximum = 100))]
-    pub per_page: i64,
-
-    /// Sort mode (default: last_seen)
-    #[serde(default)]
-    pub sort: IssueSort,
-
-    /// Sort order direction (default: desc)
-    #[serde(default)]
-    pub order: SortOrder,
-
-    /// Filter: open (not resolved, not muted), resolved, muted, all
-    #[serde(default)]
-    pub filter: IssueFilter,
-
-    /// Free-text search across type, value, transaction, and culprit.
-    #[serde(default)]
-    pub q: Option<String>,
-}
-
-fn default_page() -> i64 {
+/// Serde default of a `page` query field.
+pub fn default_page() -> i64 {
     1
 }
 
-fn default_per_page() -> i64 {
+/// Serde default of a `per_page` query field.
+pub fn default_per_page() -> i64 {
     PAGE_SIZE
 }
 
 /// Filter for issues listing
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum IssueFilter {
@@ -169,244 +253,49 @@ pub enum IssueFilter {
     All,
 }
 
-/// Query parameters for listing transactions (offset-based)
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct ListTransactionsQuery {
-    /// Page number (1-indexed, default: 1)
-    #[serde(default = "default_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1))]
-    pub page: i64,
-
-    /// Items per page (default: 20, max: 100)
-    #[serde(default = "default_per_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1, maximum = 100))]
-    pub per_page: i64,
-
-    /// Filter by exact transaction name (lists one group's samples).
-    pub name: Option<String>,
-
-    /// Filter by trace operation (contexts.trace.op), e.g. `http.server`.
-    pub op: Option<String>,
-
-    /// Filter by trace status (contexts.trace.status), e.g. `ok`.
-    pub status: Option<String>,
-
-    /// Filter by environment.
-    pub environment: Option<String>,
-
-    /// Filter by release.
-    pub release: Option<String>,
+/// Which kind of issue a list shows. Feedback is kept out of the default
+/// list, as Sentry's `FeedbackGroup` is (`in_default_search=False`).
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum IssueCategory {
+    /// Issues grouped from error events
+    #[default]
+    Error,
+    /// User feedback, one issue per submission
+    Feedback,
+    /// Performance issues found in transactions: N+1 queries
+    Performance,
+    /// Issues found in session replays: rage clicks and hydration errors
+    Frontend,
 }
 
-/// Query parameters for listing logs (offset-based)
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct ListLogsQuery {
-    /// Page number (1-indexed, default: 1)
-    #[serde(default = "default_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1))]
-    pub page: i64,
-
-    /// Items per page (default: 20, max: 100)
-    #[serde(default = "default_per_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1, maximum = 100))]
-    pub per_page: i64,
-
-    /// Filter by log level (trace/debug/info/warn/error/fatal).
-    pub level: Option<String>,
-
-    /// Filter by trace id.
-    pub trace_id: Option<String>,
+impl IssueCategory {
+    /// The `issues.issue_category` value; also trusted SQL.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Feedback => "feedback",
+            Self::Performance => "performance",
+            Self::Frontend => "frontend",
+        }
+    }
 }
 
-/// Query parameters for listing spans (offset-based)
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct ListSpansQuery {
-    /// Page number (1-indexed, default: 1)
-    #[serde(default = "default_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1))]
-    pub page: i64,
+#[cfg(test)]
+mod tests {
+    use super::offset;
 
-    /// Items per page (default: 20, max: 100)
-    #[serde(default = "default_per_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1, maximum = 100))]
-    pub per_page: i64,
+    #[test]
+    fn offset_skips_the_pages_before() {
+        assert_eq!(offset(1, 25), 0);
+        assert_eq!(offset(3, 25), 50);
+    }
 
-    /// Filter by span operation, e.g. `http.client`.
-    pub op: Option<String>,
-
-    /// Filter by span status.
-    pub status: Option<String>,
-
-    /// Filter by trace id — matches spans regardless of origin (standalone
-    /// or extracted from a transaction), since both share this table.
-    pub trace_id: Option<String>,
-
-    /// Filter by gen_ai.operation.type
-    /// (`agent`/`tool`/`handoff`/`ai_client`/`other`).
-    pub operation_type: Option<String>,
-}
-
-/// Query parameters for AI Agent Monitoring time-series widgets (Agent Runs,
-/// Estimated Cost, Duration).
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct AgentTimeseriesQuery {
-    /// Lookback window in hours (default: all time, no filter).
-    pub period_hours: Option<i64>,
-
-    /// Restrict to spans reporting this environment (default: all).
-    pub environment: Option<String>,
-
-    /// Bucket width in hours (default: 1).
-    #[serde(default = "default_interval_hours")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1))]
-    pub interval_hours: i64,
-}
-
-fn default_interval_hours() -> i64 {
-    1
-}
-
-/// Query parameters for AI Agent Monitoring breakdown widgets (LLM Calls by
-/// Model, Tokens Used by Model, Tool Calls by Tool).
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct AgentBreakdownQuery {
-    /// Lookback window in hours (default: all time, no filter).
-    pub period_hours: Option<i64>,
-
-    /// Restrict to spans reporting this environment (default: all).
-    pub environment: Option<String>,
-
-    /// Max rows returned (default: 3, matching Sentry's own widget cap).
-    #[serde(default = "default_breakdown_limit")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1, maximum = 100))]
-    pub limit: i64,
-}
-
-fn default_breakdown_limit() -> i64 {
-    3
-}
-
-/// Query parameters for the agents-dashboard aggregates that return a whole
-/// table rather than a top-N slice: summary, models, tools/stats.
-///
-/// Deliberately not `AgentBreakdownQuery`: that one carries `limit`, which
-/// these endpoints have no way to honour, and reusing it published a
-/// documented parameter they silently ignored.
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct AgentWindowQuery {
-    /// Lookback window in hours (default: all time, no filter).
-    pub period_hours: Option<i64>,
-
-    /// Restrict to spans reporting this environment (default: all).
-    pub environment: Option<String>,
-}
-
-/// Query parameters for the AI Agent Monitoring Traces table (offset-based).
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct AgentTracesQuery {
-    /// Lookback window in hours (default: all time, no filter). The dashboard
-    /// applies one window to every widget, and this table is one of them.
-    pub period_hours: Option<i64>,
-
-    /// Restrict to spans reporting this environment (default: all).
-    pub environment: Option<String>,
-
-    /// Page number (1-indexed, default: 1)
-    #[serde(default = "default_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1))]
-    pub page: i64,
-
-    /// Items per page (default: 20, max: 100)
-    #[serde(default = "default_per_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1, maximum = 100))]
-    pub per_page: i64,
-}
-
-/// Query parameters for listing monitor check-ins (offset-based)
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct ListCheckInsQuery {
-    /// Page number (1-indexed, default: 1)
-    #[serde(default = "default_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1))]
-    pub page: i64,
-
-    /// Items per page (default: 20, max: 100)
-    #[serde(default = "default_per_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1, maximum = 100))]
-    pub per_page: i64,
-}
-
-/// Query parameters for the transaction stats overview (offset-based)
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct TransactionStatsQuery {
-    /// Page number (1-indexed, default: 1)
-    #[serde(default = "default_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1))]
-    pub page: i64,
-
-    /// Items per page (default: 20, max: 100)
-    #[serde(default = "default_per_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1, maximum = 100))]
-    pub per_page: i64,
-}
-
-/// Query parameters for a single transaction group's aggregate stats.
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct TransactionStatGroupQuery {
-    /// Exact transaction name of the group.
-    pub name: String,
-    /// Trace operation of the group (omit for groups with no op).
-    pub op: Option<String>,
-}
-
-/// Query parameters for listing events
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct ListEventsQuery {
-    /// Sort order direction (default: desc = newest first)
-    #[serde(default)]
-    pub order: SortOrder,
-
-    /// Pagination cursor
-    pub cursor: Option<String>,
-}
-
-/// Query parameters for listing projects (offset-based)
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
-pub struct ListProjectsQuery {
-    /// Page number (1-indexed, default: 1)
-    #[serde(default = "default_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1))]
-    pub page: i64,
-
-    /// Items per page (default: 20, max: 100)
-    #[serde(default = "default_per_page")]
-    #[cfg_attr(feature = "openapi", param(minimum = 1, maximum = 100))]
-    pub per_page: i64,
-
-    /// Sort order direction (default: desc = newest first)
-    #[serde(default)]
-    pub order: SortOrder,
-
-    /// Window for the per-project stats on each row (e.g. `24h`, `7d`).
-    ///
-    /// Omitted means the caller does not want stats at all, and the extra
-    /// aggregate queries are skipped entirely — this is what keeps the plain
-    /// `GET /api/projects` that SDK tooling and the project picker use as
-    /// cheap as it was before the list table grew a sparkline. Sentry's own
-    /// projects endpoint gates its `stats` field on `?statsPeriod=` the same
-    /// way.
-    #[serde(default)]
-    pub stats_period: Option<String>,
+    #[test]
+    fn offset_never_goes_negative_or_overflows() {
+        assert_eq!(offset(0, 25), 0);
+        assert_eq!(offset(-5, 25), 0);
+        assert_eq!(offset(i64::MAX, 100), i64::MAX);
+    }
 }

@@ -1,32 +1,21 @@
-import { useTranslations } from 'use-intl';
 import {
   type Breadcrumb,
   getSummaryBreadcrumbs,
 } from '@/features/event/lib/breadcrumbs';
+import { useTranslations } from '@/shared/i18n/use-translations';
 import { BreadcrumbsExpand } from './breadcrumbs-expand';
 
-interface BreadcrumbsProps {
-  breadcrumbs?: Breadcrumb[] | { values?: Breadcrumb[] };
-}
-
-function normalizeBreadcrumbs(
-  breadcrumbs?: Breadcrumb[] | { values?: Breadcrumb[] },
-): Breadcrumb[] {
-  if (!breadcrumbs) return [];
-  if (Array.isArray(breadcrumbs)) return breadcrumbs;
-  if ('values' in breadcrumbs && Array.isArray(breadcrumbs.values)) {
-    return breadcrumbs.values;
-  }
-  return [];
-}
-
-export function Breadcrumbs({ breadcrumbs }: BreadcrumbsProps) {
+/** `items` as `normalizeBreadcrumbs` (event-schema) returns them. */
+export function Breadcrumbs({
+  breadcrumbs: items,
+}: {
+  breadcrumbs: Breadcrumb[];
+}) {
   const t = useTranslations('events');
-  const items = normalizeBreadcrumbs(breadcrumbs);
 
   if (items.length === 0) {
     return (
-      <div className="py-8 text-center text-sm text-muted-foreground">
+      <div className="py-8 text-center text-meta text-fg-subtle">
         {t('breadcrumbs.empty')}
       </div>
     );

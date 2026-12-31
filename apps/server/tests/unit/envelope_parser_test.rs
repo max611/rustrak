@@ -13,9 +13,16 @@ fn item_type(kind: &EnvelopeItemKind) -> &str {
         EnvelopeItemKind::Session(_) => "session",
         EnvelopeItemKind::Sessions(_) => "sessions",
         EnvelopeItemKind::Log(_) => "log",
+        EnvelopeItemKind::TraceMetric(_) => "trace_metric",
         EnvelopeItemKind::Span(_) => "span",
         EnvelopeItemKind::SpanV2Batch(_) => "span_v2",
         EnvelopeItemKind::CheckIn(_) => "check_in",
+        EnvelopeItemKind::Feedback(_) => "feedback",
+        EnvelopeItemKind::Attachment(_) => "attachment",
+        EnvelopeItemKind::UserReport(_) => "user_report",
+        EnvelopeItemKind::ReplayEvent(_) => "replay_event",
+        EnvelopeItemKind::ReplayRecording(_) => "replay_recording",
+        EnvelopeItemKind::ReplayVideo(_) => "replay_video",
         EnvelopeItemKind::Other(t, _) => t,
     }
 }
@@ -26,9 +33,16 @@ fn raw_payload(kind: &EnvelopeItemKind) -> Option<&[u8]> {
         EnvelopeItemKind::Event(p)
         | EnvelopeItemKind::Transaction(p)
         | EnvelopeItemKind::Log(p)
+        | EnvelopeItemKind::TraceMetric(p)
         | EnvelopeItemKind::Span(p)
         | EnvelopeItemKind::SpanV2Batch(p)
-        | EnvelopeItemKind::CheckIn(p) => Some(p),
+        | EnvelopeItemKind::CheckIn(p)
+        | EnvelopeItemKind::Feedback(p)
+        | EnvelopeItemKind::UserReport(p)
+        | EnvelopeItemKind::ReplayEvent(p)
+        | EnvelopeItemKind::ReplayRecording(p)
+        | EnvelopeItemKind::ReplayVideo(p) => Some(p),
+        EnvelopeItemKind::Attachment(a) => Some(&a.payload),
         EnvelopeItemKind::Other(_, p) => Some(p),
         EnvelopeItemKind::Session(_) | EnvelopeItemKind::Sessions(_) => None,
     }
@@ -48,10 +62,6 @@ fn envelope_with_item(item_type: &str, content_type: &str, body: &[u8]) -> Vec<u
     data
 }
 
-// =============================================================================
-// Log item tests (Sentry "log" item type — OurLog container)
-// =============================================================================
-
 #[test]
 fn test_parse_log_item_maps_to_log_variant() {
     let body = br#"{"items":[{"timestamp":1544719860.0,"trace_id":"5b8efff798038103d269b633813fc60c","level":"info","body":"hello"}]}"#;
@@ -69,9 +79,40 @@ fn test_parse_log_item_maps_to_log_variant() {
     assert_eq!(raw_payload(&result.items[0]).unwrap(), body);
 }
 
-// =============================================================================
-// Span v2 item tests (Sentry "span" item type + SpanV2Container content-type)
-// =============================================================================
+#[test]
+fn test_parse_trace_metric_item_maps_to_trace_metric_variant() {
+    let body = br#"{"items":[{"timestamp":1544719860.0,"trace_id":"5b8efff798038103d269b633813fc60c","name":"jobs.processed","type":"counter","value":1}]}"#;
+    let data = envelope_with_item(
+        "trace_metric",
+        "application/vnd.sentry.items.trace-metric+json",
+        body,
+    );
+
+    let mut parser = EnvelopeParser::new(bytes::Bytes::copy_from_slice(&data));
+    let result = parser.parse().unwrap();
+
+    assert_eq!(result.items.len(), 1);
+    assert!(
+        matches!(result.items[0], EnvelopeItemKind::TraceMetric(_)),
+        "expected TraceMetric variant, got {:?}",
+        item_type(&result.items[0])
+    );
+    assert!(!result.items[0].requires_event());
+    assert_eq!(raw_payload(&result.items[0]).unwrap(), body);
+}
+
+#[test]
+fn test_parse_check_in_item_maps_to_check_in_variant() {
+    let body = br#"{"monitor_slug":"nightly","status":"ok"}"#;
+    let data = envelope_with_item("check_in", "application/json", body);
+
+    let mut parser = EnvelopeParser::new(bytes::Bytes::copy_from_slice(&data));
+    let result = parser.parse().unwrap();
+
+    assert!(matches!(result.items[0], EnvelopeItemKind::CheckIn(_)));
+    assert!(!result.items[0].requires_event());
+    assert_eq!(raw_payload(&result.items[0]).unwrap(), body);
+}
 
 #[test]
 fn test_parse_span_v2_item_maps_to_span_v2_batch_variant() {
@@ -110,10 +151,6 @@ fn test_parse_span_item_without_v2_content_type_stays_legacy() {
         item_type(&result.items[0])
     );
 }
-
-// =============================================================================
-// Basic Parsing Tests (moved from inline tests)
-// =============================================================================
 
 #[test]
 fn test_parse_simple_envelope() {
@@ -160,10 +197,6 @@ fn test_parse_envelope_multiple_items() {
     assert_eq!(item_type(&result.items[0]), "event");
     assert_eq!(item_type(&result.items[1]), "session");
 }
-
-// =============================================================================
-// Envelope Headers Tests
-// =============================================================================
 
 #[test]
 fn test_parse_full_envelope_headers() {
@@ -212,10 +245,6 @@ fn test_parse_invalid_envelope_headers_json() {
     assert!(err.to_string().contains("Invalid envelope headers JSON"));
 }
 
-// =============================================================================
-// Item Headers Tests
-// =============================================================================
-
 #[test]
 fn test_parse_item_with_content_type() {
     // content_type is in ItemHeaders which is consumed — we only check that parsing succeeds
@@ -247,10 +276,6 @@ fn test_parse_item_missing_type() {
     // serde should fail because "type" is required
     assert!(result.is_err());
 }
-
-// =============================================================================
-// Item Types Tests
-// =============================================================================
 
 #[test]
 fn test_parse_event_item() {
@@ -320,7 +345,7 @@ fn test_parse_attachment_item() {
     let mut parser = EnvelopeParser::new(bytes::Bytes::copy_from_slice(envelope));
     let result = parser.parse().unwrap();
 
-    assert!(matches!(result.items[0], EnvelopeItemKind::Other(ref t, _) if t == "attachment"));
+    assert!(matches!(result.items[0], EnvelopeItemKind::Attachment(_)));
     assert_eq!(raw_payload(&result.items[0]).unwrap(), b"data");
 }
 
@@ -356,6 +381,9 @@ fn test_attachment_and_security_items_require_event_id() {
                 item_type: item_type.to_string(),
                 length: None,
                 content_type: None,
+                item_count: None,
+                filename: None,
+                attachment_type: None,
             },
             bytes::Bytes::from_static(b"payload"),
         ));
@@ -363,9 +391,60 @@ fn test_attachment_and_security_items_require_event_id() {
     }
 }
 
-// =============================================================================
-// Length Field Tests
-// =============================================================================
+#[test]
+fn test_attachment_payload_is_kept_byte_for_byte() {
+    // Not JSON: the NUL-escape scrub must not touch it, and raw bytes,
+    // newlines included, must survive.
+    let body: &[u8] = b"\x89PNG\r\n\x1a\n\x00\\u0000\n\xff";
+    let header = format!(
+        r#"{{"type":"attachment","length":{},"filename":"screenshot.png","content_type":"image/png"}}"#,
+        body.len()
+    );
+    let mut data = format!("{{\"event_id\":\"abc123\"}}\n{header}\n").into_bytes();
+    data.extend_from_slice(body);
+    let mut parser = EnvelopeParser::new(bytes::Bytes::from(data));
+    let result = parser.parse().unwrap();
+
+    let EnvelopeItemKind::Attachment(attachment) = &result.items[0] else {
+        panic!("expected an attachment item");
+    };
+    assert_eq!(attachment.payload.as_ref(), body);
+    assert_eq!(attachment.filename.as_deref(), Some("screenshot.png"));
+    assert_eq!(attachment.content_type.as_deref(), Some("image/png"));
+    assert_eq!(attachment.attachment_type, None);
+    assert!(result.items[0].requires_event());
+}
+
+#[test]
+fn test_attachment_may_exceed_the_json_item_limit() {
+    // Relay's attachment limit is far above its event limit; one large
+    // screenshot must not cost the envelope its feedback.
+    let body = vec![7u8; 2 * 1024 * 1024];
+    let data = envelope_with_item("attachment", "image/png", &body);
+    let mut parser = EnvelopeParser::new(bytes::Bytes::from(data));
+    assert!(parser.parse().is_ok());
+}
+
+#[test]
+fn test_feedback_and_user_report_items_are_typed_and_require_event_id() {
+    // Relay: `Item::requires_event()` is true for UserReport and UserReportV2.
+    for item_type in ["feedback", "user_report"] {
+        let data = envelope_with_item(item_type, "application/json", br#"{"a":1}"#);
+        let mut parser = EnvelopeParser::new(bytes::Bytes::copy_from_slice(&data));
+        let result = parser.parse().unwrap();
+
+        assert_eq!(item_type_of(&result.items[0]), item_type);
+        assert_eq!(raw_payload(&result.items[0]), Some(&br#"{"a":1}"#[..]));
+        assert!(result.items[0].requires_event());
+    }
+}
+
+fn item_type_of(kind: &EnvelopeItemKind) -> String {
+    match kind {
+        EnvelopeItemKind::Other(t, _) => format!("other:{t}"),
+        kind => item_type(kind).to_string(),
+    }
+}
 
 #[test]
 fn test_parse_explicit_length() {
@@ -437,10 +516,6 @@ fn test_parse_without_length_single_item() {
     );
 }
 
-// =============================================================================
-// Payload with Newlines Tests
-// =============================================================================
-
 #[test]
 fn test_parse_payload_with_newlines_using_length() {
     // If we use length, we can have newlines in the payload
@@ -477,10 +552,6 @@ fn test_parse_json_payload_with_escaped_newlines() {
     assert_eq!(raw_payload(&result.items[0]).unwrap(), payload);
 }
 
-// =============================================================================
-// Multiple Items Tests
-// =============================================================================
-
 #[test]
 fn test_parse_three_items() {
     let envelope = b"{\"event_id\":\"abc\"}\n{\"type\":\"event\",\"length\":2}\n{}\n{\"type\":\"session\",\"length\":15}\n{\"status\":\"ok\"}\n{\"type\":\"transaction\",\"length\":2}\n{}\n";
@@ -504,10 +575,6 @@ fn test_parse_mixed_length_items() {
     assert_eq!(raw_payload(&result.items[0]).unwrap(), b"{}");
     assert_eq!(raw_payload(&result.items[1]).unwrap(), b"{\"s\":1}");
 }
-
-// =============================================================================
-// Edge Cases and Error Handling
-// =============================================================================
 
 #[test]
 fn test_parse_no_items() {
@@ -575,10 +642,6 @@ fn test_parse_binary_payload() {
     assert_eq!(raw_payload(&result.items[0]).unwrap(), binary);
 }
 
-// =============================================================================
-// Unicode Tests
-// =============================================================================
-
 #[test]
 fn test_parse_unicode_in_payload() {
     let payload = "{\"message\":\"¡Hola! 你好 🎉\"}";
@@ -608,10 +671,6 @@ fn test_parse_unicode_in_event_id() {
     assert!(result.headers.event_id.is_some());
 }
 
-// =============================================================================
-// Size Limit Tests
-// =============================================================================
-
 #[test]
 fn test_payload_size_exactly_at_limit() {
     // Create a payload exactly at 1MB limit
@@ -633,13 +692,12 @@ fn test_payload_size_exactly_at_limit() {
 
 #[test]
 fn test_payload_size_over_limit() {
-    // Non-"event" items keep the original 1MB limit — "event" items get a
-    // relaxed ceiling instead (see ingest::parser::MAX_RAW_EVENT_SIZE and
-    // its unit tests) so the digest pipeline's trimming pass has verbose-
-    // but-legitimate payloads to work with instead of just rejecting them.
+    // A transaction keeps Relay's 1 MiB event limit; "event" items get a
+    // relaxed ceiling instead (see ingest::parser::MAX_RAW_EVENT_SIZE), and
+    // every other type its own Relay limit (ingest::parser::SizeLimit).
     let payload_size = 1024 * 1024 + 1; // 1MB + 1 byte
     let header = format!(
-        "{{\"event_id\":\"abc\"}}\n{{\"type\":\"session\",\"length\":{}}}\n",
+        "{{\"event_id\":\"abc\"}}\n{{\"type\":\"transaction\",\"length\":{}}}\n",
         payload_size
     );
     let mut envelope = header.into_bytes();
@@ -652,10 +710,6 @@ fn test_payload_size_over_limit() {
     let err = result.unwrap_err();
     assert!(err.to_string().contains("exceeds"));
 }
-
-// =============================================================================
-// Real-world Envelope Formats
-// =============================================================================
 
 #[test]
 fn test_parse_sentry_python_style_envelope() {

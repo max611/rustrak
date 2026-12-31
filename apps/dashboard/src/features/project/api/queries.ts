@@ -4,86 +4,147 @@
  * `stats` lives here rather than in a slice of its own: the aggregates are
  * *of a project*, not a concept a user manipulates.
  */
-import type {
-  EventTimeseries,
-  ListProjectsOptions,
-  OffsetPaginatedResponse,
-  Project,
-  ProjectStatsSummary,
-  RateLimits,
-  Result,
-  RustrakError,
-} from '@rustrak/client';
-import { createClient } from '@/shared/api/rustrak';
+import type { ProjectsListData, SidebarProjects } from '@rustrak/client';
+import { queryOptions } from '@tanstack/react-query';
+import { allProjects, projectScope } from '@/shared/api/keys';
+import { orThrow } from '@/shared/api/query';
+import { api } from '@/shared/api/rustrak';
 
 /**
- * Get projects with pagination.
- *
- * @param options - Optional pagination options
- * @returns Paginated list of projects, or the failure that stopped it
+ * How many projects a picker (the sidebar, the command bar, the token and team
+ * dialogs) carries. The frame reads it on *every* authenticated page, so it is
+ * one request, not a page-through; an instance past this many needs a
+ * server-side search, which is a different change to making this bigger.
  */
-export async function getProjects(
-  options?: ListProjectsOptions,
-): Promise<Result<OffsetPaginatedResponse<Project>, RustrakError>> {
-  const client = await createClient();
-  return client.projects.list(options);
-}
+const PICKER_LIMIT = 100;
 
 /**
- * Get a single project by ID.
- *
- * @param id - Project ID
- * @returns The project
+ * The sidebar setup the server last confirmed, by a read or a save: what a
+ * failed save goes back to when re-reading fails too. The cache cannot keep
+ * it, since it holds the reader's unsaved clicks. One reader per tab, so one
+ * value.
  */
-export async function getProject(
-  id: number,
-): Promise<Result<Project, RustrakError>> {
-  const client = await createClient();
-  return client.projects.get(id);
+let confirmedSidebar: SidebarProjects | undefined;
+
+export const sidebarConfirmed = {
+  get: () => confirmedSidebar,
+  set: (setup: SidebarProjects) => {
+    confirmedSidebar = setup;
+    return setup;
+  },
+};
+
+interface OverviewScope {
+  environment?: string;
+  release?: string;
 }
 
-/** The server's per-project limits, which a project without its own follows. */
-export async function getRateLimits(): Promise<
-  Result<RateLimits, RustrakError>
-> {
-  const client = await createClient();
-  return client.projects.rateLimits();
-}
-
-/**
- * Get time-bucketed error-event volume for a project, split by severity.
- *
- * No catch: a fetch/auth failure must surface to the error boundary rather
- * than be disguised as a flat line at zero, which reads as "nothing is
- * breaking" — the most dangerous thing this page could say while wrong.
- *
- * @param projectId - The project ID
- * @param period - Time window (e.g. '24h', '7d'). Omit for all time.
- * @param interval - Bucket width in hours (default: 1, max: 24).
- */
-export async function getProjectEventTimeseries(
-  projectId: number,
-  period?: string,
-  interval?: number,
-): Promise<Result<EventTimeseries, RustrakError>> {
-  const client = await createClient();
-  return client.stats.timeseries(projectId, period, interval);
-}
-
-/**
- * Get project-wide counters for the window, each with its previous-period
- * comparison.
- *
- * No catch, for the same reason as the timeseries above: zeroed counters are
- * indistinguishable from a genuinely quiet project.
- *
- * @param projectId - The project ID
- * @param period - Time window (e.g. '24h', '7d'). Omit for all time.
- */
-export async function getProjectStatsSummary(
-  projectId: number,
-  period?: string,
-): Promise<Result<ProjectStatsSummary, RustrakError>> {
-  const client = await createClient();
-  return client.stats.summary(projectId, period);
-}
+export const projectQueries = {
+  lists: () => [...allProjects(), 'list'] as const,
+  list: (query: ProjectsListData['query'] = {}) =>
+    queryOptions({
+      queryKey: [...projectQueries.lists(), query],
+      queryFn: ({ signal }) => orThrow(api().projects.list({ query, signal })),
+    }),
+  /** The first projects, for every picker; one cache entry for all of them. */
+  picker: () => projectQueries.list({ per_page: PICKER_LIMIT }),
+  /** The same projects, the one with the latest issue first. */
+  pickerByActivity: () =>
+    projectQueries.list({ per_page: PICKER_LIMIT, sort: 'last_seen' }),
+  /** How the reader's sidebar lists the projects: their own, not a project's. */
+  sidebar: () =>
+    queryOptions({
+      queryKey: ['sidebar', 'projects'] as const,
+      queryFn: async ({ signal }) =>
+        sidebarConfirmed.set(
+          await orThrow(api().sidebar.getProjects({ signal })),
+        ),
+    }),
+  detail: (id: number) =>
+    queryOptions({
+      queryKey: [...projectScope(id), 'detail'],
+      queryFn: ({ signal }) =>
+        orThrow(api().projects.get({ path: { id }, signal })),
+    }),
+  /**
+   * The selectors of one of the project's events, to complete a scrubbing
+   * rule's: none until an event id is given.
+   */
+  selectorSuggestions: (id: number, eventId: string) =>
+    queryOptions({
+      queryKey: [...projectScope(id), 'selector-suggestions', eventId],
+      queryFn: ({ signal }) =>
+        orThrow(
+          api().projects.listSelectorSuggestions({
+            path: { id },
+            query: { event_id: eventId },
+            signal,
+          }),
+        ),
+    }),
+  /** The server's per-project limits, which a project without its own follows. */
+  rateLimits: () =>
+    queryOptions({
+      queryKey: ['rate-limits'],
+      queryFn: ({ signal }) =>
+        orThrow(api().projects.getRateLimits({ signal })),
+    }),
+  eventTimeseries: (
+    projectId: number,
+    query: { period?: string; interval?: number } & OverviewScope,
+  ) =>
+    queryOptions({
+      queryKey: [...projectScope(projectId), 'stats', 'events', query],
+      queryFn: ({ signal }) =>
+        orThrow(
+          api().stats.getEventTimeseries({
+            path: { project_id: projectId },
+            query,
+            signal,
+          }),
+        ),
+    }),
+  summary: (projectId: number, query: { period?: string } & OverviewScope) =>
+    queryOptions({
+      queryKey: [...projectScope(projectId), 'stats', 'summary', query],
+      queryFn: ({ signal }) =>
+        orThrow(
+          api().stats.getSummary({
+            path: { project_id: projectId },
+            query,
+            signal,
+          }),
+        ),
+    }),
+  /** The newest hundred releases' versions, for the filters that pick one. */
+  releaseVersions: (projectId: number) =>
+    queryOptions({
+      queryKey: [...projectScope(projectId), 'releases', 'versions'],
+      queryFn: async ({ signal }) => {
+        const page = await orThrow(
+          api().releases.list({
+            path: { project_id: projectId },
+            query: { per_page: 100 },
+            signal,
+          }),
+        );
+        return page.items.map((release) => release.version);
+      },
+    }),
+  /**
+   * The environments a project's issues have been seen in, by name.
+   *
+   * No `signal`, unlike every other read: most pages filter by environment,
+   * so the page being left and the page being opened both observe this. A
+   * read that consumed its signal is cancelled when its last observer goes,
+   * and the old page unmounts after the new one's loader has started it, so
+   * every navigation between two such pages asked twice. A short list is not
+   * worth cancelling.
+   */
+  environments: (projectId: number) =>
+    queryOptions({
+      queryKey: [...projectScope(projectId), 'environments'],
+      queryFn: () =>
+        orThrow(api().environments.list({ path: { project_id: projectId } })),
+    }),
+};

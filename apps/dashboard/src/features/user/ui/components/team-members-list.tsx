@@ -1,275 +1,249 @@
-import type { GlobalRole, TeamMember } from '@rustrak/client';
-import { Loader2, Trash2, Users } from 'lucide-react';
-import { useState, useTransition } from 'react';
+import type { TeamMemberResponse, UserRole } from '@rustrak/client';
+import {
+  Avatar,
+  Button,
+  confirm,
+  DeleteIcon,
+  Menu,
+  MoreIcon,
+  SettingSection,
+  SettingsEmpty,
+  SettingsListItem,
+  Tag,
+  TeamIcon,
+} from '@rustrak/ui';
+import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { useFormatter, useTranslations } from 'use-intl';
-import {
-  removeTeamMember,
-  updateUserRole,
-} from '@/features/user/api/mutations';
-import { TeamMembersTable } from '@/features/user/ui/components/team-members-table';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/shared/ui/components/shadcn/alert-dialog';
-import { Badge } from '@/shared/ui/components/shadcn/badge';
-import { Button } from '@/shared/ui/components/shadcn/button';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/shared/ui/components/shadcn/card';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/shared/ui/components/shadcn/select';
-import { useRouter } from '@/shared/ui/hooks/use-router';
+import { useFormatter } from 'use-intl';
+import { userMutations } from '@/features/user/api/mutations';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { Link } from '@/shared/ui/components/link';
+import { useToastFailure } from '@/shared/ui/hooks/use-toast-failure';
 
 interface TeamMembersListProps {
-  members: TeamMember[];
+  members: TeamMemberResponse[];
   currentUserId: number;
+  /** Only an owner makes, unmakes or removes an owner. */
+  isOwner: boolean;
+  /** `users:delete`. */
+  canDelete: boolean;
+  /** `users:update`: resets someone's two-factor sign-in. */
+  canUpdate: boolean;
 }
 
-function RoleBadge({ role }: { role: GlobalRole }) {
-  const t = useTranslations('user');
-  return (
-    <Badge variant={role === 'admin' ? 'default' : 'secondary'}>
-      {role === 'admin' ? t('roles.admin') : t('roles.member')}
-    </Badge>
-  );
-}
+const USER_ROLES: UserRole[] = ['admin', 'member'];
 
-function RoleSelect({
-  member,
-  disabled,
-  onChange,
-}: {
-  member: TeamMember;
-  disabled: boolean;
-  onChange: (role: GlobalRole) => void;
-}) {
-  const t = useTranslations('user');
-  return (
-    <Select
-      value={member.role}
-      onValueChange={(value) => {
-        if (value && value !== member.role) {
-          onChange(value as GlobalRole);
-        }
-      }}
-      disabled={disabled}
-    >
-      <SelectTrigger
-        size="sm"
-        className="w-32"
-        aria-label={t('table.changeRoleAria', { email: member.email })}
-      >
-        <SelectValue>
-          {(value) => t(value === 'admin' ? 'roles.admin' : 'roles.member')}
-        </SelectValue>
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value="admin">{t('roles.admin')}</SelectItem>
-        <SelectItem value="member">{t('roles.member')}</SelectItem>
-      </SelectContent>
-    </Select>
-  );
-}
+const userRoleLabel = (role: UserRole) =>
+  role === 'admin' ? 'roles.admin' : 'roles.member';
 
+/**
+ * The instance's people, one row each.
+ *
+ * "Locked" is the member the reader is: nobody changes their own access
+ * here. The primary account keeps its role and cannot be removed, so its menu
+ * offers only what is left, a two-factor reset; a row with nothing to offer
+ * has no menu at all rather than one of actions that silently fail.
+ */
 export function TeamMembersList({
   members,
   currentUserId,
+  isOwner,
+  canDelete,
+  canUpdate,
 }: TeamMembersListProps) {
-  const router = useRouter();
   const t = useTranslations('user');
+  const toastFailure = useToastFailure();
   const format = useFormatter();
-  const [isPending, startTransition] = useTransition();
-  const [memberToDelete, setMemberToDelete] = useState<TeamMember | null>(null);
+  const updateRole = useMutation(userMutations.updateUserRole());
+  const remove = useMutation(userMutations.removeFromTeam());
+  const resetTwoFactor = useMutation(userMutations.resetTwoFactor());
+  const isPending =
+    updateRole.isPending || remove.isPending || resetTwoFactor.isPending;
 
-  const handleRoleChange = (member: TeamMember, role: GlobalRole) => {
-    startTransition(async () => {
-      const result = await updateUserRole(member.id, role);
-      if (result.success) {
-        toast.success(t('toast.roleUpdated'), {
-          description: t('member.updatedDescription', {
-            email: member.email,
-            role: t(role === 'admin' ? 'roles.admin' : 'roles.member'),
+  const handleRoleChange = (member: TeamMemberResponse, role: UserRole) => {
+    updateRole.mutate(
+      { userId: member.id, role },
+      {
+        onSuccess: () =>
+          toast.success(t('toast.roleUpdated'), {
+            description: t('member.updatedDescription', {
+              email: member.email,
+              role: t(userRoleLabel(role)),
+            }),
           }),
-        });
-        router.refresh();
-      } else {
         // `error.message` rather than copy built from `error.fields`: the
-        // server does name `role` here, but there is no react-hook-form on
-        // this table to bind that to, and its own sentence ("Cannot demote
+        // server does name `role` here, but there is no form on
+        // this list to bind that to, and its own sentence ("Cannot demote
         // the last admin") is far more use in a toast than "Role is not
         // valid." would be.
-        toast.error(t('toast.roleUpdateFailed'), {
-          description: result.error.message,
-        });
-      }
-    });
-  };
-
-  const handleConfirmDelete = () => {
-    if (!memberToDelete) return;
-    const member = memberToDelete;
-    startTransition(async () => {
-      const result = await removeTeamMember(member.id);
-      if (result.success) {
-        toast.success(t('toast.removed'), { description: member.email });
-        setMemberToDelete(null);
-        router.refresh();
-      } else {
-        toast.error(t('toast.removeFailed'), {
-          description: result.error.message,
-        });
-      }
-    });
-  };
-
-  if (members.length === 0) {
-    return (
-      <Card className="border-dashed">
-        <CardContent className="flex flex-col items-center justify-center py-12">
-          <Users className="size-12 text-muted-foreground/50 mb-4" />
-          <p className="text-muted-foreground">{t('membersList.empty')}</p>
-        </CardContent>
-      </Card>
+        onError: (error) => toastFailure(t('toast.roleUpdateFailed'), error),
+      },
     );
-  }
+  };
+
+  const handleDelete = async (member: TeamMemberResponse) => {
+    const ok = await confirm({
+      title: t('removeMember.title', { email: member.email }),
+      description: t('removeMember.description'),
+      tone: 'danger',
+      confirmLabel: t('remove.confirm'),
+      cancelLabel: t('cancel'),
+    });
+    if (!ok) return;
+    remove.mutate(member.id, {
+      onSuccess: () =>
+        toast.success(t('toast.removed'), { description: member.email }),
+      onError: (error) => toastFailure(t('toast.removeFailed'), error),
+    });
+  };
+
+  const handleResetTwoFactor = async (member: TeamMemberResponse) => {
+    const ok = await confirm({
+      title: t('resetTwoFactor.title', { email: member.email }),
+      description: t('resetTwoFactor.description'),
+      tone: 'danger',
+      confirmLabel: t('resetTwoFactor.confirm'),
+      cancelLabel: t('cancel'),
+    });
+    if (!ok) return;
+    resetTwoFactor.mutate(member.id, {
+      onSuccess: () =>
+        toast.success(t('toast.twoFactorReset'), {
+          description: member.email,
+        }),
+      onError: (error) => toastFailure(t('toast.twoFactorResetFailed'), error),
+    });
+  };
+
+  const actionsFor = (member: TeamMemberResponse) => {
+    return [
+      ...(isOwner && !member.is_primary
+        ? [
+            {
+              id: 'role',
+              label: t('table.changeRole'),
+              disabled: isPending,
+              items: USER_ROLES.map((role) => ({
+                id: role,
+                label: t(userRoleLabel(role)),
+                selected: member.role === role,
+                onSelect: () => {
+                  if (role !== member.role) {
+                    handleRoleChange(member, role);
+                  }
+                },
+              })),
+            },
+          ]
+        : []),
+      ...(canUpdate &&
+      member.two_factor_enabled &&
+      (isOwner || member.role !== 'admin')
+        ? [
+            {
+              id: 'reset-two-factor',
+              label: t('resetTwoFactor.confirm'),
+              disabled: isPending,
+              onSelect: () => handleResetTwoFactor(member),
+            },
+          ]
+        : []),
+      ...(canDelete &&
+      !member.is_primary &&
+      (isOwner || member.role !== 'admin')
+        ? [
+            {
+              id: 'remove',
+              label: t('remove.confirm'),
+              icon: DeleteIcon,
+              tone: 'danger' as const,
+              separated: true,
+              disabled: isPending,
+              onSelect: () => handleDelete(member),
+            },
+          ]
+        : []),
+    ];
+  };
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{t('membersList.title')}</CardTitle>
-        <CardDescription>{t('membersList.description')}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {/* Mobile: card list */}
-        <div className="md:hidden space-y-3">
-          {members.map((member) => {
-            const isSelf = member.id === currentUserId;
-            const isPrimary = member.is_primary === true;
-            const locked = isSelf || isPrimary;
-            return (
-              <div key={member.id} className="rounded-lg border p-3 space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <p className="text-sm font-medium truncate">
-                      {member.email}
-                      {isSelf && (
-                        <span className="text-muted-foreground">
-                          {' '}
-                          {t('table.you')}
-                        </span>
-                      )}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {member.is_active
-                        ? t('table.active')
-                        : t('table.inactive')}
-                      {' · '}
-                      {member.last_login
-                        ? t('table.lastLoginAt', {
-                            date: format.dateTime(
-                              new Date(member.last_login),
-                              'date',
-                            ),
-                          })
-                        : t('table.neverLoggedIn')}
-                    </p>
-                  </div>
-                  <RoleBadge role={member.role} />
-                </div>
-                <div className="flex items-center gap-2">
-                  <RoleSelect
-                    member={member}
-                    disabled={isPending || locked}
-                    onChange={(role) => handleRoleChange(member, role)}
-                  />
-                  {!locked && (
-                    <Button
-                      variant="destructive"
-                      size="icon"
-                      onClick={() => setMemberToDelete(member)}
-                      disabled={isPending}
-                      aria-label={t('table.removeAria', {
-                        email: member.email,
-                      })}
-                    >
-                      <Trash2 className="size-4" />
-                    </Button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Desktop: table */}
-        <TeamMembersTable
-          members={members}
-          currentUserId={currentUserId}
-          disabled={isPending}
-          renderRoleBadge={(role) => <RoleBadge role={role} />}
-          renderRoleSelect={(member, locked) => (
-            <RoleSelect
-              member={member}
-              disabled={isPending || locked}
-              onChange={(role) => handleRoleChange(member, role)}
-            />
-          )}
-          onRemove={setMemberToDelete}
+    <SettingSection
+      title={t('membersList.title')}
+      description={t('membersList.description')}
+    >
+      {members.length === 0 ? (
+        <SettingsEmpty
+          icon={<TeamIcon size="2xl" />}
+          title={t('membersList.empty')}
         />
-      </CardContent>
-
-      <AlertDialog
-        open={memberToDelete !== null}
-        onOpenChange={(open) => {
-          if (!open) setMemberToDelete(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('removeMember.title', { email: memberToDelete?.email ?? '' })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('removeMember.description')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isPending}>
-              {t('cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleConfirmDelete}
-              disabled={isPending}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {isPending ? (
+      ) : (
+        members.map((member) => {
+          const isSelf = member.id === currentUserId;
+          const actions = actionsFor(member);
+          // The primary account keeps its role and cannot be removed, but
+          // another owner can still reset its two-factor sign-in.
+          const locked = isSelf || actions.length === 0;
+          return (
+            <SettingsListItem
+              key={member.id}
+              leading={<Avatar name={member.email} />}
+              title={
+                <span className="flex min-w-0 items-center gap-2">
+                  <Link
+                    href={`/settings/team/${member.id}`}
+                    className="truncate hover:underline"
+                  >
+                    {member.email}
+                    {isSelf && (
+                      <span className="font-normal text-fg-subtle">
+                        {' '}
+                        {t('table.you')}
+                      </span>
+                    )}
+                  </Link>
+                  <Tag
+                    variant="soft"
+                    tone={member.role === 'admin' ? 'brand' : 'neutral'}
+                  >
+                    {t(userRoleLabel(member.role))}
+                  </Tag>
+                </span>
+              }
+              description={
                 <>
-                  <Loader2 className="mr-2 size-4 animate-spin" />
-                  {t('remove.removing')}
+                  {member.is_active ? t('table.active') : t('table.inactive')}
+                  {member.two_factor_enabled && ` · ${t('table.twoFactor')}`}
+                  {' · '}
+                  {member.last_login
+                    ? t('table.lastLoginAt', {
+                        date: format.dateTime(
+                          new Date(member.last_login),
+                          'date',
+                        ),
+                      })
+                    : t('table.neverLoggedIn')}
                 </>
-              ) : (
-                t('remove.confirm')
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </Card>
+              }
+              actions={
+                locked ? null : (
+                  <Menu
+                    align="end"
+                    trigger={
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={MoreIcon}
+                        aria-label={t('table.actionsAria')}
+                      />
+                    }
+                    actions={actions}
+                  />
+                )
+              }
+            />
+          );
+        })
+      )}
+    </SettingSection>
   );
 }

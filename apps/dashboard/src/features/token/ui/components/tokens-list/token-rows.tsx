@@ -1,183 +1,102 @@
-import type { AuthToken } from '@rustrak/client';
-import { useMemo } from 'react';
-import { useFormatter, useTranslations } from 'use-intl';
-import { DataTable } from '@/shared/ui/components/data-table/data-table';
-import {
-  createAppColumnHelper,
-  useAppTable,
-} from '@/shared/ui/components/data-table/use-app-table';
+import type { AuthTokenResponse } from '@rustrak/client';
+import { SettingsListItem, TokensIcon } from '@rustrak/ui';
+import { useFormatter } from 'use-intl';
+import { createdBy } from '@/features/token/model/lineage';
+import { useRelativeTime } from '@/shared/i18n/use-now';
+import { useTranslations } from '@/shared/i18n/use-translations';
 import { TokenActions } from './token-actions';
 
-/**
- * Both helpers take the formatter rather than reaching for it.
- *
- * They are shared by the card and the table layouts and are not components, so
- * they cannot call `useFormatter` themselves. Passing it in keeps them the pure
- * functions they already were for `t`.
- */
-type Formatter = ReturnType<typeof useFormatter>;
-
-/** When a token was last used, or that it never has been. */
-function lastUsed(
-  token: AuthToken,
-  t: (key: string) => string,
-  format: Formatter,
-): string {
-  return token.last_used_at
-    ? format.relativeTime(new Date(token.last_used_at))
-    : t('never');
-}
-
-const created = (token: AuthToken, format: Formatter) =>
-  format.dateTime(new Date(token.created_at), 'date');
-
 export interface TokenListProps {
-  tokens: AuthToken[];
-  isBusy: (token: AuthToken) => boolean;
-  onCopy: (token: AuthToken) => void;
-  onDelete: (token: AuthToken) => void;
+  tokens: AuthTokenResponse[];
+  isBusy: (token: AuthTokenResponse) => boolean;
+  onDelete: (token: AuthTokenResponse) => void;
 }
 
 /**
- * The phone layout: one card per token, facts stacked rather than columned.
+ * One row per token: its name, the prefix it can be recognised by, when it
+ * was made and last used, and its actions.
  *
- * Kept rather than folded into the table's responsive column hiding. A table
- * narrowed to two columns is a worse phone layout than a card, and the table
- * is what would have to give way here, not the other way round.
+ * The row is the same at every width. The facts on the right fold away on a
+ * phone, and the created / last-used line under the name carries them there.
  */
-export function TokenCards({
-  tokens,
-  isBusy,
-  onCopy,
-  onDelete,
-}: TokenListProps) {
+export function TokenRows({ tokens, isBusy, onDelete }: TokenListProps) {
   const t = useTranslations('tokens');
   const format = useFormatter();
-  return (
-    <div className="md:hidden space-y-3">
-      {tokens.map((token) => (
-        <div
-          key={token.id}
-          className="flex items-start justify-between gap-3 rounded-lg border p-3"
-        >
-          <div className="min-w-0 space-y-1">
-            <code className="text-xs font-mono bg-muted px-2 py-1 rounded block w-fit">
-              {token.token_prefix}
-            </code>
-            {token.description && (
-              <p className="text-sm truncate">{token.description}</p>
-            )}
-            <p className="text-xs text-muted-foreground">
-              {t('createdOn', { date: created(token, format) })}
+  const relativeTime = useRelativeTime();
+
+  return tokens.map((token) => {
+    const created = t('createdOn', {
+      date: format.dateTime(new Date(token.created_at), 'date'),
+    });
+    // The server already appends "..." to the prefix.
+    const prefix = token.token_prefix.replace(/\.+$/, '');
+    const creator = createdBy(tokens, token);
+    const expired =
+      token.expires_at !== null && new Date(token.expires_at) <= new Date();
+    const scope = [
+      token.permissions === null
+        ? t('scope.allPermissions')
+        : t('scope.permissions', { count: token.permissions.length }),
+      token.project_ids === null
+        ? t('scope.allProjects')
+        : t('scope.projects', { count: token.project_ids.length }),
+      token.expires_at === null
+        ? t('scope.noExpiry')
+        : expired
+          ? t('scope.expired')
+          : t('scope.expires', {
+              date: format.dateTime(new Date(token.expires_at), 'date'),
+            }),
+      creator &&
+        t('scope.createdBy', {
+          label:
+            creator.description || creator.token_prefix.replace(/\.+$/, '…'),
+        }),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const used = token.last_used_at
+      ? t('usedOn', { time: relativeTime(new Date(token.last_used_at)) })
+      : t('neverUsed');
+
+    return (
+      <SettingsListItem
+        key={token.id}
+        leading={
+          <span className="flex size-8 items-center justify-center rounded-lg border border-border-subtle text-fg-muted">
+            <TokensIcon size="lg" />
+          </span>
+        }
+        title={
+          token.description || (
+            <span className="font-mono text-mono">{prefix}…</span>
+          )
+        }
+        description={
+          <>
+            <span className="font-mono text-mono-sm">{prefix}••••••••</span>
+            {' · '}
+            {scope}
+            <span className="sm:hidden">
               {' · '}
-              {token.last_used_at
-                ? t('usedOn', { time: lastUsed(token, t, format) })
-                : t('neverUsed')}
-            </p>
-          </div>
+              {used}
+            </span>
+          </>
+        }
+        meta={
+          <>
+            <span>{created}</span>
+            <span>{used}</span>
+          </>
+        }
+        actions={
           <TokenActions
             token={token}
             busy={isBusy(token)}
-            onCopy={onCopy}
             onDelete={onDelete}
           />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-const helper = createAppColumnHelper<AuthToken>();
-
-/** The desktop layout: the same tokens as a table. */
-export function TokenTable({
-  tokens,
-  isBusy,
-  onCopy,
-  onDelete,
-}: TokenListProps) {
-  const t = useTranslations('tokens');
-  const format = useFormatter();
-  const columns = useMemo(
-    () =>
-      helper.columns([
-        helper.accessor('token_prefix', {
-          header: t('columns.token'),
-          size: 160,
-          minSize: 120,
-          cell: ({ getValue }) => (
-            <code className="rounded bg-muted px-2 py-1 font-mono text-sm">
-              {getValue()}
-            </code>
-          ),
-        }),
-        helper.accessor('description', {
-          header: t('columns.description'),
-          minSize: 200,
-          meta: { grow: true },
-          cell: ({ getValue }) =>
-            getValue() || <span className="text-muted-foreground">-</span>,
-        }),
-        helper.accessor('created_at', {
-          id: 'created',
-          header: t('columns.created'),
-          size: 150,
-          minSize: 120,
-          cell: ({ row }) => (
-            <span className="text-sm whitespace-nowrap">
-              {created(row.original, format)}
-            </span>
-          ),
-        }),
-        helper.accessor('last_used_at', {
-          id: 'last_used',
-          header: t('columns.lastUsed'),
-          size: 160,
-          minSize: 120,
-          cell: ({ row }) => (
-            <span
-              className={
-                row.original.last_used_at
-                  ? 'text-sm whitespace-nowrap'
-                  : 'text-sm whitespace-nowrap text-muted-foreground'
-              }
-            >
-              {lastUsed(row.original, t, format)}
-            </span>
-          ),
-        }),
-        helper.display({
-          id: 'actions',
-          // Two 36px icon buttons, a 4px gap and the cell's own 8px of padding
-          // either side. Sized to the controls rather than guessed, because a
-          // fixed column that is too narrow clips rather than wraps.
-          size: 96,
-          minSize: 96,
-          maxSize: 96,
-          header: () => <span className="sr-only">{t('actionsLabel')}</span>,
-          cell: ({ row }) => (
-            <TokenActions
-              token={row.original}
-              busy={isBusy(row.original)}
-              onCopy={onCopy}
-              onDelete={onDelete}
-            />
-          ),
-        }),
-      ]),
-    // Rebuilt when the handlers change identity, which is the honest
-    // dependency. Issues reaches for a ref to avoid exactly this, because its
-    // column model is large enough for a resize drag to feel it; a settings
-    // table with a handful of rows is not.
-    [format, isBusy, onCopy, onDelete, t],
-  );
-
-  const table = useAppTable({
-    data: tokens,
-    columns,
-    getRowId: (token) => String(token.id),
-    rowCount: tokens.length,
+        }
+      />
+    );
   });
-
-  return <DataTable table={table} className="hidden md:block" />;
 }

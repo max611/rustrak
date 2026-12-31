@@ -7,12 +7,8 @@
 //! not the legacy one-span-per-item format `span_test.rs` covers.
 
 use rustrak::ingest::envelope::{EnvelopeItemKind, ItemHeaders};
-use rustrak::models::span_v2::{parse_span_v2_container, SpanV2Entry};
+use rustrak::models::span_v2::parse_span_v2_container;
 use serde_json::json;
-
-// =============================================================================
-// Level 1 — Pure enum dispatch tests (no DB, no async)
-// =============================================================================
 
 #[test]
 fn test_enum_dispatch_span_with_v2_content_type_maps_to_span_v2_batch() {
@@ -20,6 +16,9 @@ fn test_enum_dispatch_span_with_v2_content_type_maps_to_span_v2_batch() {
         item_type: "span".into(),
         length: None,
         content_type: Some("application/vnd.sentry.items.span.v2+json".into()),
+        item_count: None,
+        filename: None,
+        attachment_type: None,
     };
     let kind = EnvelopeItemKind::from((headers, bytes::Bytes::from(b"{}".to_vec())));
     assert!(matches!(kind, EnvelopeItemKind::SpanV2Batch(_)));
@@ -31,29 +30,13 @@ fn test_enum_dispatch_span_without_v2_content_type_stays_legacy() {
         item_type: "span".into(),
         length: None,
         content_type: None,
+        item_count: None,
+        filename: None,
+        attachment_type: None,
     };
     let kind = EnvelopeItemKind::from((headers, bytes::Bytes::from(b"{}".to_vec())));
     assert!(matches!(kind, EnvelopeItemKind::Span(_)));
 }
-
-#[test]
-fn test_span_v2_batch_does_not_require_event_id() {
-    let kind = EnvelopeItemKind::SpanV2Batch(bytes::Bytes::from(b"{}".to_vec()));
-    assert!(!kind.requires_event());
-}
-
-#[test]
-fn test_span_v2_batch_routes_to_span_v2_processor() {
-    use rustrak::digest::processors::{route, Route};
-    assert_eq!(
-        route(&EnvelopeItemKind::SpanV2Batch(vec![].into())),
-        Route::SpanV2
-    );
-}
-
-// =============================================================================
-// Level 1b — Pure container/entry parsing tests (no DB, no async)
-// =============================================================================
 
 /// Real wire fixture (trimmed), captured off the wire from an actual
 /// @sentry/node 10.65 + Vercel AI SDK generateText() + tool call, via a
@@ -130,27 +113,6 @@ fn test_flat_attributes_unwraps_typed_value_type_pairs() {
 }
 
 #[test]
-fn test_op_reads_sentry_op_attribute() {
-    let flat = json!({ "sentry.op": "gen_ai.execute_tool" });
-    assert_eq!(
-        SpanV2Entry::op(&flat).as_deref(),
-        Some("gen_ai.execute_tool")
-    );
-}
-
-#[test]
-fn test_op_falls_back_to_gen_ai_operation_name_when_sentry_op_absent() {
-    let flat = json!({ "gen_ai.operation.name": "invoke_agent" });
-    assert_eq!(SpanV2Entry::op(&flat).as_deref(), Some("invoke_agent"));
-}
-
-#[test]
-fn test_op_is_none_when_neither_attribute_present() {
-    let flat = json!({ "some.other.attr": "x" });
-    assert_eq!(SpanV2Entry::op(&flat), None);
-}
-
-#[test]
 fn test_parse_malformed_container_json_is_rejected() {
     let res = parse_span_v2_container(b"not json");
     assert!(res.is_err());
@@ -179,16 +141,12 @@ fn test_parse_container_with_unrecognized_version_is_still_accepted() {
     assert!(entries.is_empty());
 }
 
-// =============================================================================
-// Level 2 — SpanV2Processor DB behavior (#[tokio::test] + TestDb)
-// =============================================================================
-
 #[cfg(test)]
 mod level2 {
     use super::REAL_WIRE_FIXTURE;
     use crate::common::TestDb;
     use chrono::Utc;
-    use rustrak::digest::processors::{Processor, ProcessorCtx, SpanV2Processor};
+    use rustrak::digest::processors::{ProcessorCtx, SpanV2Processor};
     use rustrak::models::CreateProject;
     use rustrak::services::ProjectService;
     use serde_json::json;
@@ -202,6 +160,8 @@ mod level2 {
             event_id: Uuid::nil(),
             ingested_at: Utc::now(),
             remote_addr: None,
+            keep_ai_spans: true,
+            scrub: Default::default(),
         }
     }
 
@@ -234,10 +194,7 @@ mod level2 {
             .await
             .unwrap();
 
-        #[cfg(feature = "postgres")]
         const COUNT: &str = "SELECT COUNT(*) FROM spans WHERE project_id = $1";
-        #[cfg(not(feature = "postgres"))]
-        const COUNT: &str = "SELECT COUNT(*) FROM spans WHERE project_id = ?";
         let count: i64 = sqlx::query_scalar(COUNT)
             .bind(project.id)
             .fetch_one(&db.pool)
@@ -273,10 +230,12 @@ mod level2 {
             .await
             .unwrap();
 
-        #[cfg(feature = "postgres")]
-        const QUERY: &str = "SELECT span_id, trace_id, parent_span_id, op, description, status, transaction_id, duration_ms FROM spans WHERE project_id = $1 AND span_id = $2";
-        #[cfg(not(feature = "postgres"))]
-        const QUERY: &str = "SELECT span_id, trace_id, parent_span_id, op, description, status, transaction_id, duration_ms FROM spans WHERE project_id = ? AND span_id = ?";
+        const QUERY: &str = concat!(
+            "SELECT span_id, trace_id, ",
+            rustrak::span_hex_id!("parent_span_id"),
+            ", op, description, status, transaction_id, duration_ms",
+            " FROM spans WHERE project_id = $1 AND span_id = $2"
+        );
 
         let row = sqlx::query(QUERY)
             .bind(project.id)
@@ -344,10 +303,7 @@ mod level2 {
             .await
             .unwrap();
 
-        #[cfg(feature = "postgres")]
         const QUERY: &str = "SELECT gen_ai_operation_type, gen_ai_agent_name, gen_ai_response_model, gen_ai_usage_total_tokens FROM spans WHERE project_id = $1 AND span_id = $2";
-        #[cfg(not(feature = "postgres"))]
-        const QUERY: &str = "SELECT gen_ai_operation_type, gen_ai_agent_name, gen_ai_response_model, gen_ai_usage_total_tokens FROM spans WHERE project_id = ? AND span_id = ?";
 
         let row = sqlx::query(QUERY)
             .bind(project.id)
@@ -401,10 +357,7 @@ mod level2 {
             .await
             .unwrap();
 
-        #[cfg(feature = "postgres")]
         const QUERY: &str = "SELECT gen_ai_operation_type, gen_ai_tool_name FROM spans WHERE project_id = $1 AND span_id = $2";
-        #[cfg(not(feature = "postgres"))]
-        const QUERY: &str = "SELECT gen_ai_operation_type, gen_ai_tool_name FROM spans WHERE project_id = ? AND span_id = ?";
 
         let row = sqlx::query(QUERY)
             .bind(project.id)
@@ -439,12 +392,14 @@ mod level2 {
             "items": [
                 {
                     "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                    "name": "GET /", "status": "ok",
                     "start_timestamp": 1.0,
                     "end_timestamp": 2.0,
                     "attributes": {}
                 },
                 {
                     "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                    "name": "GET /", "status": "ok",
                     "span_id": "dddddddddddddddd",
                     "start_timestamp": 1.0,
                     "end_timestamp": 2.0,
@@ -462,10 +417,7 @@ mod level2 {
             .await
             .unwrap();
 
-        #[cfg(feature = "postgres")]
         const COUNT: &str = "SELECT COUNT(*) FROM spans WHERE project_id = $1";
-        #[cfg(not(feature = "postgres"))]
-        const COUNT: &str = "SELECT COUNT(*) FROM spans WHERE project_id = ?";
         let count: i64 = sqlx::query_scalar(COUNT)
             .bind(project.id)
             .fetch_one(&db.pool)
@@ -475,6 +427,53 @@ mod level2 {
             count, 1,
             "the entry missing span_id must be skipped, the valid one still stored"
         );
+    }
+
+    /// Relay requires `name` and `status` on a v2 span (`DeleteParent`): one
+    /// missing, `null` or of the wrong type drops that span alone.
+    #[tokio::test]
+    async fn test_v2_entry_missing_name_or_status_is_skipped() {
+        let db = TestDb::new().await;
+        let project = ProjectService::create(
+            &db.pool,
+            CreateProject {
+                name: "span-v2-required".to_string(),
+                slug: None,
+                platform: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let span = |span_id: &str, name: serde_json::Value, status: serde_json::Value| {
+            json!({
+                "trace_id": "d3d20f000885466b8c8f947c9b92b8d3", "span_id": span_id,
+                "name": name, "status": status,
+                "start_timestamp": 1781085600.0, "end_timestamp": 1781085601.0
+            })
+        };
+        let payload = json!({ "version": 2, "items": [
+            span("aaaaaaaaaaaaaaaa", json!(null), json!("ok")),
+            span("bbbbbbbbbbbbbbbb", json!("GET /"), json!(7)),
+            span("cccccccccccccccc", json!("GET /"), json!("ok")),
+        ]})
+        .to_string();
+
+        SpanV2Processor
+            .process(
+                bytes::Bytes::from(payload.into_bytes()),
+                &ctx(&db.pool, project.id),
+            )
+            .await
+            .unwrap();
+
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT span_id FROM spans WHERE project_id = $1")
+                .bind(project.id)
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(ids, vec!["cccccccccccccccc".to_string()]);
     }
 
     #[tokio::test]
@@ -495,6 +494,7 @@ mod level2 {
             "version": 2,
             "items": [{
                 "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                "name": "GET /", "status": "ok",
                 "span_id": "eeeeeeeeeeeeeeee",
                 "start_timestamp": 1.0,
                 "end_timestamp": 2.0,
@@ -512,10 +512,11 @@ mod level2 {
             .await
             .unwrap();
 
-        #[cfg(feature = "postgres")]
-        const QUERY: &str = "SELECT is_segment, segment_id FROM spans WHERE project_id = $1";
-        #[cfg(not(feature = "postgres"))]
-        const QUERY: &str = "SELECT is_segment, segment_id FROM spans WHERE project_id = ?";
+        const QUERY: &str = concat!(
+            "SELECT is_segment, ",
+            rustrak::span_hex_id!("segment_id"),
+            " FROM spans WHERE project_id = $1"
+        );
 
         let row = sqlx::query(QUERY)
             .bind(project.id)
@@ -572,6 +573,7 @@ mod level2 {
             "version": 2,
             "items": [{
                 "trace_id": shared_trace,
+                "name": "GET /", "status": "ok",
                 "span_id": "2222222222222222",
                 "start_timestamp": 1.0,
                 "end_timestamp": 1.5,
@@ -651,17 +653,20 @@ mod level2 {
             "items": [
                 {
                     "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                    "name": "GET /", "status": "ok",
                     "span_id": "aaaaaaaaaaaaaaaa",
                     "attributes": {}
                 },
                 {
                     "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                    "name": "GET /", "status": "ok",
                     "span_id": "bbbbbbbbbbbbbbbb",
                     "start_timestamp": 1.0,
                     "attributes": {}
                 },
                 {
                     "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                    "name": "GET /", "status": "ok",
                     "span_id": "cccccccccccccccc",
                     "start_timestamp": 1.0,
                     "end_timestamp": 2.0,
@@ -669,6 +674,7 @@ mod level2 {
                 },
                 {
                     "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                    "name": "GET /", "status": "ok",
                     "span_id": "dddddddddddddddd",
                     "start_timestamp": -1.0,
                     "end_timestamp": 1.0,
@@ -676,6 +682,7 @@ mod level2 {
                 },
                 {
                     "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                    "name": "GET /", "status": "ok",
                     "span_id": "eeeeeeeeeeeeeeee",
                     "start_timestamp": 1.0,
                     "end_timestamp": 1.7976931348623157e308,
@@ -683,6 +690,7 @@ mod level2 {
                 },
                 {
                     "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                    "name": "GET /", "status": "ok",
                     "span_id": "ffffffffffffffff",
                     "start_timestamp": 2.0,
                     "end_timestamp": 1.0,
@@ -700,10 +708,7 @@ mod level2 {
             .await
             .unwrap();
 
-        #[cfg(feature = "postgres")]
         const QUERY: &str = "SELECT span_id FROM spans WHERE project_id = $1";
-        #[cfg(not(feature = "postgres"))]
-        const QUERY: &str = "SELECT span_id FROM spans WHERE project_id = ?";
         let rows = sqlx::query(QUERY)
             .bind(project.id)
             .fetch_all(&db.pool)
@@ -738,6 +743,7 @@ mod level2 {
             "version": 2,
             "items": [{
                 "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                "name": "GET /", "status": "ok",
                 "span_id": "0f0f0f0f0f0f0f0f",
                 "start_timestamp": 1784231017.5,
                 "end_timestamp": 1784231017.5,
@@ -754,10 +760,7 @@ mod level2 {
             .await
             .unwrap();
 
-        #[cfg(feature = "postgres")]
         const QUERY: &str = "SELECT duration_ms FROM spans WHERE project_id = $1";
-        #[cfg(not(feature = "postgres"))]
-        const QUERY: &str = "SELECT duration_ms FROM spans WHERE project_id = ?";
         let row = sqlx::query(QUERY)
             .bind(project.id)
             .fetch_one(&db.pool)
@@ -794,6 +797,7 @@ mod level2 {
             "version": 2,
             "items": [{
                 "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                "name": "GET /", "status": "ok",
                 "span_id": "1a1a1a1a1a1a1a1a",
                 "start_timestamp": 1.0,
                 "end_timestamp": 3.0,
@@ -815,12 +819,7 @@ mod level2 {
             .await
             .unwrap();
 
-        #[cfg(feature = "postgres")]
-        const QUERY: &str =
-            "SELECT exclusive_time_ms, platform, release, environment FROM spans WHERE project_id = $1";
-        #[cfg(not(feature = "postgres"))]
-        const QUERY: &str =
-            "SELECT exclusive_time_ms, platform, release, environment FROM spans WHERE project_id = ?";
+        const QUERY: &str = "SELECT exclusive_time_ms, platform, release, environment FROM spans WHERE project_id = $1";
         let row = sqlx::query(QUERY)
             .bind(project.id)
             .fetch_one(&db.pool)
@@ -863,6 +862,7 @@ mod level2 {
             "version": 2,
             "items": [{
                 "trace_id": "d3d20f000885466b8c8f947c9b92b8d3",
+                "name": "GET /", "status": "ok",
                 "span_id": "2b2b2b2b2b2b2b2b",
                 "parent_span_id": "9999999999999999",
                 "start_timestamp": 1.0,
@@ -883,10 +883,11 @@ mod level2 {
             .await
             .unwrap();
 
-        #[cfg(feature = "postgres")]
-        const QUERY: &str = "SELECT is_segment, segment_id FROM spans WHERE project_id = $1";
-        #[cfg(not(feature = "postgres"))]
-        const QUERY: &str = "SELECT is_segment, segment_id FROM spans WHERE project_id = ?";
+        const QUERY: &str = concat!(
+            "SELECT is_segment, ",
+            rustrak::span_hex_id!("segment_id"),
+            " FROM spans WHERE project_id = $1"
+        );
         let row = sqlx::query(QUERY)
             .bind(project.id)
             .fetch_one(&db.pool)
@@ -922,6 +923,7 @@ fn test_flat_attributes_drops_a_value_that_contradicts_its_declared_type() {
         "version": 2,
         "items": [{
             "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "name": "GET /", "status": "ok",
             "span_id": "1111111111111111",
             "start_timestamp": 1.0,
             "end_timestamp": 2.0,
@@ -951,6 +953,7 @@ fn test_flat_attributes_keeps_every_type_the_protocol_defines() {
         "version": 2,
         "items": [{
             "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "name": "GET /", "status": "ok",
             "span_id": "1111111111111111",
             "start_timestamp": 1.0,
             "end_timestamp": 2.0,
@@ -986,6 +989,7 @@ fn test_flat_attributes_drops_an_unknown_declared_type() {
         "version": 2,
         "items": [{
             "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "name": "GET /", "status": "ok",
             "span_id": "1111111111111111",
             "start_timestamp": 1.0,
             "end_timestamp": 2.0,
@@ -1001,4 +1005,80 @@ fn test_flat_attributes_drops_an_unknown_declared_type() {
 
     assert!(flat.get("future").is_none());
     assert_eq!(flat["kept"], "ok");
+}
+
+/// Relay's `SpanV2.start_timestamp`/`end_timestamp` are `Annotated<Timestamp>`,
+/// which accept an RFC 3339 string as well as epoch seconds (issue #427).
+#[test]
+fn test_parse_container_accepts_rfc3339_timestamps() {
+    let body = br#"{"version":2,"items":[{
+        "trace_id":"d3d20f000885466b8c8f947c9b92b8d3",
+        "span_id":"dddddddddddddddd",
+        "start_timestamp":"2026-10-19T09:50:34.5Z",
+        "end_timestamp":1792403435.0
+    }]}"#;
+    let spans = parse_span_v2_container(body).unwrap();
+    assert!(spans[0].start_timestamp.is_some());
+    assert!(spans[0].end_timestamp.is_some());
+}
+
+/// Relay's `normalize_attribute_names`: the value is found under the current
+/// name, which wins where the span has both, and a name it moves is gone.
+#[test]
+fn deprecated_attribute_names_are_read_as_their_current_ones() {
+    let flat = |attributes: serde_json::Value| {
+        let body = json!({ "items": [{ "attributes": attributes }] }).to_string();
+        parse_span_v2_container(body.as_bytes()).unwrap()[0].flat_attributes()
+    };
+    let text = |value: &str| json!({ "type": "string", "value": value });
+
+    assert_eq!(
+        flat(json!({ "db.statement": text("SELECT 1"), "http.url": text("http://a.test") })),
+        json!({
+            "db.query.text": "SELECT 1",
+            "http.url": "http://a.test",
+            "url.full": "http://a.test",
+        })
+    );
+    assert_eq!(
+        flat(json!({ "db.statement": text("old"), "db.query.text": text("new") })),
+        json!({ "db.query.text": "new" })
+    );
+    // The first of several in Relay's order, which is the names' own.
+    let both = flat(json!({
+        "resource.deployment.environment.name": text("current"),
+        "resource.deployment.environment": text("older"),
+    }));
+    assert_eq!(both["sentry.environment"], "older");
+    // An empty one says nothing.
+    let empty = flat(json!({
+        "resource.deployment.environment": text(""),
+        "resource.deployment.environment.name": text("production"),
+    }));
+    assert_eq!(empty["sentry.environment"], "production");
+    // A current one with no usable value still holds its name.
+    for current in [json!(null), json!({ "type": "integer", "value": "new" })] {
+        assert_eq!(
+            flat(json!({ "db.statement": text("old"), "db.query.text": current })),
+            json!({})
+        );
+    }
+}
+
+/// A root is its own segment, whatever it says instead of a span id.
+#[test]
+fn a_root_with_an_invalid_segment_id_is_its_own_segment() {
+    for id in ["", "checkout", "0000000000000000", "+000000000000001"] {
+        let body = json!({ "items": [{
+            "span_id": "eeeeeeeeeeeeeeee",
+            "is_segment": true,
+            "attributes": { "sentry.segment.id": { "type": "string", "value": id } },
+        }] });
+        let root = &parse_span_v2_container(body.to_string().as_bytes()).unwrap()[0];
+        assert_eq!(
+            root.segment_id(&root.flat_attributes()).as_deref(),
+            Some("eeeeeeeeeeeeeeee"),
+            "{id}"
+        );
+    }
 }

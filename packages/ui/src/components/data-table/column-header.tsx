@@ -15,12 +15,18 @@ import {
   ResolveIcon,
 } from '../icon/icon-catalog';
 import { Popover } from '../popover/popover';
-import type { ColumnFilterSpec, DataTableFeatures } from './features';
+import {
+  type ColumnFilterSpec,
+  type DataTableColumnMeta,
+  type DataTableFeatures,
+  sortWording,
+} from './features';
 import {
   OptionsFilterPanel,
   RangeFilterPanel,
   TextFilterPanel,
 } from './filter-panel';
+import { useDataTableLabels } from './labels';
 
 /**
  * A column header that is also the column's control -- the GitHub pattern.
@@ -42,7 +48,7 @@ const columnHeader = tv({
   slots: {
     trigger: [
       'group/header flex h-full w-full min-w-0 items-center gap-1.5',
-      'font-mono text-column text-fg-meta uppercase',
+      'text-column text-fg-meta',
       'select-none',
       interactiveTransition,
       // Base UI swallows `:active` on anything that opens a popup: it opens on
@@ -60,7 +66,7 @@ const columnHeader = tv({
     label: 'truncate',
     /* State indicators keep the brand colour: they report the query, and the
        query is what the page is about. */
-    arrow: 'shrink-0 font-medium text-fg-brand normal-case tracking-normal',
+    arrow: 'shrink-0 font-medium text-fg-brand',
     funnel: 'shrink-0 text-fg-brand',
     chevron: [
       'shrink-0 text-fg-ghost',
@@ -86,17 +92,6 @@ const columnHeader = tv({
 });
 
 const styles = columnHeader();
-
-/** The wording a sort offers when the column has not chosen its own. */
-function sortWording(header: SortableHeader): { asc: string; desc: string } {
-  const meta = header.column.columnDef.meta;
-  if (meta?.sortLabels) return meta.sortLabels;
-  if (meta?.numeric) return { asc: 'Lowest first', desc: 'Highest first' };
-  return { asc: 'A to Z', desc: 'Z to A' };
-}
-
-// The one alias this file needs; the generics never vary inside it.
-type SortableHeader = Header<DataTableFeatures, any, any>;
 
 export interface DataTableColumnHeaderProps<TData extends RowData> {
   header: Header<DataTableFeatures, TData, unknown>;
@@ -215,7 +210,10 @@ function SortSection<TData extends RowData>({
   onDone: () => void;
 }) {
   const { column } = header;
-  const wording = sortWording(header);
+  const wording = sortWording(
+    column.columnDef.meta as DataTableColumnMeta | undefined,
+    useDataTableLabels(),
+  );
 
   return (
     <div className={styles.section()}>
@@ -286,6 +284,7 @@ function ActionsSection<TData extends RowData>({
   canClearFilter: boolean;
   canHide: boolean;
 }) {
+  const labels = useDataTableLabels();
   return (
     <div className={styles.section()}>
       {canClearFilter ? (
@@ -300,7 +299,7 @@ function ActionsSection<TData extends RowData>({
             className="shrink-0 text-fg-ghost"
           />
           <span className="min-w-0 flex-1 truncate text-start">
-            Clear filter
+            {labels.clearFilter}
           </span>
         </button>
       ) : null}
@@ -312,7 +311,7 @@ function ActionsSection<TData extends RowData>({
         >
           <span className="w-3 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate text-start">
-            Hide column
+            {labels.hideColumn}
           </span>
         </button>
       ) : null}

@@ -1,8 +1,5 @@
-//! Notification dispatcher system using the Strategy pattern.
-//!
-//! This module provides a pluggable notification system that supports
-//! multiple delivery integrations (Webhook, Custom Webhook, Email, Slack)
-//! through a common trait.
+//! Alert delivery, one dispatcher per provider (Webhook, Custom Webhook,
+//! Email, Slack).
 
 pub mod custom_webhook;
 pub mod email;
@@ -12,26 +9,20 @@ pub mod webhook;
 
 use async_trait::async_trait;
 
+use crate::config::SmtpSettings;
 use crate::error::AppResult;
 use crate::models::{AlertIntegration, AlertPayload, ProviderType};
+use crate::services::egress;
 
 pub use custom_webhook::CustomWebhookNotifier;
 pub use email::EmailNotifier;
 pub use slack::SlackNotifier;
 pub use webhook::WebhookNotifier;
 
-// =============================================================================
-// Notification Result
-// =============================================================================
-
-/// Result of a notification delivery attempt
 #[derive(Debug)]
 pub struct NotificationResult {
-    /// Whether the notification was delivered successfully
     pub success: bool,
-    /// HTTP status code (if applicable)
     pub http_status: Option<u16>,
-    /// Error message (if failed)
     pub error_message: Option<String>,
     /// What the endpoint answered, when it answered anything.
     ///
@@ -43,7 +34,6 @@ pub struct NotificationResult {
 }
 
 impl NotificationResult {
-    /// Creates a successful result
     pub fn success(http_status: Option<u16>) -> Self {
         Self {
             success: true,
@@ -62,7 +52,6 @@ impl NotificationResult {
         self
     }
 
-    /// Creates a failed result
     pub fn failure(error_message: String, http_status: Option<u16>) -> Self {
         Self {
             success: false,
@@ -73,40 +62,135 @@ impl NotificationResult {
     }
 }
 
-// =============================================================================
-// Notification Dispatcher Trait
-// =============================================================================
+/// Upper bound for a response body a dispatcher buffers. Endpoints answer an
+/// alert with a small reply; the limit exists so one that answers with a giant
+/// (or endless) body cannot pin memory in the notification worker.
+const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024;
+
+/// Sends `request` and returns the status and the body. The body is read up to
+/// [`MAX_RESPONSE_BODY_BYTES`]: `Response::text()` buffers whatever the
+/// endpoint sends, and the 30s timeout does not limit size. A body that cannot
+/// be read (truncated, oversized, non-UTF-8) fails the delivery on every
+/// status: on a 2xx we would otherwise record it as sent while unable to see a
+/// bot rejection hidden inside it.
+pub(crate) async fn deliver(
+    request: reqwest::RequestBuilder,
+) -> Result<(u16, String), NotificationResult> {
+    let (client, request) = request.build_split();
+    let request =
+        request.map_err(|e| NotificationResult::failure(format!("Invalid request: {e}"), None))?;
+    egress::check_url(request.url(), private_destinations_allowed())
+        .map_err(|refused| NotificationResult::failure(refused.to_string(), None))?;
+    let mut response = client.execute(request).await.map_err(|e| {
+        let message = if let Some(refused) = egress::Refused::find(&e) {
+            refused.to_string()
+        } else if e.is_timeout() {
+            "Request timed out".to_string()
+        } else if e.is_connect() {
+            "Connection failed".to_string()
+        } else {
+            format!("Request failed: {e}")
+        };
+        NotificationResult::failure(message, None)
+    })?;
+    let status = response.status().as_u16();
+    let read = async {
+        let mut bytes: Vec<u8> = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| format!("stream interrupted: {e}"))?
+        {
+            if bytes.len() + chunk.len() > MAX_RESPONSE_BODY_BYTES {
+                return Err(format!(
+                    "response body exceeds the {MAX_RESPONSE_BODY_BYTES}-byte limit"
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        String::from_utf8(bytes).map_err(|e| format!("body is not valid UTF-8: {e}"))
+    };
+    read.await.map(|body| (status, body)).map_err(|e| {
+        NotificationResult::failure(
+            format!("HTTP {status}: failed to read response body: {e}"),
+            Some(status),
+        )
+    })
+}
+
+static PRIVATE_DESTINATIONS_ALLOWED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Lets alerts reach private and loopback addresses, for an install whose
+/// chat server or automation lives on its own network. Set once at startup
+/// from `RUSTRAK_ALERTS_ALLOW_PRIVATE_NETWORKS`, which is also when the shared
+/// client is built, so a client that cannot be built stops startup.
+pub fn allow_private_destinations(allowed: bool) {
+    PRIVATE_DESTINATIONS_ALLOWED.store(allowed, std::sync::atomic::Ordering::Relaxed);
+    shared_http_client();
+}
+
+pub(crate) fn private_destinations_allowed() -> bool {
+    PRIVATE_DESTINATIONS_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a URL whose host is an IP literal may be reached: the public
+/// internet, or private networks too with [`allow_private_destinations`]
+/// (#504). Whoever configures an integration picks the URL, so without this
+/// the server would reach, and echo back, anything on its own network. Names
+/// are checked by [`egress::Resolver`] instead.
+pub(crate) fn destination_allowed(url: &url::Url) -> bool {
+    egress::check_url(url, private_destinations_allowed()).is_ok()
+}
+
+/// A plain HTTP answer: 2xx is a delivery whatever the body says (the body is
+/// kept for the reader), anything else fails with the body as the reason.
+pub(crate) fn http_result(status: u16, body: String) -> NotificationResult {
+    if !(200..=299).contains(&status) {
+        let message = if body.is_empty() {
+            format!("HTTP {status}")
+        } else {
+            format!("HTTP {status}: {body}")
+        };
+        return NotificationResult::failure(message, Some(status));
+    }
+    NotificationResult::success(Some(status)).with_response_body(body)
+}
 
 /// Shared HTTP client for every dispatcher. Built once process-wide so each
 /// delivery reuses the connection pool and TLS session instead of building a
 /// fresh client per notification — `create_dispatcher` runs once per alert, so
 /// a per-notifier client meant a new pool and a new TLS handshake every time.
-/// Construction only fails on untenable TLS config, so a build error falls back
-/// to a default client rather than panicking on the request path.
+/// Construction only fails on untenable TLS config. It fails closed: a client
+/// without [`egress::Resolver`] would reach private networks (#504), and
+/// `reqwest::Client::new()` panics on the same TLS failure anyway. Startup
+/// builds it through [`allow_private_destinations`], so a failure stops the
+/// server at boot rather than on an alert.
 pub(crate) fn shared_http_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        egress::client_builder()
             .timeout(std::time::Duration::from_secs(30))
+            .dns_resolver(std::sync::Arc::new(egress::Resolver(
+                private_destinations_allowed,
+            )))
+            // A redirect is a second destination nobody checked.
+            .redirect(reqwest::redirect::Policy::none())
+            // A proxy resolves the host itself, out of the resolver's reach, and
+            // reqwest reads HTTP(S)_PROXY / ALL_PROXY even without default
+            // features. Alerts connect directly.
+            .no_proxy()
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+            .expect("the alert HTTP client could not be built")
     })
 }
 
-/// Trait for notification dispatchers (Strategy pattern)
-///
-/// Each provider type (Webhook, Custom Webhook, Email, Slack) implements this
-/// trait to provide provider-specific delivery logic.
 #[async_trait]
 pub trait NotificationDispatcher: Send + Sync {
-    /// Send a notification to the integration.
-    ///
-    /// `routing` is the flat JSON routing_override from alert_rule_channels.
-    /// Each dispatcher deserializes it into its own routing struct (no tag needed —
-    /// the provider type is already known from the integration).
-    ///
-    /// Dispatchers MUST check `integration.is_enabled` first and return
-    /// `Ok(NotificationResult::success(None))` immediately if disabled.
+    /// Sends one alert. `routing` is the flat JSON routing_override from
+    /// alert_rule_channels; each dispatcher deserializes it into its own
+    /// routing struct (the provider type is already known). Whether the
+    /// integration is enabled is the caller's decision, not the dispatcher's.
     async fn send(
         &self,
         integration: &AlertIntegration,
@@ -114,23 +198,20 @@ pub trait NotificationDispatcher: Send + Sync {
         payload: &AlertPayload,
     ) -> NotificationResult;
 
-    /// Validate integration credentials.
-    ///
-    /// Called before creating or updating an integration to ensure
-    /// the credentials are valid for this provider type.
+    /// Validates credentials before an integration is created or updated.
     fn validate_config(&self, config: &serde_json::Value) -> AppResult<()>;
 }
 
-// =============================================================================
-// Dispatcher Factory
-// =============================================================================
-
-/// Creates the appropriate dispatcher for a provider type
-pub fn create_dispatcher(provider_type: ProviderType) -> Box<dyn NotificationDispatcher> {
+/// The dispatcher for a provider type. `smtp` is the global SMTP configuration
+/// (`Config::smtp`) an email integration falls back on.
+pub fn create_dispatcher(
+    provider_type: ProviderType,
+    smtp: &SmtpSettings,
+) -> Box<dyn NotificationDispatcher> {
     match provider_type {
         ProviderType::Webhook => Box::new(WebhookNotifier::new()),
         ProviderType::CustomWebhook => Box::new(CustomWebhookNotifier::new()),
-        ProviderType::Email => Box::new(EmailNotifier::new()),
+        ProviderType::Email => Box::new(EmailNotifier::new(smtp.clone())),
         ProviderType::Slack => Box::new(SlackNotifier::new()),
     }
 }
@@ -144,5 +225,78 @@ mod tests {
         // create_dispatcher runs once per alert delivery; a per-notifier client
         // would mean a fresh connection pool and TLS handshake each time.
         assert!(std::ptr::eq(shared_http_client(), shared_http_client()));
+    }
+
+    /// Answers every request with `response`; the flag turns true once
+    /// anything connects.
+    async fn local_server(
+        response: &'static [u8],
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = reached.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.write_all(response).await;
+            }
+        });
+        (addr, reached)
+    }
+
+    #[tokio::test]
+    async fn a_delivery_does_not_follow_redirects() {
+        // Sentry's safe_urlopen does not follow them either: a redirect is a
+        // second destination nobody checked.
+        allow_private_destinations(true);
+        let (target, reached) =
+            local_server(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await;
+        let location: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 302 Found\r\nlocation: http://{target}/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            )
+            .into_boxed_str(),
+        );
+        let (redirector, _) = local_server(location.as_bytes()).await;
+
+        let result = deliver(shared_http_client().post(format!("http://{redirector}/hook"))).await;
+
+        assert_eq!(result.map(|(status, _)| status).ok(), Some(302));
+        assert!(!reached.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// Even with private networks allowed, and marked so that one pointed at
+    /// this server never acts as the owner.
+    #[tokio::test]
+    async fn a_delivery_is_marked_and_never_reaches_cloud_metadata() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        allow_private_destinations(true);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let head = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await;
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        assert!(deliver(shared_http_client().post(url)).await.is_ok());
+        assert!(head.await.unwrap().contains(egress::OUTBOUND_HEADER));
+
+        let refused = deliver(shared_http_client().post("http://169.254.169.254/")).await;
+        assert!(refused.is_err_and(|e| {
+            e.error_message
+                .is_some_and(|m| m.starts_with("Destination not allowed"))
+        }));
     }
 }

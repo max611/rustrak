@@ -1,4 +1,5 @@
 import { createFileRoute, redirect } from '@tanstack/react-router';
+import { returnPath } from '@/shared/api/return-path';
 import { session } from '@/shared/api/session';
 import { OutageScreen } from '@/shared/ui/components/outage-screen';
 
@@ -23,6 +24,11 @@ export const Route = createFileRoute('/')({
     }
 
     if (answer.state === 'authenticated') {
+      // The page the reader was sent away from to sign in: a screen behind
+      // `_authenticated`, or an assistant's consent page.
+      const destination = returnPath.take();
+      if (destination) throw redirect({ href: destination });
+
       // `href`, not `to`: `/projects` carries an optional `page`, and the
       // typed form would make this state a search object the route is happy
       // without — writing `?page=1` into an address that never had one.

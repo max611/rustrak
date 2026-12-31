@@ -59,9 +59,33 @@ const FIELDS: QueryField[] = [
   },
 ];
 
+/** A product's own fields first, then the ones its data brings, grouped. */
+const GROUPED_FIELDS: QueryField[] = [
+  ...FIELDS,
+  {
+    key: 'service',
+    label: 'service',
+    description: 'String',
+    group: 'Attributes',
+    variant: 'options',
+    options: [
+      { value: 'payment-api', label: 'payment-api' },
+      { value: 'auth api', label: 'auth api' },
+    ],
+  },
+  {
+    key: 'tenant_id',
+    label: 'tenant_id',
+    description: 'Number',
+    group: 'Attributes',
+    variant: 'range',
+  },
+];
+
 function Harness({
   initialFilters = [] as ColumnFiltersState,
   initialSearch = '',
+  fields = FIELDS,
 }) {
   const [filters, setFilters] = useState<ColumnFiltersState>(initialFilters);
   const [search, setSearch] = useState(initialSearch);
@@ -69,7 +93,7 @@ function Harness({
   return (
     <div className="flex w-full max-w-160 flex-col gap-4">
       <QueryBar
-        fields={FIELDS}
+        fields={fields}
         filters={filters}
         search={search}
         onChange={(next) => {
@@ -160,6 +184,59 @@ export const CompleteAFilter: Story = {
   },
 };
 
+/**
+ * Fields with a `group` sit under its heading, after the ungrouped ones, and
+ * the keyboard walks across the headings as if they were not there.
+ */
+export const GroupsFieldsUnderTheirHeading: Story = {
+  render: () => <Harness fields={GROUPED_FIELDS} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const input = canvas.getByRole('combobox');
+
+    await userEvent.click(input);
+    const group = await canvas.findByRole('group', { name: 'Attributes' });
+    await expect(
+      within(group).getByRole('option', { name: /service/ }),
+    ).toBeInTheDocument();
+    await expect(
+      within(group).queryByRole('option', { name: /Level/ }),
+    ).not.toBeInTheDocument();
+
+    // Level, Release, Events, then the group's first field.
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}{Enter}');
+    await expect(input).toHaveAttribute('placeholder', 'service…');
+  },
+};
+
+/**
+ * A value picked after some free text keeps the field open on its values:
+ * the text goes out as the search, and the next pick is one keystroke away.
+ */
+export const PicksAfterASearchKeepTheValues: Story = {
+  render: () => <Harness />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const input = canvas.getByRole('combobox');
+
+    await userEvent.click(input);
+    await userEvent.keyboard('timeout level:err');
+    await userEvent.click(await canvas.findByRole('option', { name: /Error/ }));
+
+    await waitFor(() =>
+      expect(canvas.getByTestId('committed').textContent).toContain(
+        'search="timeout"',
+      ),
+    );
+    // Level is multiple, so it stays picked: every one of its values is still
+    // on offer, not filtered by the search text it was typed after.
+    await expect(input).toHaveValue('timeout ');
+    await expect(
+      await canvas.findByRole('option', { name: /Warning/ }),
+    ).toBeInTheDocument();
+  },
+};
+
 /** What no key claims is the search, and Enter is what sends it. */
 export const FreeText: Story = {
   render: () => <Harness />,
@@ -208,6 +285,37 @@ export const EscapeClearsACommittedSearch: Story = {
         'search=""',
       );
       expect(input).toHaveValue('');
+    });
+  },
+};
+
+/**
+ * The input is the search. A search that was sent and then deleted from the
+ * input is gone: picking a filter afterwards must not bring it back.
+ */
+export const ADeletedSearchStaysDeleted: Story = {
+  render: () => <Harness />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const input = canvas.getByRole('combobox');
+
+    await userEvent.click(input);
+    await userEvent.keyboard('prueba{Escape}{Enter}');
+    await waitFor(() =>
+      expect(canvas.getByTestId('committed').textContent).toContain(
+        'search="prueba"',
+      ),
+    );
+
+    await userEvent.clear(input);
+    await userEvent.keyboard('lev{Enter}');
+    await canvas.findByRole('option', { name: /Warning/ });
+    await userEvent.keyboard('warn{Enter}');
+
+    await waitFor(() => {
+      const committed = canvas.getByTestId('committed').textContent;
+      expect(committed).toContain('{"id":"level","value":["warning"]}');
+      expect(committed).toContain('search=""');
     });
   },
 };

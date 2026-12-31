@@ -1,9 +1,11 @@
-import type { EventDetail } from '@rustrak/client';
-import { useTranslations } from 'use-intl';
+import type { EventDetailResponse } from '@rustrak/client';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { type MetaNode, metaTreeAt, nodeOf } from '@/shared/lib/meta';
 import { cn } from '@/shared/lib/utils';
+import { AnnotatedText } from '@/shared/ui/components/annotated-text';
 
 interface EventHighlightsProps {
-  event: EventDetail;
+  event: EventDetailResponse;
   tags: Record<string, string>;
   contexts?: Record<string, Record<string, unknown>>;
   eventData: Record<string, unknown>;
@@ -26,6 +28,8 @@ interface Highlight {
   labelKey: string;
   value?: string;
   mono?: boolean;
+  /** What data scrubbing recorded for the value, when it is the event's own. */
+  meta?: MetaNode;
 }
 
 /**
@@ -46,6 +50,16 @@ export function EventHighlights({
   const request = asRecord(eventData.request);
   const runtime = asRecord(contexts?.runtime);
   const trace = asRecord(contexts?.trace);
+  // The event's own value, with what scrubbing recorded for it; else the
+  // tag's, which has no annotation of the field's; else, when scrubbing
+  // took the value out, that.
+  const own = (value: unknown, path: string[], tag?: string) => {
+    const meta = nodeOf(metaTreeAt(eventData._meta, path));
+    const text = str(value);
+    if (text !== undefined) return { value: text, meta };
+    if (tag) return { value: tag };
+    return { value: undefined, meta };
+  };
 
   const runtimeLabel =
     [str(runtime?.name), str(runtime?.version)].filter(Boolean).join(' ') ||
@@ -59,12 +73,12 @@ export function EventHighlights({
     { labelKey: 'highlights.level', value: event.level ?? tags.level },
     {
       labelKey: 'highlights.transaction',
-      value: str(eventData.transaction) ?? tags.transaction,
+      ...own(eventData.transaction, ['transaction'], tags.transaction),
       mono: true,
     },
     {
       labelKey: 'highlights.url',
-      value: str(request?.url) ?? tags.url,
+      ...own(request?.url, ['request', 'url'], tags.url),
       mono: true,
     },
     {
@@ -72,9 +86,20 @@ export function EventHighlights({
       value: event.environment ?? tags.environment,
     },
     { labelKey: 'highlights.release', value: event.release, mono: true },
+    // A release's build per target (Android versionCode, Apple build number).
+    {
+      labelKey: 'highlights.dist',
+      ...own(eventData.dist, ['dist']),
+      mono: true,
+    },
     { labelKey: 'highlights.runtime', value: runtimeLabel || undefined },
-    { labelKey: 'highlights.traceId', value: str(trace?.trace_id), mono: true },
-  ].filter((i) => Boolean(i.value));
+    {
+      labelKey: 'highlights.traceId',
+      ...own(trace?.trace_id, ['contexts', 'trace', 'trace_id']),
+      mono: true,
+    },
+    // A value scrubbing took out stays, to read `<redacted>`.
+  ].filter((i: Highlight) => Boolean(i.value) || Boolean(i.meta?.rem?.length));
 
   if (items.length === 0) {
     return null;
@@ -90,18 +115,16 @@ export function EventHighlights({
           {col.map((it) => (
             <div
               key={it.labelKey}
-              className="flex items-center gap-4 rounded px-2 py-1.5 odd:bg-muted/40"
+              className="flex items-center gap-4 rounded px-2 py-1.5 odd:bg-surface-hover/40"
             >
-              <dt className="w-28 shrink-0 text-muted-foreground">
-                {t(it.labelKey)}
-              </dt>
+              <dt className="w-28 shrink-0 text-fg-subtle">{t(it.labelKey)}</dt>
               <dd
                 className={cn(
                   'min-w-0 truncate',
                   it.mono && 'font-mono text-xs',
                 )}
               >
-                {it.value}
+                <AnnotatedText text={it.value} meta={it.meta} />
               </dd>
             </div>
           ))}

@@ -1,56 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { contrastRatio, parseColor } from './color';
+import { composite, contrastRatio, parseColor } from './color';
+import { dark, light, resolve, type Theme } from './token-values';
 
-const css = readFileSync(
-  fileURLToPath(new URL('./tokens.css', import.meta.url)),
-  'utf8',
-).replace(/\/\*[\s\S]*?\*\//g, '');
-
-/** Every `--name: value` inside one selector's block. */
-function declarationsIn(selector: string): Map<string, string> {
-  const block = css.match(
-    new RegExp(`${selector}\\s*\\{([\\s\\S]*?)\\n\\}`),
-  )?.[1];
-  const out = new Map<string, string>();
-
-  for (const [, name, value] of (block ?? '').matchAll(
-    /^\s{2}(--[a-z0-9-]+)\s*:\s*([^;]+);/gm,
-  )) {
-    if (name && value) out.set(name, value.trim());
-  }
-
-  return out;
-}
-
-const primitives = declarationsIn(':root');
-const dark = declarationsIn(':root,\\n\\[data-theme="dark"\\]');
-const light = declarationsIn('\\[data-theme="light"\\]');
-
-/**
- * Follows a `var(--x)` chain down to a literal.
- *
- * The theme is asked first and the primitives second, which is exactly the
- * cascade a browser would apply: a semantic name can point at another semantic
- * name, and only the bottom of the chain is a raw value.
- */
-function resolve(name: string, theme: Map<string, string>): string {
-  const seen = new Set<string>();
-  let value = theme.get(name) ?? primitives.get(name);
-
-  while (value?.startsWith('var(')) {
-    const next = value.slice(4, -1).trim();
-    if (seen.has(next)) throw new Error(`Cycle resolving ${name}`);
-    seen.add(next);
-    value = theme.get(next) ?? primitives.get(next);
-  }
-
-  if (value == null) throw new Error(`Undeclared token: ${name}`);
-  return value;
-}
-
-function ratio(fg: string, bg: string, theme: Map<string, string>): number {
+function ratio(fg: string, bg: string, theme: Theme): number {
   return contrastRatio(
     parseColor(resolve(fg, theme)),
     parseColor(resolve(bg, theme)),
@@ -72,25 +24,25 @@ describe('dark theme', () => {
   const on = (fg: string, bg: string) => round(ratio(fg, bg, dark));
 
   it('reads text on the canvas', () => {
-    expect(on('--fg', '--surface-canvas')).toBe(17.95);
-    expect(on('--fg-secondary', '--surface-canvas')).toBe(13.79);
-    expect(on('--fg-tertiary', '--surface-canvas')).toBe(9.76);
-    expect(on('--fg-muted', '--surface-canvas')).toBe(6.58);
-    expect(on('--fg-subtle', '--surface-canvas')).toBe(5.28);
+    expect(on('--fg', '--surface-canvas')).toBe(13.02);
+    expect(on('--fg-secondary', '--surface-canvas')).toBe(10.37);
+    expect(on('--fg-tertiary', '--surface-canvas')).toBe(7.57);
+    expect(on('--fg-muted', '--surface-canvas')).toBe(6.28);
+    expect(on('--fg-subtle', '--surface-canvas')).toBe(5.38);
   });
 
   it('reads text on a panel and on a surface', () => {
-    expect(on('--fg', '--surface-panel')).toBe(17.34);
-    expect(on('--fg', '--surface')).toBe(16.67);
-    expect(on('--fg-muted', '--surface')).toBe(6.11);
-    expect(on('--fg-subtle', '--surface')).toBe(4.91);
+    expect(on('--fg', '--surface-panel')).toBe(11.5);
+    expect(on('--fg', '--surface')).toBe(10.9);
+    expect(on('--fg-muted', '--surface')).toBe(5.26);
+    expect(on('--fg-subtle', '--surface')).toBe(4.51);
   });
 
   it('reads lime everywhere it lands', () => {
-    expect(on('--fg-brand', '--surface-canvas')).toBe(14.25);
-    expect(on('--fg-brand', '--surface')).toBe(13.24);
+    expect(on('--fg-brand', '--surface-canvas')).toBe(14.43);
+    expect(on('--fg-brand', '--surface')).toBe(12.08);
     // The primary button: near-black on lime, never white.
-    expect(on('--fg-on-brand', '--surface-brand')).toBe(13.24);
+    expect(on('--fg-on-brand', '--surface-brand')).toBe(14.38);
   });
 
   /*
@@ -101,14 +53,22 @@ describe('dark theme', () => {
    * a black chip, invisible, and nothing else in the suite noticed.
    */
   it('reads the tooltip on its own chip', () => {
-    expect(on('--fg-on-tooltip', '--surface-tooltip')).toBe(15.06);
+    expect(on('--fg-on-tooltip', '--surface-tooltip')).toBe(11.71);
   });
 
   it('reads severity text on the surface it is written on', () => {
-    expect(on('--sev-error-fg', '--surface-panel')).toBe(6.48);
-    expect(on('--sev-error-fg', '--surface')).toBe(6.23);
-    expect(on('--sev-warning-fg', '--surface-panel')).toBe(7.95);
-    expect(on('--sev-warning-fg', '--surface')).toBe(7.65);
+    expect(on('--sev-error-fg', '--surface-panel')).toBe(5.73);
+    expect(on('--sev-error-fg', '--surface')).toBe(5.43);
+    expect(on('--sev-warning-fg', '--surface-panel')).toBe(7.03);
+    expect(on('--sev-warning-fg', '--surface')).toBe(6.66);
+  });
+
+  it('sets the sixth chart colour apart from the card', () => {
+    expect(on('--chart-6', '--surface')).toBe(6.43);
+  });
+
+  it('sets the seventh chart colour apart from the card', () => {
+    expect(on('--chart-7', '--surface')).toBe(9.04);
   });
 });
 
@@ -126,9 +86,9 @@ describe('dark theme · the supporting greys are below AA on purpose', () => {
   const on = (fg: string) => round(ratio(fg, '--surface-panel', dark));
 
   it('pins what each one costs', () => {
-    expect(on('--fg-meta')).toBe(4.04);
-    expect(on('--fg-ghost')).toBe(3.15);
-    expect(on('--fg-placeholder')).toBe(2.43);
+    expect(on('--fg-meta')).toBe(3.58);
+    expect(on('--fg-ghost')).toBe(2.45);
+    expect(on('--fg-placeholder')).toBe(2.45);
   });
 
   it('keeps everything above them at AA', () => {
@@ -154,30 +114,39 @@ describe('light theme', () => {
   const on = (fg: string, bg: string) => round(ratio(fg, bg, light));
 
   it('reads text on the canvas', () => {
-    expect(on('--fg', '--surface-canvas')).toBe(16.68);
-    expect(on('--fg-secondary', '--surface-canvas')).toBe(9.69);
-    expect(on('--fg-tertiary', '--surface-canvas')).toBe(7.11);
-    expect(on('--fg-muted', '--surface-canvas')).toBe(4.55);
+    expect(on('--fg', '--surface-canvas')).toBe(15.91);
+    expect(on('--fg-secondary', '--surface-canvas')).toBe(12.32);
+    expect(on('--fg-tertiary', '--surface-canvas')).toBe(8.95);
+    expect(on('--fg-muted', '--surface-canvas')).toBe(6.05);
   });
 
   /*
-   * This one assertion is the reason the light theme does not simply reuse the
-   * dashboard's `--primary`. That value with white on it is 2.05:1.
+   * The light theme's button is a bright lime carrying near-black ink, as in
+   * dark: white on a lime that bright would be about 1.5:1. Lime as *text*
+   * (`--fg-brand`) stays the deep olive, the only lime that reads on white.
    */
-  it('reads white on the light theme lime', () => {
-    expect(on('--fg-on-brand', '--surface-brand')).toBe(5.74);
-    expect(on('--fg-brand', '--surface-canvas')).toBe(5.4);
+  it('reads ink on the light theme lime, and lime text on the canvas', () => {
+    expect(on('--fg-on-brand', '--surface-brand')).toBe(12.32);
+    expect(on('--fg-brand', '--surface-canvas')).toBe(5.36);
   });
 
   it('reads the tooltip on its own chip', () => {
-    expect(on('--fg-on-tooltip', '--surface-tooltip')).toBe(17.74);
+    expect(on('--fg-on-tooltip', '--surface-tooltip')).toBe(17.04);
     // What it would be if the tooltip used `--fg` like every other surface.
     expect(on('--fg', '--surface-tooltip')).toBe(1);
   });
 
   it('reads severity text on a card', () => {
-    expect(on('--sev-error-fg', '--surface')).toBe(6.35);
-    expect(on('--sev-warning-fg', '--surface')).toBe(5.65);
+    expect(on('--sev-error-fg', '--surface')).toBe(5.98);
+    expect(on('--sev-warning-fg', '--surface')).toBe(5.32);
+  });
+
+  it('sets the sixth chart colour apart from the card', () => {
+    expect(on('--chart-6', '--surface')).toBe(2.16);
+  });
+
+  it('sets the seventh chart colour apart from the card', () => {
+    expect(on('--chart-7', '--surface')).toBe(6.51);
   });
 
   it('keeps the readable tones at AA', () => {
@@ -196,5 +165,27 @@ describe('light theme', () => {
         4.5,
       );
     }
+  });
+});
+
+/*
+ * A picker's closed box (select, combobox) sits on the card of its row. In
+ * dark it is a veil, so it is painted over that card before it is measured.
+ */
+describe('a picker reads its value', () => {
+  const onPicker = (theme: Theme) =>
+    round(
+      contrastRatio(
+        parseColor(resolve('--fg', theme)),
+        composite(
+          parseColor(resolve('--surface-picker', theme)),
+          parseColor(resolve('--surface', theme)),
+        ),
+      ),
+    );
+
+  it('in both themes', () => {
+    expect(onPicker(dark)).toBe(10.6);
+    expect(onPicker(light)).toBe(15.91);
   });
 });

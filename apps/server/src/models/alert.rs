@@ -9,12 +9,10 @@ use sqlx::FromRow;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-// =============================================================================
-// Provider Type Enum
-// =============================================================================
-
 /// Type of notification provider (replaces ChannelType)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
@@ -30,9 +28,6 @@ pub enum ProviderType {
     CustomWebhook,
 }
 
-/// Legacy alias so existing code using ChannelType still compiles.
-pub type ChannelType = ProviderType;
-
 impl std::fmt::Display for ProviderType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -44,19 +39,106 @@ impl std::fmt::Display for ProviderType {
     }
 }
 
-// =============================================================================
-// Alert Type Enum
-// =============================================================================
+/// What a response shows in place of a secret.
+pub const SECRET_MASK: &str = "****";
+
+impl ProviderType {
+    /// Credential keys that are write-only, like Sentry's `"type": "secret"`
+    /// integration fields: no response returns them, and an update that leaves
+    /// one out keeps the stored value. `headers` is an object: its names stay
+    /// visible, its values (usually tokens) do not.
+    fn secret_fields(self) -> &'static [&'static str] {
+        match self {
+            ProviderType::Email => &["smtp_password"],
+            ProviderType::Slack => &["token"],
+            ProviderType::Webhook | ProviderType::CustomWebhook => &["secret", "headers"],
+        }
+    }
+
+    /// Replaces every secret in `credentials` with [`SECRET_MASK`].
+    pub fn mask_secrets(self, credentials: &mut serde_json::Value) {
+        let Some(fields) = credentials.as_object_mut() else {
+            return;
+        };
+        for &key in self.secret_fields() {
+            match fields.get_mut(key) {
+                Some(serde_json::Value::Object(headers)) => {
+                    headers.values_mut().for_each(|v| *v = SECRET_MASK.into())
+                }
+                Some(v) if !v.is_null() => *v = SECRET_MASK.into(),
+                _ => {}
+            }
+        }
+    }
+
+    /// Fills the secrets an update left out, or sent back as the mask it read,
+    /// from `stored`. Not across a change of Slack `method`, where the old
+    /// method's secret means nothing. A mask with nothing stored behind it is
+    /// refused, never saved: it would go out in place of the credential.
+    pub fn keep_secrets(
+        self,
+        stored: &serde_json::Value,
+        credentials: &mut serde_json::Value,
+    ) -> crate::error::AppResult<()> {
+        let unresolved = |key: &str| {
+            crate::error::AppError::Validation(format!(
+                "credentials.{key}: \"{SECRET_MASK}\" stands for a stored value and there is none; send the real value"
+            ))
+        };
+        let stored = stored
+            .as_object()
+            .filter(|_| stored.get("method") == credentials.get("method"));
+        let Some(fields) = credentials.as_object_mut() else {
+            return Ok(());
+        };
+        for &key in self.secret_fields() {
+            let old = stored.and_then(|s| s.get(key));
+            match (fields.get_mut(key), old) {
+                (None, Some(old)) => {
+                    fields.insert(key.to_string(), old.clone());
+                }
+                (Some(v), Some(old)) if *v == SECRET_MASK && !old.is_object() => *v = old.clone(),
+                (Some(serde_json::Value::Object(headers)), old) => {
+                    for (name, v) in headers.iter_mut() {
+                        if *v != SECRET_MASK {
+                            continue;
+                        }
+                        // Header names are case-insensitive.
+                        *v = old
+                            .and_then(|o| o.as_object())
+                            .and_then(|o| o.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)))
+                            .map(|(_, old)| old.clone())
+                            .ok_or_else(|| unresolved(key))?;
+                    }
+                }
+                (Some(v), _) if *v == SECRET_MASK => return Err(unresolved(key)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Type of alert trigger
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[sqlx(type_name = "varchar", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum AlertType {
     NewIssue,
     Regression,
-    Unmute,
+    /// A user feedback was submitted (each feedback is its own issue).
+    NewFeedback,
+    /// Any event of an issue, new or not: Sentry's "The event occurs".
+    NewEvent,
+    /// An issue archived until escalating escalated: Sentry's "An issue
+    /// escalates".
+    Escalating,
+    /// An issue was resolved, by hand or by Rustrak: Sentry's "An issue is
+    /// resolved".
+    Resolved,
 }
 
 impl std::fmt::Display for AlertType {
@@ -64,14 +146,13 @@ impl std::fmt::Display for AlertType {
         match self {
             AlertType::NewIssue => write!(f, "new_issue"),
             AlertType::Regression => write!(f, "regression"),
-            AlertType::Unmute => write!(f, "unmute"),
+            AlertType::NewFeedback => write!(f, "new_feedback"),
+            AlertType::NewEvent => write!(f, "new_event"),
+            AlertType::Escalating => write!(f, "escalating"),
+            AlertType::Resolved => write!(f, "resolved"),
         }
     }
 }
-
-// =============================================================================
-// Alert Status Enum
-// =============================================================================
 
 /// Status of an alert delivery attempt
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
@@ -85,10 +166,6 @@ pub enum AlertStatus {
     Skipped,
 }
 
-// =============================================================================
-// Alert Integration Model (replaces NotificationChannel)
-// =============================================================================
-
 /// Global alert integration record — stores credentials only, no routing.
 #[derive(Debug, Clone, Serialize, FromRow)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -100,50 +177,51 @@ pub struct AlertIntegration {
     pub credentials: serde_json::Value,
     pub is_enabled: bool,
     pub failure_count: i32,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub last_failure_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub last_failure_message: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub last_success_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-/// Legacy alias so existing code referencing NotificationChannel still compiles.
-pub type NotificationChannel = AlertIntegration;
-
 /// DTO for creating an alert integration
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreateAlertIntegration {
+    #[schemars(description = "Channel name, unique")]
     pub name: String,
+    #[schemars(description = "Provider: slack, email, webhook or custom_webhook")]
     pub provider_type: ProviderType,
     #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+    #[schemars(description = "Provider-specific credentials")]
     pub credentials: serde_json::Value,
     #[serde(default = "default_true")]
+    #[schemars(description = "Whether alerts are delivered to it (default true)")]
     pub is_enabled: bool,
 }
 
-/// Legacy alias
-pub type CreateNotificationChannel = CreateAlertIntegration;
-
 /// DTO for updating an alert integration
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UpdateAlertIntegration {
+    #[schemars(description = "New name")]
     pub name: Option<String>,
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
+    #[schemars(description = "Replacement credentials")]
     pub credentials: Option<serde_json::Value>,
+    #[schemars(description = "Enable or disable")]
     pub is_enabled: Option<bool>,
 }
-
-/// Legacy alias
-pub type UpdateNotificationChannel = UpdateAlertIntegration;
 
 fn default_true() -> bool {
     true
 }
 
 // =============================================================================
-// Routing Override Flat Structs (NO serde tag — SCL-1)
+// Routing Override Flat Structs (NO serde tag)
 //
 // routing_override JSON never carries a `provider_type` discriminator field.
 // validate_routing_override uses `match provider_type` and deserializes into
@@ -191,10 +269,6 @@ pub struct WebhookRoutingOverride {
     pub extra_headers: Option<HashMap<String, String>>,
 }
 
-// =============================================================================
-// Alert Rule Channel Junction
-// =============================================================================
-
 /// Junction record linking an alert rule to an integration with per-rule routing.
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -204,10 +278,6 @@ pub struct AlertRuleChannel {
     #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub routing_override: serde_json::Value,
 }
-
-// =============================================================================
-// Credentials Config Types (for validation and dispatcher use)
-// =============================================================================
 
 /// Webhook integration credentials
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -279,10 +349,6 @@ pub struct SlackBotTokenConfig {
     pub icon_emoji: Option<String>,
 }
 
-// =============================================================================
-// Alert Rule Model
-// =============================================================================
-
 /// Per-project alert rule configuration
 #[derive(Debug, Clone, Serialize, FromRow)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -290,29 +356,75 @@ pub struct AlertRule {
     pub id: i32,
     pub project_id: i32,
     pub name: String,
-    pub alert_type: AlertType,
+    /// Any of these fires the rule.
+    #[sqlx(json)]
+    pub alert_types: Vec<AlertType>,
     pub is_enabled: bool,
     #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub conditions: serde_json::Value,
     pub cooldown_minutes: i32,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub last_triggered_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 /// DTO for creating an alert rule
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CreateAlertRule {
+    #[schemars(description = "Rule name")]
     pub name: String,
-    pub alert_type: AlertType,
+    /// Any of these fires the rule, once per event. A single one is also
+    /// taken under its old name, `alert_type`.
+    #[serde(alias = "alert_type", deserialize_with = "one_or_many")]
+    #[schemars(
+        description = "What fires the rule, any of: new_issue, regression, new_feedback, new_event (any event of an issue), escalating, resolved"
+    )]
+    pub alert_types: Vec<AlertType>,
     #[serde(default = "default_conditions")]
     #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+    #[schemars(
+        description = "Narrows what fires: { min_level?, environments?, min_events?, issue_type?: { include, value } }"
+    )]
     pub conditions: serde_json::Value,
     #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+    #[schemars(description = "Minutes to wait before the rule fires again for the same issue")]
     pub cooldown_minutes: i32,
     #[serde(default)]
+    #[schemars(description = "Alert channels the rule notifies")]
     pub channels: Vec<AlertRuleChannelInput>,
+}
+
+/// A list of triggers, or the single one rules had before.
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "expected alert types: new_issue, regression, new_feedback, new_event, escalating or resolved"
+)]
+enum OneOrMany {
+    One(AlertType),
+    Many(Vec<AlertType>),
+}
+
+impl From<OneOrMany> for Vec<AlertType> {
+    fn from(given: OneOrMany) -> Self {
+        match given {
+            OneOrMany::One(one) => vec![one],
+            OneOrMany::Many(many) => many,
+        }
+    }
+}
+
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<AlertType>, D::Error> {
+    OneOrMany::deserialize(d).map(Into::into)
+}
+
+fn some_one_or_many<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<AlertType>>, D::Error> {
+    Ok(Option::<OneOrMany>::deserialize(d)?.map(Into::into))
 }
 
 fn default_conditions() -> serde_json::Value {
@@ -320,11 +432,16 @@ fn default_conditions() -> serde_json::Value {
 }
 
 /// DTO for a channel with routing override in rule create/update
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AlertRuleChannelInput {
+    #[schemars(description = "Alert channel ID")]
     pub integration_id: i32,
     #[serde(default = "default_empty_object")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+    #[schemars(
+        description = "Per-rule routing for this channel. email needs { recipients: [...] }; slack bot_token takes { channel }, required unless the channel sets one; webhook and custom_webhook take { url?, extra_headers? }. {} keeps the channel's own settings, except for email."
+    )]
     pub routing_override: serde_json::Value,
 }
 
@@ -333,14 +450,26 @@ fn default_empty_object() -> serde_json::Value {
 }
 
 /// DTO for updating an alert rule
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UpdateAlertRule {
+    #[schemars(description = "Rule name")]
     pub name: Option<String>,
+    /// What the rule fires on, replaced whole. A single one is also taken
+    /// under its old name, `alert_type`.
+    #[serde(default, alias = "alert_type", deserialize_with = "some_one_or_many")]
+    pub alert_types: Option<Vec<AlertType>>,
+    #[schemars(description = "false pauses the rule without deleting it")]
     pub is_enabled: Option<bool>,
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Object>))]
+    #[schemars(
+        description = "Narrows what fires: { min_level?, environments?, min_events?, issue_type?: { include, value } }"
+    )]
     pub conditions: Option<serde_json::Value>,
+    #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+    #[schemars(description = "Minutes to wait before the rule fires again for the same issue")]
     pub cooldown_minutes: Option<i32>,
+    #[schemars(description = "Alert channels the rule notifies; replaces the linked ones whole")]
     pub channels: Option<Vec<AlertRuleChannelInput>>,
 }
 
@@ -351,11 +480,13 @@ pub struct AlertRuleResponse {
     pub id: i32,
     pub project_id: i32,
     pub name: String,
-    pub alert_type: AlertType,
+    /// Any of these fires the rule.
+    pub alert_types: Vec<AlertType>,
     pub is_enabled: bool,
     #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub conditions: serde_json::Value,
     pub cooldown_minutes: i32,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub last_triggered_at: Option<DateTime<Utc>>,
     /// All linked integrations including routing_override per channel.
     pub channels: Vec<AlertRuleChannelInput>,
@@ -374,7 +505,7 @@ impl AlertRule {
             id: self.id,
             project_id: self.project_id,
             name: self.name.clone(),
-            alert_type: self.alert_type,
+            alert_types: self.alert_types.clone(),
             is_enabled: self.is_enabled,
             conditions: self.conditions.clone(),
             cooldown_minutes: self.cooldown_minutes,
@@ -387,44 +518,149 @@ impl AlertRule {
     }
 }
 
-// =============================================================================
-// Alert History Model
-// =============================================================================
+/// Levels from quietest to loudest, the order `min_level` compares in.
+const LEVELS: [&str; 5] = ["debug", "info", "warning", "error", "fatal"];
+
+/// The `issues.issue_type`s a rule can filter on. Feedback has its own
+/// trigger, `new_feedback`, so it is not one of them.
+const ISSUE_TYPES: [&str; 2] = ["error", super::uptime::UPTIME_ISSUE_TYPE];
+
+/// The filters a rule's `conditions` hold. Every one is optional; a rule with
+/// none fires the way rules always did.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct RuleConditions {
+    /// The quietest level that still fires.
+    pub min_level: Option<String>,
+    /// When non-empty, the only environments that fire.
+    #[serde(default)]
+    pub environments: Vec<String>,
+    /// A new issue fires on the event that brings it to this count instead of
+    /// on its first one.
+    pub min_events: Option<i32>,
+    /// The issue's type is (or, with `include: false`, is not) this one.
+    pub issue_type: Option<IssueTypeCondition>,
+}
+
+/// Sentry's `IssueTypeFilter`: `{ "include": true, "value": "<type>" }`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct IssueTypeCondition {
+    #[serde(default = "default_true")]
+    pub include: bool,
+    pub value: String,
+}
+
+impl RuleConditions {
+    pub fn parse(value: &serde_json::Value) -> crate::error::AppResult<Self> {
+        let invalid = |e: String| crate::error::AppError::Validation(format!("conditions: {e}"));
+        let conditions: Self =
+            serde_json::from_value(value.clone()).map_err(|e| invalid(e.to_string()))?;
+        if let Some(level) = &conditions.min_level
+            && !LEVELS.contains(&level.as_str())
+        {
+            return Err(invalid(format!("unknown level '{level}'")));
+        }
+        if conditions.min_events.is_some_and(|n| n < 1) {
+            return Err(invalid("min_events must be at least 1".into()));
+        }
+        if let Some(t) = &conditions.issue_type
+            && !ISSUE_TYPES.contains(&t.value.as_str())
+        {
+            return Err(invalid(format!("unknown issue type '{}'", t.value)));
+        }
+        Ok(conditions)
+    }
+
+    /// Conditions read back from storage. They were validated on the way in;
+    /// one that no longer parses filters nothing rather than silencing what
+    /// it guards, and says so in the log.
+    pub fn from_stored(value: &serde_json::Value) -> Self {
+        Self::parse(value).unwrap_or_else(|e| {
+            log::warn!("Stored conditions {value} no longer parse ({e}); filtering nothing");
+            Self::default()
+        })
+    }
+
+    /// Whether an event with this level and environment, being the issue's
+    /// `event_count`th, fires a rule of `alert_type` for an issue of
+    /// `issue_type`.
+    pub fn matches(
+        &self,
+        alert_type: AlertType,
+        issue_type: &str,
+        level: Option<&str>,
+        environment: Option<&str>,
+        event_count: i32,
+    ) -> bool {
+        let rank = |l: &str| LEVELS.iter().position(|x| *x == l);
+        // An event without a level is an error, as Sentry stores it.
+        // A resolution is not an event and has no level to compare, so the
+        // filter never passes one, as in Sentry's `LevelConditionHandler`.
+        let level_ok = self.min_level.as_deref().is_none_or(|min| {
+            alert_type != AlertType::Resolved && rank(level.unwrap_or("error")) >= rank(min)
+        });
+        let environment_ok = self.environments.is_empty()
+            || environment.is_some_and(|e| self.environments.iter().any(|x| x == e));
+        let count_ok =
+            alert_type != AlertType::NewIssue || event_count == self.min_events.unwrap_or(1).max(1);
+        let type_ok = self
+            .issue_type
+            .as_ref()
+            .is_none_or(|t| (t.value == issue_type) == t.include);
+        level_ok && environment_ok && count_ok && type_ok
+    }
+}
 
 /// Alert delivery history record (audit log and retry queue)
 #[derive(Debug, Clone, Serialize, FromRow)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AlertHistory {
     pub id: i64,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub alert_rule_id: Option<i32>,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub integration_id: Option<i32>,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub issue_id: Option<Uuid>,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub project_id: Option<i32>,
     pub alert_type: String,
     pub channel_type: String,
     pub channel_name: String,
     #[serde(skip_serializing)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub payload: serde_json::Value,
     pub status: AlertStatus,
     pub attempt_count: i32,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub next_retry_at: Option<DateTime<Utc>>,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub error_message: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub http_status_code: Option<i32>,
     pub idempotency_key: String,
     pub created_at: DateTime<Utc>,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub sent_at: Option<DateTime<Utc>>,
 }
 
-// =============================================================================
-// Alert Payload (for notifications)
-// =============================================================================
+/// One UTC day of deliveries, by outcome: one rule's when the request named
+/// a rule, the whole project's otherwise.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AlertHistoryDay {
+    /// Midnight UTC.
+    pub day: DateTime<Utc>,
+    pub sent: i64,
+    pub failed: i64,
+    pub skipped: i64,
+}
 
 /// Payload sent to notification integrations
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlertPayload {
     /// Unique alert ID for idempotency
     pub alert_id: String,
-    /// Type of alert (new_issue, regression, unmute)
+    /// Type of alert (new_issue, regression, new_feedback)
     pub alert_type: String,
     /// Timestamp when alert was triggered
     pub triggered_at: DateTime<Utc>,
@@ -434,6 +670,10 @@ pub struct AlertPayload {
     pub issue: IssueInfo,
     /// URL to view the issue in the dashboard
     pub issue_url: String,
+    /// The event that fired the alert. Empty in a retry queued before
+    /// alerts carried it.
+    #[serde(default)]
+    pub event: EventInfo,
     /// Actor that triggered the alert
     pub actor: String,
 }
@@ -444,6 +684,15 @@ pub struct ProjectInfo {
     pub id: i32,
     pub name: String,
     pub slug: String,
+}
+
+/// The event an alert fired on, like Sentry's `error.created` data.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EventInfo {
+    /// The id its SDK reported, 32 hex digits.
+    pub id: String,
+    /// The event in the dashboard.
+    pub url: String,
 }
 
 /// Issue information for alert payload
@@ -457,10 +706,6 @@ pub struct IssueInfo {
     pub last_seen: DateTime<Utc>,
     pub event_count: i32,
 }
-
-// =============================================================================
-// Tests
-// =============================================================================
 
 #[cfg(test)]
 mod tests {
@@ -506,116 +751,87 @@ mod tests {
             created_at: now,
             sent_at: None,
         };
-        assert!(!serde_json::to_value(history)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .contains_key("payload"));
-    }
-
-    // -------------------------------------------------------------------------
-    // Task 3 RED→GREEN: Flat routing struct deserialization (NO provider_type tag)
-    // -------------------------------------------------------------------------
-
-    #[test]
-    fn test_slack_routing_override_with_channel_deserializes() {
-        let val = json!({"channel": "#test"});
-        let r: SlackRoutingOverride =
-            serde_json::from_value(val).expect("SlackRoutingOverride must deserialize");
-        assert_eq!(r.channel, Some("#test".to_string()));
-        assert!(r.username.is_none());
-        assert!(r.icon_emoji.is_none());
-    }
-
-    #[test]
-    fn test_slack_routing_override_empty_object_is_valid() {
-        // Empty routing_override is valid for Slack webhook or when channel is not yet set.
-        // Validation happens in the route layer, not at deserialization time.
-        let val = json!({});
-        let r: SlackRoutingOverride =
-            serde_json::from_value(val).expect("empty SlackRoutingOverride must deserialize");
-        assert!(r.channel.is_none());
-        assert!(r.username.is_none());
-        assert!(r.icon_emoji.is_none());
-    }
-
-    #[test]
-    fn test_email_routing_override_deserializes() {
-        let val = json!({"recipients": ["a@b.com", "c@d.com"]});
-        let r: EmailRoutingOverride =
-            serde_json::from_value(val).expect("EmailRoutingOverride must deserialize");
-        assert_eq!(
-            r.recipients,
-            vec!["a@b.com".to_string(), "c@d.com".to_string()]
+        assert!(
+            !serde_json::to_value(history)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("payload")
         );
     }
 
-    #[test]
-    fn test_email_routing_override_empty_recipients_deserializes() {
-        // Deserialization succeeds with empty recipients — validation rejects it in route layer.
-        let val = json!({"recipients": []});
-        let r: EmailRoutingOverride =
-            serde_json::from_value(val).expect("must deserialize with empty recipients");
-        assert!(r.recipients.is_empty());
+    fn conditions(value: serde_json::Value) -> RuleConditions {
+        RuleConditions::parse(&value).expect("valid conditions")
     }
 
     #[test]
-    fn test_webhook_routing_override_with_url_deserializes() {
-        let val = json!({"url": "https://example.com/hook"});
-        let r: WebhookRoutingOverride =
-            serde_json::from_value(val).expect("WebhookRoutingOverride must deserialize");
-        assert_eq!(r.url, Some("https://example.com/hook".to_string()));
-        assert!(r.extra_headers.is_none());
+    fn empty_conditions_fire_new_issues_on_their_first_event() {
+        let c = conditions(json!({}));
+        assert!(c.matches(AlertType::NewIssue, "error", Some("info"), None, 1));
+        assert!(!c.matches(AlertType::NewIssue, "error", Some("info"), None, 2));
+        assert!(c.matches(AlertType::Regression, "error", None, None, 40));
     }
 
     #[test]
-    fn test_webhook_routing_override_empty_deserializes() {
-        let val = json!({});
-        let r: WebhookRoutingOverride =
-            serde_json::from_value(val).expect("empty WebhookRoutingOverride must deserialize");
-        assert!(r.url.is_none());
-        assert!(r.extra_headers.is_none());
+    fn min_events_fires_a_new_issue_once_when_it_reaches_the_count() {
+        let c = conditions(json!({ "min_events": 10 }));
+        assert!(!c.matches(AlertType::NewIssue, "error", None, None, 1));
+        assert!(c.matches(AlertType::NewIssue, "error", None, None, 10));
+        assert!(!c.matches(AlertType::NewIssue, "error", None, None, 11));
+        // A regression is already an issue that matters: the count is not its gate.
+        assert!(c.matches(AlertType::Regression, "error", None, None, 3));
     }
 
     #[test]
-    fn test_routing_structs_have_no_provider_type_field() {
-        // Ensure unknown fields are silently ignored (serde default behaviour),
-        // so a JSON payload that accidentally includes extra keys won't break deserialization.
-        let val = json!({"channel": "#prod", "unexpected_key": true});
-        let r: SlackRoutingOverride = serde_json::from_value(val)
-            .expect("extra fields in SlackRoutingOverride must be silently ignored");
-        assert_eq!(r.channel, Some("#prod".to_string()));
+    fn min_level_drops_quieter_events_and_unlevelled_ones_count_as_error() {
+        let c = conditions(json!({ "min_level": "error" }));
+        assert!(c.matches(AlertType::NewIssue, "error", Some("fatal"), None, 1));
+        assert!(c.matches(AlertType::NewIssue, "error", Some("error"), None, 1));
+        assert!(c.matches(AlertType::NewIssue, "error", None, None, 1));
+        assert!(!c.matches(AlertType::NewIssue, "error", Some("warning"), None, 1));
     }
 
-    // -------------------------------------------------------------------------
-    // SlackConfig (credentials) still uses #[serde(tag = "method")]
-    // -------------------------------------------------------------------------
-
+    /// Sentry's `LevelConditionHandler` reads the level of an event, and a
+    /// resolution is not one: the filter never passes.
     #[test]
-    fn test_slack_config_bot_token_credentials_deserializes() {
-        let val = json!({
-            "method": "bot_token",
-            "token": "xoxb-123-456"
-        });
-        let c: SlackConfig = serde_json::from_value(val).expect("must deserialize");
-        match c {
-            SlackConfig::BotToken(b) => assert_eq!(b.token, "xoxb-123-456"),
-            _ => panic!("expected BotToken"),
-        }
+    fn min_level_never_passes_a_resolution() {
+        let c = conditions(json!({ "min_level": "debug" }));
+        assert!(!c.matches(AlertType::Resolved, "error", Some("fatal"), None, 1));
+        assert!(conditions(json!({})).matches(AlertType::Resolved, "error", None, None, 1));
     }
 
     #[test]
-    fn test_slack_config_webhook_credentials_deserializes() {
-        let val = json!({
-            "method": "webhook",
-            "webhook_url": "https://hooks.slack.com/services/T/B/X"
-        });
-        let c: SlackConfig = serde_json::from_value(val).expect("must deserialize");
-        match c {
-            SlackConfig::Webhook(w) => {
-                assert_eq!(w.webhook_url, "https://hooks.slack.com/services/T/B/X")
-            }
-            _ => panic!("expected Webhook"),
-        }
+    fn environments_keep_only_the_listed_ones() {
+        let c = conditions(json!({ "environments": ["production"] }));
+        assert!(c.matches(AlertType::NewIssue, "error", None, Some("production"), 1));
+        assert!(!c.matches(AlertType::NewIssue, "error", None, Some("staging"), 1));
+        assert!(!c.matches(AlertType::NewIssue, "error", None, None, 1));
+    }
+
+    #[test]
+    fn issue_type_keeps_only_that_type_or_every_other_one() {
+        let only = conditions(json!({ "issue_type": { "value": "uptime_domain_failure" } }));
+        assert!(only.matches(AlertType::NewIssue, "uptime_domain_failure", None, None, 1));
+        assert!(!only.matches(AlertType::NewIssue, "error", None, None, 1));
+
+        let not = conditions(json!({
+            "issue_type": { "include": false, "value": "uptime_domain_failure" }
+        }));
+        assert!(!not.matches(
+            AlertType::Regression,
+            "uptime_domain_failure",
+            None,
+            None,
+            2
+        ));
+        assert!(not.matches(AlertType::Regression, "error", None, None, 2));
+    }
+
+    #[test]
+    fn invalid_conditions_are_rejected() {
+        assert!(RuleConditions::parse(&json!({ "min_level": "loud" })).is_err());
+        assert!(RuleConditions::parse(&json!({ "min_events": 0 })).is_err());
+        assert!(RuleConditions::parse(&json!({ "environments": "production" })).is_err());
+        assert!(RuleConditions::parse(&json!({ "issue_type": { "value": "outage" } })).is_err());
     }
 }

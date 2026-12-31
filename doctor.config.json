@@ -32,33 +32,18 @@
   ],
   "ignore": {
     "files": [
-      ".next/**",
-      "out/**",
+      ".astro/**",
+      "dist/**",
       "**/shared/ui/components/shadcn/**",
       "**/src/components/ui/**",
-      "content/**/_meta.js",
       "**/*.stories.tsx"
     ],
     "overrides": [
       {
         "files": [
-          "**/landing/sections/sponsors.tsx"
-        ],
-        "rules": [
-          "react-doctor/nextjs-no-img-element"
-        ]
-      },
-      {
-        "files": [
-          "**/changelog/release-article.tsx"
-        ],
-        "rules": [
-          "react-doctor/dangerous-html-sink"
-        ]
-      },
-      {
-        "files": [
-          "**/features/alert/ui/components/json-template-editor.tsx"
+          "**/features/alert/ui/components/json-template-editor.tsx",
+          "**/shared/ui/components/json-editor.tsx",
+          "**/shared/ui/components/json-editor-theme.ts"
         ],
         "rules": [
           "react-doctor/prefer-dynamic-import"

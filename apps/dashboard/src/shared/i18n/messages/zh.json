@@ -2,9 +2,13 @@
   "locale": {
     "en": "English",
     "zh": "简体中文",
+    "zh-TW": "繁體中文（台灣）",
     "fr": "Français",
     "es": "Español",
     "ro": "Română",
+    "ja": "日本語",
+    "ko": "한국어",
+    "pt": "Português (Brasil)",
     "label": "语言",
     "storedOnAccount": "已保存到您的账户。",
     "saveFailed": "无法保存您的语言设置。",
@@ -12,7 +16,10 @@
     "timeZonePlaceholder": "搜索时区...",
     "timeZoneNoResults": "未找到时区。",
     "timeZoneHint": "所有日期和时间都按此时区显示。选择 UTC 可按事件记录的原始时间查看。",
-    "timeZoneSaveFailed": "无法保存您的时区设置。"
+    "timeZoneSaveFailed": "无法保存您的时区设置。",
+    "clockLabel": "24 小时制",
+    "clockHint": "以 14:30 而不是下午 2:30 的形式显示时间。",
+    "clockSaveFailed": "无法保存时钟设置。"
   },
   "app": {
     "title": "Rustrak - 错误跟踪系统",
@@ -23,21 +30,44 @@
     "copyAs": "另存为",
     "clipboardUnavailable": "剪贴板不可用",
     "clipboardUnavailableHint": "请手动选择内容进行复制，或通过 HTTPS 访问 Rustrak。",
+    "clipboardLabelHint": "请手动选择{label}进行复制，或通过 HTTPS 访问 Rustrak。",
     "openSidebar": "打开侧边栏",
     "showSidebar": "显示侧边栏",
     "closeSidebar": "关闭侧边栏",
     "hideSidebar": "隐藏侧边栏",
     "close": "关闭",
-    "sidebar": "侧边栏",
-    "sidebarMobileDescription": "显示移动端侧边栏。",
-    "toggleSidebar": "切换侧边栏",
     "showPassword": "显示密码",
-    "hidePassword": "隐藏密码"
+    "hidePassword": "隐藏密码",
+    "loading": "加载中",
+    "copyLabel": "复制{label}",
+    "copyPath": "复制路径",
+    "copyValue": "复制值",
+    "unfinished": "未完成",
+    "noSpans": "没有 span",
+    "noSpansHint": "此追踪没有可绘制的时间数据。",
+    "resizeNameColumn": "调整名称列宽度",
+    "mainNavigation": "主导航",
+    "breadcrumb": "面包屑导航",
+    "notifications": "通知",
+    "collapseSidebar": "收起侧边栏",
+    "expandSidebar": "展开侧边栏",
+    "account": "账户：{name}",
+    "openNavigation": "打开导航",
+    "closeNavigation": "关闭导航",
+    "attributes": "属性",
+    "ownAttributes": "自定义",
+    "filterByValue": "按此值筛选",
+    "scrubbed": {
+      "redacted": "已隐藏",
+      "project": "{method, select, removed {已移除} replaced {已替换} masked {已遮盖} pseudonymized {已假名化} encrypted {已加密} other {已标注}}：项目设置中的数据清理规则",
+      "instance": "{method, select, removed {已移除} replaced {已替换} masked {已遮盖} pseudonymized {已假名化} encrypted {已加密} other {已标注}}：服务器配置中的数据清理规则"
+    }
   },
   "theme": {
     "light": "浅色",
     "dark": "深色",
-    "system": "跟随系统"
+    "system": "跟随系统",
+    "label": "主题"
   },
   "update": {
     "srAvailable": "Rustrak {version} 有新版本可用。",
@@ -58,7 +88,17 @@
     "footerCount": "{count} 个平台 · 搜索可跨所有分类查找",
     "pickerPlaceholder": "搜索平台...",
     "pickerAria": "平台",
-    "noResults": "未找到平台。"
+    "noResults": "未找到平台。",
+    "categories": {
+      "popular": "热门",
+      "browser": "浏览器",
+      "server": "服务器",
+      "mobile": "移动端",
+      "desktop": "桌面端",
+      "serverless": "无服务器",
+      "gaming": "游戏",
+      "all": "全部"
+    }
   },
   "statTile": {
     "noPriorPeriod": "无前期数据",
@@ -76,46 +116,70 @@
     "lastPage": "最后一页",
     "selectAllPageRows": "选择本页所有行",
     "selectRow": "选择此行",
-    "expand": "展开"
+    "expand": "展开",
+    "selected": "已选 {count} 项",
+    "clearSelection": "清除",
+    "selectionToolbar": "所选行的操作",
+    "noMatches": "没有符合当前筛选条件的结果。",
+    "nothingYet": "这里还没有内容。",
+    "clearFilters": "清除筛选",
+    "actions": "操作",
+    "rowActions": "行操作",
+    "columns": "列",
+    "chooseColumns": "选择列",
+    "resizeColumn": "调整列宽",
+    "filterValues": "筛选值",
+    "filterValuesPlaceholder": "筛选值…",
+    "nothingMatches": "无匹配项",
+    "contains": "包含…",
+    "filterText": "筛选文本",
+    "min": "最小",
+    "max": "最大",
+    "lowestFirst": "从低到高",
+    "highestFirst": "从高到低",
+    "aToZ": "A 到 Z",
+    "zToA": "Z 到 A",
+    "sortBy": "排序",
+    "clearFilter": "清除筛选",
+    "hideColumn": "隐藏列",
+    "range": "第 {first}–{last} 项，共 {total} 项",
+    "rowsPerPage": "每页 {size} 行",
+    "rowsOption": "{size} 行",
+    "filterBy": "筛选条件",
+    "suggestions": "建议",
+    "filterAndSearch": "使用 键:值 筛选，或搜索…",
+    "addFilter": "添加筛选…",
+    "clearAll": "清除筛选和搜索",
+    "hintNavigate": "导航",
+    "hintSelect": "选择",
+    "hintClose": "esc 关闭",
+    "typeValueThen": "输入一个值，然后按",
+    "removeFilter": "移除 {name} 筛选",
+    "searchFor": "搜索“{text}”"
   },
   "commands": {
-    "overview": "概览",
     "overviewDescription": "一眼掌握运行状况、事件量与最新问题。",
-    "issues": "问题",
     "issuesDescription": "按指纹分组的错误与异常。",
-    "releases": "发布",
     "releasesDescription": "部署记录及各版本的运行状况。",
-    "performance": "性能",
     "performanceDescription": "事务耗时与 Span 瀑布图。",
-    "agents": "智能体",
+    "webVitalsDescription": "每个页面对真实用户的加载和响应速度。",
     "agentsDescription": "AI 智能体追踪及其内部 Span。",
-    "logs": "日志",
     "logsDescription": "实时原始日志流。",
-    "general": "常规",
+    "metricsDescription": "你的应用发送的计数器、仪表和分布。",
     "generalDescription": "名称、slug、平台与危险操作区。",
-    "alerts": "告警",
     "alertsDescription": "出现异常时触发的规则。",
-    "members": "成员",
     "membersDescription": "谁能访问此项目，以及以什么身份访问。",
-    "clientKeys": "客户端密钥",
     "clientKeysDescription": "DSN 与 SDK 接入代码片段。",
     "allProjects": "所有项目",
     "allProjectsDescription": "此实例上您可见的全部项目。",
     "newProject": "新建项目",
     "newProjectDescription": "选择平台并创建一个项目。",
-    "apiTokens": "API 令牌",
     "apiTokensDescription": "用于 API 与 SDK 上报的 Bearer 令牌。",
-    "integrations": "集成",
     "integrationsDescription": "告警的投递目的地。",
-    "team": "团队",
     "teamDescription": "实例成员与待处理的邀请。",
-    "storage": "存储",
     "storageDescription": "保留期与源映射清理。",
-    "account": "账户",
     "accountDescription": "您的个人资料与密码。",
-    "appearance": "外观",
     "appearanceDescription": "浅色、深色或跟随系统。",
-    "about": "关于",
     "aboutDescription": "当前 Rustrak 的版本信息。",
     "noResultsFor": "没有 “{query}” 的相关结果",
     "resultsHeading": "搜索结果",
@@ -133,7 +197,16 @@
     "navigate": "导航",
     "open": "打开",
     "close": "关闭",
-    "hidePages": "隐藏页面"
+    "hidePages": "隐藏页面",
+    "cronsDescription": "定时任务及其运行情况。",
+    "replaysDescription": "用户在出错前看到和做的事。",
+    "uptimeDescription": "服务器请求的 URL 及其是否响应。",
+    "feedbackDescription": "用户在应用中提交的反馈。",
+    "rolesDescription": "定义每个角色可以执行的操作",
+    "mcpDescription": "通过 MCP 连接 AI 助手",
+    "dataDescription": "事件限制以及项目存储的数据",
+    "githubDescription": "关联 GitHub / GitLab 仓库",
+    "pluginsDescription": "安装插件并选择其运行位置"
   },
   "charts": {
     "errors": "错误",
@@ -158,6 +231,7 @@
     "alreadyExists": "{subject}已被占用。",
     "tooShort": "{subject}过短。",
     "tooLong": "{subject}过长。",
+    "incorrect": "{subject}不正确。",
     "rejected": "该值被拒绝。",
     "defaultSubject": "该值"
   },
@@ -193,18 +267,208 @@
     }
   },
   "logs": {
-    "columns": {
-      "level": "级别",
-      "message": "消息",
-      "trace": "追踪",
-      "time": "时间"
-    },
     "emptyValue": "（空）",
-    "attributes": "属性",
-    "allLevels": "全部",
+    "volumeFailed": "无法加载日志量图表",
+    "lineFailed": "无法打开这一行，它可能已被删除。",
     "empty": {
-      "title": "没有符合筛选条件的日志",
-      "hint": "尝试其他级别，或清除筛选条件。"
+      "title": "此时间范围内没有符合搜索条件的日志"
+    },
+    "lines": "日志行",
+    "pageOf": "第 {page} 页，共 {total} 页",
+    "newer": "较新的日志",
+    "older": "较早的日志",
+    "close": "关闭",
+    "time": "时间",
+    "severity": "严重程度",
+    "trace": "追踪",
+    "span": "Span",
+    "sameTrace": "此追踪的日志",
+    "level": "级别",
+    "search": "搜索消息，或按 level:、trace: 或 属性:值 筛选",
+    "attributeTypes": {
+      "string": "字符串",
+      "number": "数字",
+      "boolean": "布尔值"
+    },
+    "volume": "按级别统计的日志数量",
+    "count": "{count} 条日志",
+    "levels": {
+      "trace": "Trace",
+      "debug": "Debug",
+      "info": "Info",
+      "warn": "警告",
+      "error": "错误",
+      "fatal": "致命"
+    },
+    "environment": "环境",
+    "sameEnvironment": "此环境的日志",
+    "copyJson": "复制 JSON",
+    "message": "消息",
+    "attributes": "属性"
+  },
+  "metrics": {
+    "count": "{count, plural, other {# 个指标}}",
+    "groupBy": "分组依据",
+    "noGroup": "不分组",
+    "noValue": "（无值）",
+    "search": "按聚合、分组或属性筛选",
+    "chartFailed": "无法加载图表",
+    "chartOf": "{name} 的 {aggregate}",
+    "emptyWindow": "此时间段内没有样本",
+    "traceLogs": "此 trace 的日志",
+    "types": {
+      "counter": "计数器",
+      "gauge": "仪表",
+      "distribution": "分布"
+    },
+    "columns": {
+      "time": "时间",
+      "value": "值",
+      "trace": "Trace",
+      "attributes": "属性",
+      "metric": "指标",
+      "unit": "单位",
+      "samples": "样本",
+      "lastSeen": "最近出现",
+      "type": "类型",
+      "activity": "活动"
+    },
+    "aggregates": {
+      "sum": "总和",
+      "per_second": "每秒",
+      "per_minute": "每分钟",
+      "min": "最小值",
+      "max": "最大值",
+      "avg": "平均值",
+      "count": "计数",
+      "p50": "p50",
+      "p75": "p75",
+      "p90": "p90",
+      "p95": "p95",
+      "p99": "p99"
+    },
+    "fields": {
+      "metric": "指标",
+      "aggregate": "聚合"
+    },
+    "monitors": {
+      "create": "创建监控",
+      "emptyTitle": "还没有指标监控",
+      "emptyDescription": "在<link>指标</link>页面打开一个指标，为你正在查看的内容创建监控。",
+      "loadFailed": "无法加载指标监控",
+      "status": {
+        "ok": "正常",
+        "triggered": "超过阈值"
+      },
+      "comparison": {
+        "above": "高于",
+        "below": "低于"
+      },
+      "rule": "{window}内{comparison} {threshold}",
+      "table": {
+        "monitor": "监控",
+        "reads": "读取",
+        "rule": "规则",
+        "filters": "筛选",
+        "lastValue": "最新值",
+        "lastRun": "最近读取",
+        "noFilters": "全部样本",
+        "notYet": "尚未"
+      },
+      "form": {
+        "title": "创建指标监控",
+        "editTitle": "编辑指标监控",
+        "description": "按其时间窗口读取，窗口越短读取越频繁。越过阈值会创建问题，恢复正常后自动解决。",
+        "name": "名称",
+        "namePlaceholder": "结账变慢",
+        "when": "当它",
+        "threshold": "阈值",
+        "window": "最近",
+        "issueHint": "该 issue 和其他 issue 一样经过你的告警规则：首次为新 issue，恢复后再次发生则为回归。",
+        "saveFailed": "无法保存监控",
+        "saved": "监控已保存",
+        "created": "监控已创建",
+        "delete": "删除",
+        "deleted": "监控已删除",
+        "deleteFailed": "无法删除监控",
+        "cancel": "取消",
+        "save": "保存",
+        "create": "创建监控",
+        "metric": "指标",
+        "metricHint": "读取什么，以及如何聚合其样本。",
+        "metricPlaceholder": "选择指标",
+        "aggregate": "聚合",
+        "filters": "筛选",
+        "filtersHint": "只包含属性匹配的样本，与指标页面相同。",
+        "environment": "环境",
+        "allEnvironments": "所有环境",
+        "condition": "条件",
+        "conditionHint": "读取刚结束的时间窗口：30 分钟以下每分钟一次，一天的窗口每 15 分钟一次。",
+        "over": "最近",
+        "summary": "摘要",
+        "summaryEmpty": "选择指标和阈值。"
+      },
+      "validation": {
+        "nameRequired": "为监控命名",
+        "nameTooLong": "最多 {max} 个字符",
+        "threshold": "请输入数字",
+        "window": "请选择时间窗口",
+        "metric": "请选择指标",
+        "aggregate": "请选择该指标支持的聚合",
+        "query": "筛选格式为 键:值"
+      },
+      "window": "{minutes, select, 60 {1 小时} 120 {2 小时} 180 {3 小时} 240 {4 小时} 360 {6 小时} 720 {12 小时} 1440 {1 天} other {{minutes} 分钟}}",
+      "sentence": "当 {name} 的{aggregate}在最近 {window} 内{comparison} {threshold} 时创建 issue。"
+    },
+    "chartKind": "图表类型",
+    "chartKinds": {
+      "area": "面积",
+      "bars": "柱状"
+    },
+    "samples": "样本",
+    "sortBy": "按{column}排序",
+    "pageOf": "第 {page} 页，共 {total} 页",
+    "previousPage": "上一页",
+    "nextPage": "下一页",
+    "aggregatesFailed": "无法加载聚合数据",
+    "detail": {
+      "time": "时间",
+      "environment": "环境",
+      "trace": "追踪",
+      "span": "Span",
+      "sameEnvironment": "只显示此环境",
+      "inTrace": "此追踪中",
+      "errors": "{count} 个错误",
+      "logs": "{count} 条日志",
+      "spans": "{count} 个 span",
+      "metrics": "{count} 个指标",
+      "summaryFailed": "无法加载追踪摘要",
+      "allEnvironments": "所有环境",
+      "noKeys": "其样本没有属性",
+      "groupByKey": "按 {key} 拆分图表",
+      "grouped": "已拆分",
+      "figures": "数据",
+      "splitBy": "按 {group} 拆分，样本最多的值",
+      "byGroup": "按 {group}",
+      "byGroupHint": "整个时间段内，样本最多的值优先",
+      "samplesHint": "SDK 发送的每个值；点击行展开",
+      "details": "详情",
+      "noSamples": "此时间段内没有样本"
+    },
+    "searchList": "按名称、类型或环境搜索指标",
+    "overview": {
+      "title": "概览",
+      "metrics": "指标",
+      "samplesPerMinute": "每分钟样本",
+      "samples": "样本",
+      "lastSample": "最近样本",
+      "vsPrevious": "较上一时段 {change}",
+      "noPrevious": "暂无可比较的数据",
+      "samplesChart": "样本",
+      "samplesHint": "收到的样本，按指标类型",
+      "topMetrics": "最活跃的指标",
+      "topMetricsHint": "发送样本最多的指标及其占比",
+      "all": "所有指标"
     }
   },
   "issues": {
@@ -214,7 +478,11 @@
       "age": "时长",
       "events": "事件数",
       "users": "用户数",
-      "lastSeen": "最后出现"
+      "lastSeen": "最后出现",
+      "lastSeenShort": "最后出现",
+      "level": "级别",
+      "assignee": "负责人",
+      "firstSeen": "首次出现"
     },
     "actionsTitle": "操作",
     "actionsFor": "{title} 的操作",
@@ -231,7 +499,30 @@
       "removeBookmark": "取消收藏",
       "subscribe": "订阅",
       "unsubscribe": "取消订阅",
-      "deleteIssue": "删除问题"
+      "deleteIssue": "删除问题",
+      "markSpam": "标记为垃圾",
+      "moveToInbox": "移回收件箱",
+      "resolveInCurrentRelease": "在当前版本中解决",
+      "resolveInAnotherRelease": "在其他版本中解决…"
+    },
+    "archiveMenu": {
+      "label": "更多存档方式",
+      "untilEscalating": "直到升级",
+      "untilEscalatingHint": "事件比平时多时会自动恢复",
+      "forever": "永久",
+      "for": "持续…",
+      "untilOccurs": "直到再次发生…",
+      "untilAffects": "直到再影响…",
+      "fromNow": "从现在起",
+      "perHour": "每小时",
+      "perDay": "每天",
+      "perWeek": "每周",
+      "minutes": "{count} 分钟",
+      "hours": "{count} 小时",
+      "days": "{count} 天",
+      "weeks": "{count} 周",
+      "times": "{count} 次",
+      "users": "{count} 位用户"
     },
     "toasts": {
       "updateFailed": "更新问题失败",
@@ -245,13 +536,13 @@
     "clearSelection": "清除选择",
     "empty": {
       "title": "未找到问题",
-      "allResolved": "所有问题都已解决或静音",
+      "allResolved": "所有问题都已解决或归档",
       "noFiltered": "没有{filter}的问题"
     },
     "filters": {
       "open": "未解决",
       "resolved": "已解决",
-      "muted": "已静音",
+      "muted": "已归档",
       "all": "全部"
     },
     "deleteDialog": {
@@ -276,11 +567,35 @@
       "commentFailed": "添加评论失败",
       "statusResolved": "将此问题标记为已解决",
       "statusReopened": "重新打开了此问题",
-      "statusMuted": "静音了此问题",
+      "statusMuted": "归档了此问题或将其标记为垃圾信息",
       "statusChanged": "将状态改为 {status}",
       "priorityChanged": "将优先级设为 {priority}",
       "regression": "检测到回归",
-      "firstSeen": "首次发现此问题"
+      "escalating": "将此问题标记为升级：一小时内超过 {forecast} 个事件",
+      "escalatingFlagged": "将此问题标记为升级中",
+      "escalatingAfterEvents": "将此问题标记为升级中: 在又出现 {count, plural, other {# 个事件}}之后",
+      "escalatingAfterEventsWithin": "将此问题标记为升级中: 在 {unit, select, days {{amount, plural, other {#天}}} hours {{amount, plural, other {#小时}}} other {{amount, plural, other {#分钟}}}} 内出现 {count, plural, other {# 个事件}}之后",
+      "escalatingAfterUsers": "将此问题标记为升级中: 在又影响 {count, plural, other {# 位用户}}之后",
+      "escalatingAfterUsersWithin": "将此问题标记为升级中: 在 {unit, select, days {{amount, plural, other {#天}}} hours {{amount, plural, other {#小时}}} other {{amount, plural, other {#分钟}}}} 内影响 {count, plural, other {# 位用户}}之后",
+      "firstSeen": "首次发现此问题",
+      "resolvedByCommit": "在提交 {sha} 中解决了此 Issue",
+      "closedOnGitHub": "在 GitHub 上关闭了关联的 Issue",
+      "reopenedOnGitHub": "在 GitHub 上重新打开了关联的 Issue",
+      "githubCreated": "在 GitHub 上创建了 {ref}",
+      "githubLinked": "关联了 {ref}",
+      "githubUnlinked": "取消关联了 {ref}",
+      "resolvedInNextRelease": "将此问题标记为在即将发布的版本中解决",
+      "resolvedInRelease": "将此问题标记为在 {version} 中解决",
+      "resolvedAfterRelease": "将此问题标记为在高于 {version} 的版本中解决",
+      "regressionInRelease": "在 {version} 中检测到回归",
+      "resolvedByAge": "因无活动解决了此问题",
+      "resolvedByAgeHours": "在 {count} 小时无活动后解决了此问题",
+      "resolvedByAgeDays": "在 {count} 天无活动后解决了此问题",
+      "viaPlugin": "通过 {plugin}",
+      "closedOnGitLab": "在 GitLab 上关闭了关联的 Issue",
+      "reopenedOnGitLab": "在 GitLab 上重新打开了关联的 Issue",
+      "gitlabCreated": "在 GitLab 上创建了 {ref}",
+      "gitlabAssign": "在 GitLab 中更改了负责人"
     },
     "issueStatus": {
       "new": "新出现",
@@ -298,6 +613,85 @@
     "card": {
       "usersAffected": "影响 {count} 位用户",
       "eventCount": "{count} 个事件"
+    },
+    "table": {
+      "windows": {
+        "1h": "最近 1 小时",
+        "24h": "最近 24 小时",
+        "7d": "最近 7 天",
+        "14d": "最近 14 天",
+        "30d": "最近 30 天"
+      },
+      "levels": {
+        "fatal": "致命",
+        "error": "错误",
+        "warning": "警告",
+        "info": "信息"
+      },
+      "fewest": "事件最少",
+      "most": "事件最多",
+      "lowestPriority": "优先级从低到高",
+      "highestPriority": "优先级从高到低",
+      "me": "我",
+      "unassigned": "未分配",
+      "assigned": "已分配",
+      "oldest": "最早优先",
+      "newest": "最新优先",
+      "environment": "环境",
+      "release": "版本",
+      "assign": "分配",
+      "assignToMe": "分配给我",
+      "unassign": "取消分配",
+      "copyId": "复制 ID",
+      "copied": "已复制 ID",
+      "count": "{display} 个问题",
+      "views": {
+        "open": "未解决",
+        "resolved": "已解决",
+        "muted": "已归档",
+        "all": "全部"
+      },
+      "project": "项目",
+      "category": "类别",
+      "categories": {
+        "performance": "性能",
+        "frontend": "前端"
+      }
+    },
+    "detail": {
+      "linkCopied": "已复制链接",
+      "copyLink": "复制链接",
+      "copyMarkdown": "复制为 Markdown",
+      "markdownCopied": "已复制为 Markdown",
+      "status": "状态",
+      "firstSeen": "首次出现于 {when}",
+      "lastSeen": "最近出现于 {when}",
+      "activity30d": "事件，最近 30 天",
+      "activity30dHint": "此问题每天归组的事件数",
+      "noActivity": "最近 30 天没有事件",
+      "eventPosition": "第 {current} 个事件，共 {total} 个",
+      "copyEventId": "复制事件 ID",
+      "jumpTo": "跳转到",
+      "properties": "属性",
+      "tags": "标签",
+      "code": "代码",
+      "replays": "回放",
+      "activity": "动态",
+      "resolvedInNextRelease": "在下一个版本中",
+      "resolvedInRelease": "在 {version} 中"
+    },
+    "resolveInRelease": {
+      "title": "在某个版本中解决",
+      "description": "来自此版本或更高版本的事件会重新打开该问题，更早版本的事件不会。",
+      "label": "版本",
+      "placeholder": "选择一个版本",
+      "empty": "此项目还没有版本。",
+      "confirm": "解决",
+      "cancel": "取消",
+      "search": "搜索",
+      "searchPlaceholder": "按版本筛选",
+      "loadFailed": "无法加载版本",
+      "noMatch": "没有匹配的版本。"
     }
   },
   "roles": {
@@ -316,13 +710,30 @@
     },
     "invite": {
       "title": "邀请成员",
-      "description": "创建后邀请链接会自动复制到剪贴板。不会发送任何邮件——请自行将链接分享给新成员。",
+      "description": "创建邀请时会把邀请链接复制到剪贴板。配置了邮件发送后，邀请邮件会直接发给新成员；否则请自行分享链接。",
       "emailLabel": "邮箱",
       "roleLabel": "角色",
       "roleAria": "邀请角色",
       "fieldEmail": "该邮箱地址",
       "inviting": "正在邀请…",
-      "submit": "邀请"
+      "submit": "邀请",
+      "sendEmailLabel": "通过邮件发送邀请",
+      "sendEmailAria": "通过邮件发送邀请",
+      "sendEmailUnavailable": "在 设置 → 集成 中添加邮件集成（或设置 SMTP_HOST），并设置 DASHBOARD_URL 或 PUBLIC_URL 后才能发送邀请邮件",
+      "accessHint": "接受邀请后授予的权限。",
+      "noRole": "无访问权限",
+      "ownerHint": "不受限制地访问所有项目和设置，包括管理其他所有者。",
+      "whereLabel": "范围",
+      "allProjects": "所有项目"
+    },
+    "createAccount": {
+      "open": "创建 SSO 账户",
+      "title": "创建 SSO 账户",
+      "description": "用于将通过 {provider} 登录的人员。该账户没有密码：首次登录时完成关联，并且会立即出现在列表中。",
+      "subjectLabel": "Subject（可选）",
+      "subjectHint": "其在 {provider} 中的用户 ID。填写后，账户将关联到该身份，不再通过邮箱查找。",
+      "fieldSubject": "该 SSO 身份",
+      "submit": "创建账户"
     },
     "toast": {
       "createFailed": "创建邀请失败",
@@ -340,7 +751,19 @@
       "revoked": "邀请已撤销",
       "revokeFailed": "撤销邀请失败",
       "roleUpdated": "角色已更新",
-      "roleUpdateFailed": "更新角色失败"
+      "roleUpdateFailed": "更新角色失败",
+      "emailSent": "邀请邮件已发送",
+      "emailSentHint": "邀请链接已发送至 {email}。",
+      "emailFailed": "邀请已创建，但邮件发送失败",
+      "emailFailedHint": "邮件投递失败——请复制邀请链接并自行分享。",
+      "resendSent": "邀请邮件已重发",
+      "resendSentHint": "新的邀请邮件正在发往 {email}。",
+      "resendFailed": "重发邀请邮件失败",
+      "twoFactorReset": "已重置双重验证",
+      "twoFactorResetFailed": "无法重置双重验证",
+      "accountCreated": "账户已创建",
+      "accountCreatedHint": "{email} 首次通过 {provider} 登录时，将关联此账户。",
+      "accountFailed": "无法创建账户"
     },
     "member": {
       "updatedDescription": "{email} 现在是{role}。"
@@ -350,11 +773,13 @@
       "manageDescription": "管理可以访问此项目的人员及其角色。",
       "readOnlyDescription": "可以访问此项目的人员。",
       "addMember": "添加成员",
-      "empty": "还没有成员"
+      "empty": "还没有成员",
+      "save": "保存"
     },
     "remove": {
       "title": "移除成员",
       "description": "从该项目中移除 {email}？他们将失去访问权限，直到再次被添加。",
+      "keepsInherited": "移除 {email} 在此项目中的角色？其在所有项目中拥有的角色将保留。",
       "removing": "正在移除…",
       "confirm": "移除"
     },
@@ -369,7 +794,8 @@
       "noUsers": "没有可用用户",
       "selectUser": "选择用户",
       "roleAria": "新成员的角色",
-      "submit": "添加"
+      "submit": "添加",
+      "selectRole": "选择角色"
     },
     "pending": {
       "title": "待处理的邀请",
@@ -377,7 +803,13 @@
       "empty": "没有待处理的邀请",
       "expires": "过期时间 {date}",
       "copyAria": "复制 {email} 的邀请链接",
-      "revokeAria": "撤销 {email} 的邀请"
+      "revokeAria": "撤销 {email} 的邀请",
+      "emailSent": "邮件已发送",
+      "emailNotSent": "未发送邮件",
+      "resendAria": "向 {email} 重发邀请邮件",
+      "resend": "重新发送邀请邮件",
+      "copy": "复制邀请链接",
+      "revoke": "撤销邀请"
     },
     "table": {
       "email": "邮箱",
@@ -393,7 +825,8 @@
       "neverLoggedIn": "从未登录",
       "lastLogin": "上次登录",
       "never": "从未",
-      "changeRole": "更改角色"
+      "changeRole": "更改角色",
+      "twoFactor": "已开启双重验证"
     },
     "membersList": {
       "empty": "还没有团队成员",
@@ -405,10 +838,13 @@
       "description": "这将永久移除该用户及其对所有项目的访问权限。此操作无法撤销。"
     },
     "roles": {
-      "viewer": "查看者",
-      "editor": "编辑者",
-      "admin": "管理员",
+      "admin": "所有者",
       "member": "成员"
+    },
+    "resetTwoFactor": {
+      "title": "重置 {email} 的双重验证？",
+      "description": "对方将仅用密码登录，之后可再次开启。其所有会话将结束。",
+      "confirm": "重置双重验证"
     }
   },
   "projects": {
@@ -459,22 +895,21 @@
       "deleteTitle": "删除 “{name}”？",
       "deleteDescription": "这将永久删除此项目及其所有关联的问题和事件。此操作无法撤销。",
       "cancel": "取消",
-      "deleting": "正在删除...",
       "confirm": "删除"
     },
     "deleteDialog": {
       "titleNamed": "删除 “{name}”？",
-      "titleCount": "删除 {count} 个项目？",
       "description": "这将永久删除 {subject} 及其所有关联的问题和事件。此操作无法撤销。",
       "cancel": "取消",
-      "deleting": "正在删除...",
       "confirm": "删除",
       "subject": "{count, plural, other {# 个项目}}"
     },
     "selectedCount": "已选择 {count} 项",
     "empty": {
       "title": "还没有项目",
-      "hint": "创建您的第一个项目以开始跟踪错误"
+      "hint": "创建您的第一个项目以开始跟踪错误",
+      "noAccessHint": "请联系所有者申请项目访问权限。",
+      "noMatches": "没有与搜索匹配的项目"
     },
     "newProject": "新建项目",
     "delete": "删除",
@@ -503,11 +938,23 @@
       "issues": "问题",
       "releases": "发布",
       "performance": "性能",
+      "webVitals": "Web Vitals",
       "agents": "智能体",
       "logs": "日志",
+      "metrics": "指标",
       "settings": "设置",
-      "uptimeMonitors": "可用性监控",
-      "cronMonitors": "定时任务监控"
+      "crons": "Crons",
+      "replays": "回放",
+      "uptime": "可用性",
+      "feedback": "用户反馈",
+      "groupTriage": "分诊",
+      "groupExplore": "探索",
+      "groupInsights": "洞察",
+      "groupMonitors": "监控器",
+      "alerts": "告警",
+      "docs": "文档",
+      "jumpTo": "跳转到",
+      "plugins": "插件"
     },
     "collapse": {
       "expand": "展开",
@@ -515,10 +962,11 @@
     },
     "switcher": {
       "projects": "项目",
-      "fallback": "项目"
+      "fallback": "项目",
+      "all": "所有项目",
+      "new": "新建项目",
+      "count": "{count} 个项目"
     },
-    "copyUnavailable": "剪贴板不可用",
-    "copyUnavailableHint": "请手动选择{label}进行复制，或通过 HTTPS 访问 Rustrak。",
     "clientKeys": {
       "dsn": "DSN",
       "dsnDescription": "将任意 Sentry SDK 指向此字符串，即可向此项目上报事件。",
@@ -552,7 +1000,196 @@
       "saveFailed": "无法保存限制",
       "invalid": "请输入不小于 1 的整数，或留空。",
       "dropped": "因限制被丢弃",
-      "droppedDescription": "已接收但因已达到限制而未存储的事件。"
+      "droppedDescription": "已接收但因已达到限制而未存储的事件。",
+      "tooHigh": "请输入不超过服务器限制（{max, number}）的值。"
+    },
+    "card": {
+      "newIssues": "新问题",
+      "openIssues": "未解决问题",
+      "stored": "已存储",
+      "rising": "问题增多",
+      "waiting": "等待第一个事件",
+      "actions": "{name} 的操作",
+      "lastDay": "最近 24 小时"
+    },
+    "summary": {
+      "withFatal": "{count} 个有致命错误",
+      "events24h": "24 小时内 {display} 个事件"
+    },
+    "sidebar": {
+      "title": "侧边栏",
+      "options": "侧边栏选项",
+      "sortBy": "排序方式",
+      "sort": {
+        "manual": "手动",
+        "name": "名称",
+        "activity": "活动"
+      },
+      "projects": "项目",
+      "shown": "显示 {shown}/{total}",
+      "show": "在侧边栏中显示 {name}",
+      "drag": "拖动 {name}",
+      "saveFailed": "无法保存侧边栏"
+    },
+    "autoResolve": {
+      "title": "自动解决",
+      "label": "无事件时长",
+      "description": "解决在这段时间内没有事件的问题。如果再次发生，会作为回归重新打开。",
+      "off": "关闭",
+      "hours": "{count} 小时",
+      "days": "{count} 天",
+      "saved": "自动解决已保存",
+      "saveFailed": "无法保存自动解决"
+    },
+    "forward": {
+      "title": "转发到 Sentry",
+      "label": "Sentry DSN",
+      "description": "接收事件的 Sentry 项目的 DSN。留空即移除。",
+      "saved": "事件也将发送到 Sentry",
+      "savedPaused": "DSN 已保存。转发保持关闭，直到你将其打开。",
+      "removed": "事件不再发送到 Sentry",
+      "saveFailed": "无法保存 Sentry DSN",
+      "switch": "转发事件",
+      "enabled": "已开启转发到 Sentry",
+      "disabled": "已关闭转发到 Sentry,DSN 已保留。",
+      "switchDescription": "尽可能将此项目收到的事件也发送到 Sentry,让你无需离开 Sentry 即可试用 Rustrak。关闭后保留 DSN。"
+    },
+    "privacy": {
+      "title": "隐私",
+      "scrub_data": {
+        "label": "数据清理",
+        "description": "在存储之前，从事件、日志、Span 和回放中过滤密码、令牌和卡号等个人数据。对之后收到的数据生效。",
+        "enabled": "从现在起将过滤个人数据",
+        "disabled": "此项目已关闭数据清理"
+      },
+      "scrub_defaults": {
+        "label": "使用默认清理规则",
+        "description": "过滤内置规则能识别的内容：密码、密钥、令牌、卡号、IBAN、私钥以及 URL 中的密码。",
+        "enabled": "默认清理规则已开启",
+        "disabled": "只过滤你的敏感字段"
+      },
+      "sensitive_fields": {
+        "label": "敏感字段",
+        "description": "其值始终被过滤的键，用逗号分隔。匹配时不区分大小写，也会匹配更长键的一部分。",
+        "placeholder": "pin, card_holder",
+        "saved": "敏感字段已保存"
+      },
+      "safe_fields": {
+        "label": "安全字段",
+        "description": "从不过滤的键，用逗号分隔。像 extra.order.** 这样的路径会保留其下的全部内容。",
+        "placeholder": "order_id, extra.order.**",
+        "saved": "安全字段已保存"
+      },
+      "scrub_ip_addresses": {
+        "label": "不存储 IP 地址",
+        "description": "事件、事务、日志、span 和指标在存储时不包含其来源地址，也不包含 SDK 发送的 IP 地址字段。仅适用于今后到达的数据。",
+        "enabled": "已不再存储 IP 地址",
+        "disabled": "已为此项目关闭"
+      },
+      "saveFailed": "无法保存隐私设置"
+    },
+    "scrubbingRules": {
+      "title": "高级数据清理",
+      "description": "你自己的规则：在哪里移除、遮盖、哈希或替换什么。它们在数据清理器之前运行，作用于此后到达的数据。",
+      "add": "添加规则",
+      "edit": "编辑规则",
+      "delete": "删除规则",
+      "from": "位于 {source}",
+      "with": "替换为 {placeholder}",
+      "kept": "规则",
+      "keptHint": "通过 API 设置：此处只能删除",
+      "added": "规则已添加",
+      "updated": "规则已保存",
+      "deleted": "规则已删除",
+      "saveFailed": "无法保存清理规则",
+      "empty": {
+        "title": "暂无规则",
+        "description": "添加规则来清理上方设置无法识别的数据，例如消息中的订单号。"
+      },
+      "deleteDialog": {
+        "title": "删除这条规则？",
+        "description": "此后到达的事件将不再由它清理。",
+        "confirm": "删除",
+        "cancel": "取消"
+      },
+      "methods": {
+        "mask": {
+          "label": "遮盖",
+          "description": "将每个字符替换为 *"
+        },
+        "remove": {
+          "label": "移除",
+          "description": "移除该值"
+        },
+        "hash": {
+          "label": "哈希",
+          "description": "替换为其哈希值"
+        },
+        "replace": {
+          "label": "替换",
+          "description": "替换为占位文本"
+        }
+      },
+      "types": {
+        "pattern": "正则匹配",
+        "creditcard": "信用卡号",
+        "password": "密码字段",
+        "ip": "IP 地址",
+        "imei": "IMEI 号码",
+        "email": "电子邮件地址",
+        "uuid": "UUID",
+        "pemkey": "PEM 密钥",
+        "url_auth": "URL 中的凭据",
+        "us_ssn": "美国社会安全号码",
+        "userpath": "文件路径中的用户名",
+        "mac": "MAC 地址",
+        "anything": "任何内容"
+      },
+      "selectors": {
+        "allFields": "所有可能包含个人数据的字段",
+        "passwordFields": "名为 \"password\" 的字段",
+        "errorValue": "异常的值",
+        "message": "消息",
+        "extraKey": "extra 中的键 \"MyValue\"",
+        "extraAll": "extra 中的所有内容",
+        "header": "HTTP 头 X-Custom-Token",
+        "userIp": "用户的 IP 地址",
+        "frameVar": "局部变量 \"foo\"",
+        "deviceTimezone": "设备上下文中的时区",
+        "tag": "标签 \"server_name\"",
+        "codeFile": "原生崩溃中代码模块的路径",
+        "debugFile": "原生崩溃中调试模块的路径"
+      },
+      "form": {
+        "addTitle": "添加清理规则",
+        "editTitle": "编辑清理规则",
+        "description": "对哪些数据、在事件的何处做什么。",
+        "method": "方法",
+        "type": "数据类型",
+        "placeholder": "占位文本",
+        "placeholderHint": "可选。留空时为 [Filtered]。",
+        "pattern": "正则表达式",
+        "patternHint": "正则表达式，按 Rust regex crate 的语法解析。",
+        "replaceCaptured": "只替换第一个捕获组",
+        "noCaptureGroups": "该正则没有捕获组",
+        "source": "来源",
+        "sourceHint": "一个选择器，例如 $string、extra.order 或 $frame.vars.token。可用 &&、|| 和 ! 组合。",
+        "sourcePlaceholder": "$string",
+        "eventId": "事件 ID",
+        "eventHint": "可选。用本项目某个事件的字段来补全来源。",
+        "eventInvalid": "这不是事件 ID：它由 32 位十六进制数字组成。",
+        "eventNotFound": "本项目中没有此 ID 的事件。",
+        "eventFailed": "无法加载该事件的字段。",
+        "eventLoaded": "来自此事件的建议",
+        "required": "此字段为必填项",
+        "cancel": "取消",
+        "save": "保存规则"
+      },
+      "errors": {
+        "source": "来源不是有效的选择器：{reason}",
+        "pattern": "正则表达式无法解析：{reason}",
+        "patternTooLarge": "正则表达式编译后过大，请简化。"
+      }
     }
   },
   "alerts": {
@@ -561,7 +1198,6 @@
       "fieldName": "该名称",
       "cancel": "取消",
       "delete": "删除",
-      "deleting": "正在删除…",
       "saveChanges": "保存更改",
       "test": "测试"
     },
@@ -575,7 +1211,12 @@
       "botTokenPrefix": "Bot token 必须以 xoxb- 开头",
       "smtpHostRequired": "必须填写 SMTP 主机",
       "validEmail": "请输入有效的邮箱地址",
-      "templateRequired": "模板不能为空"
+      "templateRequired": "模板不能为空",
+      "headerNameRequired": "请求头名称不能为空",
+      "headerNameInvalid": "不是有效的 HTTP 请求头名称：不能包含空格或 :、@ 等符号",
+      "headerNameDuplicate": "该请求头已设置",
+      "cooldownMinutes": "请输入 0 或更大的整数分钟数",
+      "minEvents": "请输入 1 或更大的整数"
     },
     "routing": {
       "slackChannelRequired": "必须为 “{name}” 指定 Slack 频道",
@@ -595,7 +1236,8 @@
       "optional": "（可选）"
     },
     "channelCard": {
-      "botToken": "bot token"
+      "botToken": "bot token",
+      "disabledHint": "在集成中启用后才能通过它发送通知。"
     },
     "ruleDialog": {
       "titleNew": "新建告警规则",
@@ -616,11 +1258,12 @@
       "increaseCooldown": "冷却时间增加 {count} 分钟",
       "minutesUnit": "分钟",
       "noCooldownLimit": "无限制——每次都会触发告警",
-      "cooldownLimit": "{count, plural, =1 {每个问题每分钟最多一条告警} other {每个问题每 # 分钟最多一条告警}}",
+      "cooldownLimit": "{count, plural, =1 {每分钟最多一条告警} other {每 # 分钟最多一条告警}}",
       "fieldAlertType": "该告警类型",
       "saveFailed": "保存规则失败",
       "updated": "告警规则已更新",
-      "created": "告警规则已创建"
+      "created": "告警规则已创建",
+      "filters": "筛选条件"
     },
     "integrationDialog": {
       "name": "名称",
@@ -674,6 +1317,10 @@
           "last_seen": "最近出现时间"
         },
         "issue_url": "在 Rustrak 中的问题链接",
+        "event": {
+          "id": "触发此告警的事件 ID",
+          "url": "在 Rustrak 中该事件的链接"
+        },
         "project": {
           "name": "项目名称",
           "slug": "项目标识",
@@ -705,6 +1352,7 @@
       "presets": {
         "minimal": "一行文本和一个链接",
         "slack": "Slack、Mattermost、Rocket.Chat 的传入 Webhook",
+        "mattermost": "Mattermost 卡片：标题、链接和颜色",
         "discord": "Discord 频道 Webhook",
         "teams": "Teams 工作流的 Adaptive Card",
         "wecom": "企业微信群机器人，纯文本",
@@ -714,6 +1362,16 @@
         "structured": "为你自己的 API 准备的类型化字段"
       },
       "insertFieldHint": "先在消息体中点击要插入字段的位置"
+    },
+    "headers": {
+      "label": "请求头（可选）",
+      "nameLabel": "请求头名称",
+      "valueLabel": "请求头值",
+      "namePlaceholder": "Authorization",
+      "valuePlaceholder": "Bearer …",
+      "add": "添加请求头",
+      "remove": "移除请求头",
+      "description": "随每个请求发送，例如端点要求的 API 密钥。"
     },
     "slack": {
       "titleNew": "添加 Slack 集成",
@@ -794,31 +1452,8 @@
       "edit": "编辑",
       "deleteAria": "删除 {name}",
       "close": "关闭",
-      "addProvider": "添加 {name}"
-    },
-    "table": {
-      "rule": "规则",
-      "trigger": "触发器",
-      "channels": "渠道",
-      "enabled": "已启用",
-      "actionsAria": "操作",
-      "enableAria": "启用 {name}",
-      "editAria": "编辑 {name}",
-      "deleteAria": "删除 {name}"
-    },
-    "settings": {
-      "title": "告警设置",
-      "description": "配置此项目何时发送通知。",
-      "addRule": "添加告警规则",
-      "noIntegrationsTitle": "尚未配置集成",
-      "noIntegrationsHint": "请先前往<link>设置 → 集成</link>添加集成。",
-      "noRulesTitle": "还没有告警规则",
-      "noRulesHint": "创建一条规则即可开始接收通知。",
-      "updateFailed": "更新规则失败",
-      "deleteFailed": "删除规则失败",
-      "deleted": "告警规则已删除",
-      "deleteRuleTitle": "删除告警规则",
-      "deleteRuleDescription": "确定要删除 “{name}” 吗？此操作无法撤销。"
+      "addProvider": "添加 {name}",
+      "more": "{name} 的更多操作"
     },
     "providers": {
       "slack": {
@@ -834,17 +1469,248 @@
         "description": "发送你自己编写的消息体，格式由目标端点决定。"
       }
     },
-    "newIssue": {
-      "name": "新问题",
-      "description": "首次检测到新问题"
+    "page": {
+      "general": "常规",
+      "connection": "连接",
+      "server": "服务器",
+      "authentication": "身份验证",
+      "authenticationDescription": "仅当 SMTP 服务器要求登录时填写。",
+      "nameDescription": "告警规则选择发送目标时显示的名称。",
+      "methodDescription": "Webhook 只能发送到一个固定频道。Bot Token 可以发送到机器人所在的任意频道。",
+      "portDescription": "STARTTLS 通常为 587，TLS 为 465。",
+      "fromDescription": "告警邮件的发件人。",
+      "testTitle": "发送测试",
+      "testDescription": "使用已保存的设置发送一条示例告警，不包含未保存的修改。",
+      "dangerTitle": "危险操作",
+      "deleteTitle": "删除此集成",
+      "deleteDescription": "通过它发送的告警规则将不再投递到这里。",
+      "unsaved": "有未保存的更改",
+      "back": "所有 {name} 集成"
     },
-    "regression": {
-      "name": "回归",
-      "description": "已解决的问题再次出现"
+    "types": {
+      "new_issue": {
+        "name": "新问题",
+        "description": "出现 Rustrak 从未见过的错误。"
+      },
+      "regression": {
+        "name": "回归",
+        "description": "已解决的问题再次出现。"
+      },
+      "new_feedback": {
+        "name": "新反馈",
+        "description": "用户从你的应用发送了反馈。"
+      },
+      "new_event": {
+        "name": "新事件",
+        "description": "任何事件到达，无论属于新问题还是已有问题。"
+      },
+      "escalating": {
+        "name": "升级",
+        "description": "你存档至升级的问题收到的事件比平时多。"
+      },
+      "resolved": {
+        "name": "已解决",
+        "description": "问题被解决，无论是有人手动解决还是监控已恢复。"
+      },
+      "metric_monitor": {
+        "name": "指标阈值",
+        "description": "指标在时间窗口内越过阈值，创建 issue。"
+      }
     },
-    "unmute": {
-      "name": "取消静音",
-      "description": "被静音的问题解除静音"
+    "sentence": {
+      "layout": "<when></when><env></env><level></level><type></type><events></events><notify></notify><frequency></frequency>",
+      "when": {
+        "new_issue": "当出现<strong>新问题</strong>时",
+        "regression": "当<strong>已解决的问题回归</strong>时",
+        "new_feedback": "当<strong>用户发送反馈</strong>时",
+        "new_event": "当<strong>任何事件</strong>到达时",
+        "escalating": "当<strong>已存档的问题升级</strong>时",
+        "resolved": "当<strong>问题被解决</strong>时"
+      },
+      "whenAny": "当发生<strong>{triggers}</strong>时",
+      "inEnvironments": "，在 <strong>{envs}</strong> 中",
+      "atLevel": "，级别为 <strong>{level}</strong> 或更高",
+      "afterEvents": "，达到 <strong>{count} 个事件</strong>后",
+      "newIssuesAfterEvents": "，新问题仅在达到 <strong>{count} 个事件</strong>后",
+      "notify": "，通知 <strong>{channels}</strong>",
+      "notifyNobody": "，<strong>暂不通知任何人</strong>",
+      "atMostOnce": {
+        "minute": "，最多每 <strong>{count} 分钟</strong>一次。",
+        "hour": "，最多每 <strong>{count} 小时</strong>一次。",
+        "day": "，最多每 <strong>{count} 天</strong>一次。"
+      },
+      "everyTime": "，每次都通知。",
+      "ofType": "，仅限<strong>{type}</strong>",
+      "notOfType": "，<strong>{type}</strong>除外",
+      "issueTypes": {
+        "error": "错误",
+        "uptime_domain_failure": "可用性故障"
+      }
+    },
+    "editor": {
+      "when": "何时",
+      "environments": "环境",
+      "allEnvironments": "全部",
+      "level": "级别",
+      "anyLevel": "任意级别",
+      "levelOrHigher": "{level} 或更高",
+      "minEvents": "达到此事件数后",
+      "minEventsHint": "等新问题发生到此次数后再通知，以忽略偶发错误。",
+      "notify": "通知",
+      "notifyHint": "渠道由所有项目共享；<link>管理渠道</link>。",
+      "noChannels": "还没有渠道。请先在 设置 → 集成 中添加。",
+      "frequency": "最多",
+      "frequencyHint": "此告警多久可以通知一次，这样一连串错误只会发送一条告警。",
+      "every": {
+        "minute": "每 {count} 分钟",
+        "hour": "每 {count} 小时",
+        "day": "每 {count} 天"
+      },
+      "everyTime": "每次",
+      "customMinutes": "自定义（分钟）",
+      "test": "发送测试",
+      "testSent": "测试已发送到 {channel}",
+      "testFailed": "发送到 {channel} 的测试失败",
+      "create": "创建告警",
+      "name": "名称",
+      "namePlaceholder": "例如：生产环境新问题发邮件",
+      "environmentsHint": "必须发生在哪里。",
+      "summary": "摘要",
+      "newEnvironment": "新环境",
+      "addEnvironment": "添加",
+      "steps": {
+        "when": {
+          "title": "何时",
+          "hint": "触发告警的事件。"
+        },
+        "if": {
+          "title": "仅当",
+          "hint": "只有满足所有筛选条件的事件才会触发告警。"
+        },
+        "then": {
+          "title": "然后通知",
+          "hint": "渠道由所有项目共享。"
+        }
+      },
+      "filters": {
+        "none": "无筛选：任何事件都计入。",
+        "add": "添加筛选",
+        "remove": "移除 {filter} 筛选",
+        "operator": "{filter} 比较方式",
+        "fields": {
+          "environment": "环境",
+          "level": "级别",
+          "issueType": "问题类型",
+          "events": "事件数"
+        },
+        "hints": {
+          "environment": "仅限这些环境",
+          "level": "仅此级别及以上",
+          "issueType": "错误或可用性故障",
+          "events": "等待问题重复出现"
+        },
+        "ops": {
+          "oneOf": "属于",
+          "atLeast": "至少为",
+          "reaches": "达到",
+          "is": "是",
+          "isNot": "不是"
+        },
+        "eventsUnit": "个事件",
+        "issueTypes": {
+          "error": "错误",
+          "uptime_domain_failure": "可用性故障"
+        }
+      }
+    },
+    "list": {
+      "paused": "已暂停",
+      "lastTriggered": "上次触发于 {when}",
+      "neverTriggered": "尚未触发",
+      "enabled": "启用或暂停 {name}",
+      "resumed": "告警已恢复",
+      "pausedToast": "告警已暂停"
+    },
+    "overview": {
+      "metaTitle": "告警 | Rustrak",
+      "ruleMetaTitle": "{name} | 告警 | Rustrak",
+      "title": "告警",
+      "loadFailed": "无法加载告警",
+      "activeCount": "{count, plural, =0 {没有启用的告警} other {# 个告警已启用}}",
+      "channels": "{count, plural, =0 {渠道} other {# 个渠道}}",
+      "noChannelsTitle": "请先添加渠道",
+      "noChannelsDescription": "告警通过渠道发送：邮件、Slack 或 webhook。<link>在 设置 → 集成 中添加</link>，然后在这里选择。",
+      "active": "已启用",
+      "delete": "删除",
+      "deleted": "告警已删除",
+      "deleteFailed": "无法删除告警",
+      "deleteTitle": "删除 {name}？",
+      "deleteDescription": "它将不再发送任何内容。其发送历史会保留。",
+      "new": "新建告警",
+      "newSummary": "检测什么、通知谁、多久一次。",
+      "newMetaTitle": "新建告警 | Rustrak",
+      "edit": "编辑",
+      "editTitle": "编辑 {name}",
+      "editMetaTitle": "编辑 {name} | 告警 | Rustrak",
+      "emptyTitle": "还没有告警",
+      "emptyDescription": "选择你想获知的内容开始。告警数量不限：例如生产环境的新问题发邮件，所有新问题发到 Slack。",
+      "noRules": "暂无告警规则。",
+      "failedCount": "{count} 次发送失败",
+      "tabRules": "告警",
+      "tabDeliveries": "发送记录",
+      "tabMonitors": "指标监控"
+    },
+    "history": {
+      "title": "发送记录",
+      "last14": "最近 14 天",
+      "chart": "每日发送数",
+      "empty": "尚未发送任何内容。",
+      "openIssue": "打开问题",
+      "status": {
+        "sent": "已发送",
+        "failed": "失败",
+        "pending": "待发送",
+        "skipped": "已跳过"
+      },
+      "lastTriggered": "上次触发",
+      "chartHint": "每日发送：已发送、因频率限制跳过和失败",
+      "ruleHint": "此告警的每次发送，失败或跳过时附带原因",
+      "columns": {
+        "status": "状态",
+        "alert": "告警",
+        "channel": "渠道",
+        "detail": "问题与原因",
+        "when": "时间"
+      },
+      "deletedAlert": "已删除的告警"
+    },
+    "starters": {
+      "new_issue": "获知新问题",
+      "regression": "获知回归",
+      "new_feedback": "获知用户反馈",
+      "new_event": "接收每个事件的通知",
+      "escalating": "获取问题升级通知",
+      "resolved": "获知问题已解决",
+      "metric_monitor": "当指标越过阈值时"
+    },
+    "table": {
+      "alert": "告警",
+      "when": "何时",
+      "conditions": "仅当",
+      "notifies": "通知",
+      "frequency": "最多",
+      "lastSent": "上次触发",
+      "active": "启用",
+      "afterEvents": "新问题在 {count} 个事件后"
+    },
+    "detail": {
+      "created": "创建于",
+      "setup": "配置",
+      "channelFailing": "失败中"
+    },
+    "integrationSetting": {
+      "unset": "未设置",
+      "inherited": "同实例：{name}"
     }
   },
   "events": {
@@ -891,8 +1757,10 @@
       "method": "方法",
       "url": "URL",
       "queryString": "查询字符串",
+      "body": "请求体",
+      "fragment": "片段",
+      "cookies": "Cookie",
       "headers": "请求头",
-      "modules": "模块",
       "extraData": "附加数据"
     },
     "highlights": {
@@ -902,6 +1770,7 @@
       "url": "URL",
       "environment": "环境",
       "release": "版本",
+      "dist": "构建",
       "runtime": "运行时",
       "traceId": "追踪 ID"
     },
@@ -932,6 +1801,7 @@
       "variables": "变量"
     },
     "copy": {
+      "markdown": "Markdown",
       "plainText": "纯文本",
       "json": "JSON"
     },
@@ -942,42 +1812,231 @@
       "crashed": "已崩溃",
       "current": "当前",
       "main": "主线程"
-    }
+    },
+    "openInGitHub": "在 GitHub 中打开",
+    "openInGitLab": "在 GitLab 中打开"
   },
   "releases": {
-    "all": "全部",
+    "columns": {
+      "release": "版本",
+      "adoption": "采用率",
+      "crashFreeSessions": "无崩溃",
+      "crashFreeUsers": "无崩溃用户",
+      "sessions": "会话",
+      "newIssues": "新问题",
+      "events": "事件",
+      "lastEvent": "最近事件"
+    },
+    "count": "{count} 个版本",
+    "released": "已发布",
+    "unreleased": "未发布",
+    "emptyWindow": "没有版本",
     "empty": {
-      "title": "此时间范围内没有发布版本",
-      "hint": "请尝试更长的时间范围或清除筛选条件。"
+      "title": "还没有版本",
+      "description": "在事件或会话中发送 <code>release</code>，或在 CI 中用 sentry-cli 创建，即可在此看到每个版本。"
+    },
+    "detail": {
+      "copy": "复制版本号",
+      "copied": "已复制版本号",
+      "created": "创建于{when}",
+      "releasedOn": "发布于 {when}",
+      "crashFreeSessions": "无崩溃会话",
+      "crashFreeUsers": "无崩溃用户",
+      "adoption": "采用率",
+      "adoptionHint": "占该时段全部会话",
+      "sessions": "会话",
+      "crashedSessions": "{count} 个崩溃",
+      "newIssues": "新问题",
+      "newIssuesHint": "在此版本中首次出现",
+      "events": "事件",
+      "lastEvent": "最近 {when}",
+      "projectAverage": "项目 {rate}",
+      "noSessions": "没有会话",
+      "noSessionsHint": "在 SDK 中启用版本健康度，即可查看崩溃的会话数。",
+      "sessionsPanel": "会话",
+      "sessionsPanelHint": "该时段内的健康与崩溃会话",
+      "healthy": "健康",
+      "crashed": "崩溃",
+      "noNewIssues": "此版本没有新问题",
+      "viewInIssues": "查看其问题",
+      "environments": "环境",
+      "sessionsCount": "{count} 个会话",
+      "details": "详情",
+      "version": "版本",
+      "package": "包",
+      "commit": "提交",
+      "createdAt": "创建时间",
+      "releasedAt": "发布时间",
+      "notReleased": "尚未发布",
+      "firstEvent": "首次事件",
+      "lastEventAt": "最近事件"
+    },
+    "search": "搜索版本…",
+    "environment": "环境"
+  },
+  "replays": {
+    "title": "回放",
+    "count": "{count, plural, other {# 个回放}}",
+    "errorCount": "{count, plural, =0 {无错误} other {# 个错误}}",
+    "emptyPage": "此页没有回放",
+    "empty": {
+      "title": "还没有回放",
+      "description": "在浏览器 SDK 中添加 <code>replayIntegration()</code>，并将 <code>replaysSessionSampleRate</code> 或 <code>replaysOnErrorSampleRate</code> 设置为大于 0，会话就会出现在这里。移动应用在 Android 或 iOS SDK 中启用 Session Replay 后即会发送。"
     },
     "columns": {
-      "release": "版本"
+      "replay": "回放",
+      "duration": "时长",
+      "errors": "错误",
+      "os": "操作系统",
+      "browser": "浏览器",
+      "deadClicks": "无效点击",
+      "rageClicks": "狂点",
+      "element": "元素",
+      "activity": "活跃度"
     },
-    "sessions": "会话",
-    "crashFree": "无崩溃",
-    "crashFreeSessions": "无崩溃会话",
-    "crashFreeUsers": "无崩溃用户",
-    "crashed": "崩溃",
-    "users": "用户",
-    "healthy": "健康",
-    "noSessionData": "没有会话数据",
-    "enableReleaseHealth": "在 SDK 中启用版本健康（release health）以跟踪无崩溃率",
-    "noTrendHistory": "历史数据不足，无法绘制趋势图",
-    "noSessionDataForPeriod": "此时间范围内没有会话数据"
+    "meta": {
+      "listTitle": "回放 · {project}",
+      "detailTitle": "回放 {replay} · {project}"
+    },
+    "player": {
+      "play": "播放",
+      "pause": "暂停",
+      "position": "位置",
+      "speed": "速度",
+      "empty": "此回放还没有可播放的内容。",
+      "skipInactive": "跳过无操作",
+      "fullscreen": "全屏",
+      "back10": "后退 10 秒",
+      "forward10": "前进 10 秒",
+      "pages": "访问过的页面",
+      "exitFullscreen": "退出全屏",
+      "copyLink": "复制此刻的链接",
+      "linkCopied": "链接已复制"
+    },
+    "openReplay": "打开回放",
+    "clipFailed": "无法加载回放",
+    "allReplays": "全部回放",
+    "countOfIssue": "{count, plural, other {此问题的 # 个回放}}",
+    "seeAll": "{count, plural, =1 {查看回放} other {查看全部 # 个回放}}",
+    "panels": {
+      "console": "控制台",
+      "network": "网络",
+      "errors": "错误",
+      "error": "错误",
+      "crumb": {
+        "click": "点击",
+        "input": "输入",
+        "deadClick": "无效点击",
+        "rageClick": "狂点",
+        "tap": "点按",
+        "swipe": "滑动",
+        "scroll": "滚动",
+        "foreground": "应用进入前台",
+        "background": "应用进入后台",
+        "connectivity": "网络连接",
+        "battery": "电量",
+        "orientation": "屏幕方向"
+      },
+      "empty": {
+        "console": "控制台没有输出。",
+        "network": "没有记录到请求。",
+        "errors": "此回放期间没有错误。"
+      },
+      "trace": "追踪",
+      "tags": "标签"
+    },
+    "anonymous": "匿名",
+    "search": "按 URL、用户或标签搜索...",
+    "environment": "环境",
+    "tabs": {
+      "replays": "回放",
+      "selectors": "选择器"
+    },
+    "selectors": {
+      "count": "{count} 个元素",
+      "empty": {
+        "title": "没有无效点击",
+        "description": "链接和按钮上 7 秒内没有响应的点击将按元素列在这里。"
+      }
+    },
+    "countOfSelector": "{selector} 上有无效点击的回放 {count} 个",
+    "has": {
+      "label": "包含",
+      "errors": "错误",
+      "deadClicks": "无效点击",
+      "rageClicks": "狂点"
+    },
+    "actions": {
+      "more": "更多操作",
+      "delete": "删除",
+      "deleteTitle": "删除此回放?",
+      "deleteDescription": "其录制内容会一并删除。捕获的错误会保留。",
+      "confirmDelete": "删除",
+      "cancel": "取消",
+      "deleted": "回放已删除",
+      "deleteFailed": "无法删除回放"
+    },
+    "memory": {
+      "used": "已用堆内存"
+    },
+    "network": {
+      "url": "URL",
+      "type": "类型",
+      "method": "方法",
+      "status": "状态码",
+      "unknown": "未知",
+      "requestSize": "请求体大小",
+      "responseSize": "响应体大小",
+      "duration": "耗时",
+      "requestHeaders": "请求头",
+      "responseHeaders": "响应头",
+      "query": "查询字符串参数",
+      "requestBody": "请求体",
+      "responseBody": "响应体",
+      "urlSkipped": "在 replayIntegration() 的 networkDetailAllowUrls 中添加此 URL 以记录其请求头和正文。",
+      "warning": {
+        "MAYBE_JSON_TRUNCATED": "正文过大，已被截断。",
+        "TEXT_TRUNCATED": "正文过大，已被截断。",
+        "BODY_PARSE_ERROR": "SDK 无法解析正文。",
+        "BODY_PARSE_TIMEOUT": "SDK 解析正文超时。",
+        "UNPARSEABLE_BODY_TYPE": "SDK 无法记录此类型的正文。"
+      }
+    },
+    "trace": {
+      "failed": "无法加载追踪"
+    },
+    "tags": {
+      "failed": "无法加载标签"
+    },
+    "release": "版本",
+    "durationSeconds": "时长（秒）",
+    "oldest": "最早优先",
+    "newest": "最新优先",
+    "rageClickCount": "{count} 次狂点",
+    "deadClickCount": "{count} 次无效点击",
+    "activity": {
+      "tab": "活动",
+      "all": "全部",
+      "actions": "操作",
+      "search": "搜索活动...",
+      "filter": "显示",
+      "empty": "没有记录到点击或输入。",
+      "noMatch": "没有与搜索匹配的内容。",
+      "events": "{count} 个事件",
+      "more": "还有 {count} 个",
+      "requests": "{count} 个请求",
+      "openIssue": "打开问题"
+    },
+    "details": {
+      "tab": "详情",
+      "session": "会话",
+      "user": "用户",
+      "started": "开始时间",
+      "id": "回放 ID",
+      "sdkOptions": "SDK 选项"
+    }
   },
   "transactions": {
-    "columns": {
-      "transaction": "事务",
-      "duration": "耗时",
-      "lastSeen": "最近出现",
-      "count": "次数",
-      "failures": "失败"
-    },
-    "unnamed": "（未命名）",
-    "empty": {
-      "title": "暂无事务",
-      "sdkHint": "配置 SDK，设置 <code>tracesSampleRate</code> 即可开始捕获性能数据。"
-    },
     "measurements": {
       "lcp": "LCP",
       "fcp": "FCP",
@@ -985,21 +2044,6 @@
       "inp": "INP",
       "ttfb": "TTFB",
       "cls": "CLS"
-    },
-    "waterfall": {
-      "rootFallback": "事务",
-      "spanFallback": "跨度",
-      "expand": "展开",
-      "collapse": "折叠",
-      "detail": {
-        "op": "op",
-        "description": "描述",
-        "status": "状态",
-        "duration": "耗时",
-        "selfTime": "自身耗时",
-        "spanId": "span_id",
-        "parentSpanId": "parent_span_id"
-      }
     },
     "p95": {
       "barTitle": "{name} — {count} 个事件",
@@ -1020,34 +2064,17 @@
     "unnamedAgent": "（未命名智能体）",
     "charts": {
       "noData": "暂无数据",
-      "durationTooltip": "平均 {avg} · p95 {p95}"
-    },
-    "waterfall": {
-      "expand": "展开",
-      "collapse": "折叠",
-      "spanFallback": "跨度"
+      "durationTooltip": "平均 {avg} · p95 {p95}",
+      "runs": "智能体运行",
+      "runsHint": "每个时间段启动的运行",
+      "duration": "耗时",
+      "durationHint": "智能体运行和模型调用的平均耗时与 p95",
+      "avg": "平均",
+      "runsOk": "运行",
+      "runsFailed": "失败"
     },
     "empty": {
       "noSpans": "此追踪没有跨度。"
-    },
-    "detail": {
-      "op": "op",
-      "description": "描述",
-      "status": "状态",
-      "duration": "耗时",
-      "selfTime": "自身耗时",
-      "spanId": "span_id",
-      "parentSpanId": "parent_span_id",
-      "operationType": "操作类型",
-      "agentName": "智能体名称",
-      "toolName": "工具名称",
-      "requestModel": "请求模型",
-      "responseModel": "响应模型",
-      "conversationId": "会话 ID",
-      "inputTokens": "输入令牌",
-      "outputTokens": "输出令牌",
-      "totalTokens": "总令牌数",
-      "genAiSection": "gen_ai"
     },
     "spanDetail": {
       "agentName": "智能体",
@@ -1076,11 +2103,28 @@
       "totalTokens": "令牌",
       "avgDuration": "平均耗时",
       "p95Duration": "P95 耗时",
-      "errors": "错误"
+      "errors": "错误",
+      "avg": "平均 {duration}",
+      "errorRate": "占 AI span 的 {rate}"
     },
     "filters": {
       "allTime": "全部时间",
-      "allEnvironments": "全部环境"
+      "allEnvironments": "全部环境",
+      "agent": "智能体",
+      "model": "模型",
+      "tool": "工具",
+      "status": "状态",
+      "failing": "有失败",
+      "search": "按 agent:、model:、tool: 或 status: 筛选",
+      "environment": "环境",
+      "noEnvironments": "暂无环境",
+      "allTimeShort": "全部",
+      "periods": {
+        "1h": "最近 1 小时",
+        "24h": "最近 24 小时",
+        "7d": "最近 7 天",
+        "30d": "最近 30 天"
+      }
     },
     "modelsTable": {
       "empty": "该时间段内没有模型调用。",
@@ -1092,7 +2136,9 @@
       "input": "输入",
       "cached": "缓存",
       "output": "输出",
-      "reasoning": "推理"
+      "reasoning": "推理",
+      "title": "模型",
+      "hint": "每个模型的调用、失败、token 和延迟；点击一行打开其追踪"
     },
     "toolsTable": {
       "empty": "该时间段内没有工具调用。",
@@ -1100,26 +2146,92 @@
       "calls": "调用数",
       "errors": "错误",
       "avg": "平均",
-      "p95": "P95"
+      "p95": "P95",
+      "title": "工具",
+      "hint": "每个工具的调用、失败和延迟；点击一行打开其追踪"
+    },
+    "tabs": {
+      "overview": "概览",
+      "traces": "追踪",
+      "conversations": "对话"
+    },
+    "runsCount": "{count} 次智能体运行",
+    "errorsCount": "{count} 个失败的 span",
+    "spanCount": "{count} 个 span",
+    "table": {
+      "most": "从大到小",
+      "least": "从小到大",
+      "newest": "最新在前",
+      "oldest": "最早在前",
+      "empty": "没有符合这些筛选条件的追踪"
+    },
+    "trace": {
+      "models": "模型",
+      "waterfallOf": "追踪 {traceId} 的 span",
+      "conversation": "对话"
+    },
+    "graph": {
+      "viewLabel": "追踪的显示方式",
+      "waterfall": "瀑布图",
+      "graph": "智能体",
+      "empty": "此追踪中没有运行任何智能体。",
+      "handoff": "{count} 次交接",
+      "then": "然后",
+      "runs": "{count} 次运行",
+      "models": "模型",
+      "tools": "工具"
+    },
+    "conversations": {
+      "title": "对话",
+      "metaTitle": "{conversation} | 对话 | Rustrak",
+      "empty": "此时间范围内没有对话。在智能体 span 上发送 gen_ai.conversation.id 以将其轮次分组。",
+      "pageOf": "第 {page} 页，共 {total} 页",
+      "newer": "较新的对话",
+      "older": "较早的对话",
+      "unnamed": "（未命名智能体）",
+      "turns": "{count} 轮",
+      "calls": "{count} 次 LLM 调用",
+      "tools": "{count} 次工具调用",
+      "tokens": "{count} 个 token",
+      "errors": "{count} 次失败",
+      "turn": "第 {number} 轮",
+      "openTrace": "打开追踪",
+      "user": "用户",
+      "assistant": "助手",
+      "noAnswer": "该轮在回答前失败。",
+      "turnsLabel": "轮次",
+      "tokensLabel": "Token",
+      "errorsLabel": "错误",
+      "started": "开始"
     }
   },
   "tokens": {
     "create": {
       "trigger": "新建令牌",
       "createdTitle": "令牌已创建",
-      "createdDescription": "现在复制您的令牌，之后仍可从列表中获取。",
+      "createdDescription": "请立即复制令牌。它不会再次显示。",
       "copyTokenLabel": "复制新令牌",
-      "copyAgainHint": "您可以随时从令牌列表中再次复制此令牌。",
+      "copyAgainHint": "关闭此对话框后，将无法再获取该令牌。",
       "done": "完成",
       "title": "创建 API 令牌",
       "description": "创建用于程序化 API 访问的新令牌。",
       "descriptionLabel": "描述（可选）",
       "descriptionPlaceholder": "例如：CI/CD 流水线",
-      "charCount": "{count}/{max} 个字符",
       "descriptionTooLong": "描述最多只能有 {max} 个字符",
       "cancel": "取消",
       "creating": "正在创建...",
-      "submit": "创建令牌"
+      "submit": "创建令牌",
+      "allPermissions": "我的全部权限",
+      "permissionsHint": "仅限分配给你的权限。",
+      "projectsHint": "访问权限绝不会超出你的账户权限。",
+      "expiresLabel": "过期日期（可选）",
+      "expiresHint": "留空则令牌不会过期。",
+      "customPermissions": "自定义权限",
+      "permissionsLabel": "权限",
+      "projectsLabel": "项目",
+      "allProjects": "所有已授权项目",
+      "allProjectsHint": "你现在或将来有权访问的所有项目。",
+      "expiresInPast": "请选择今天或之后的日期。"
     },
     "copyTokenLabel": "复制令牌 {label}",
     "deleteTokenLabel": "删除令牌 {label}",
@@ -1156,72 +2268,199 @@
       "title": "删除令牌？",
       "description": "这将永久删除此令牌，使用它的服务将立即失去访问权限，且无法撤销。",
       "cancel": "取消",
-      "deleting": "正在删除...",
-      "confirm": "删除"
+      "confirm": "删除",
+      "cascade": "由它直接或间接创建的 {count} 个令牌也会被撤销。"
+    },
+    "scope": {
+      "allPermissions": "账户的全部权限",
+      "permissions": "{count} 项权限",
+      "allProjects": "所有已授权项目",
+      "projects": "{count} 个项目",
+      "noExpiry": "永不过期",
+      "expired": "已过期",
+      "expires": "{date} 过期",
+      "createdBy": "由 {label} 创建"
     }
   },
   "storage": {
-    "period": "早于 {count} 天",
-    "type": {
+    "action": "配置保留期",
+    "cancel": "取消",
+    "kind": {
       "events": "错误",
       "transactions": "事务",
-      "logs": "日志"
+      "logs": "日志",
+      "metrics": "指标",
+      "uptime": "可用性检查",
+      "crons": "Cron 签到",
+      "sourceMaps": "Source map",
+      "debugFiles": "Source map 和调试文件",
+      "replays": "会话回放"
     },
-    "line": {
-      "emptyIssues": "空问题",
-      "spans": "跨度"
+    "overview": {
+      "title": "已用空间",
+      "rows": "{rows} 行",
+      "files": "{count} 个文件",
+      "cleaning": "正在清理：{parts}",
+      "starting": "正在开始…",
+      "off": "不会删除任何数据：所有数据均永久保留。配置保留期即可自动释放空间。",
+      "next": "下次清理 {when} · 将释放约 {size}",
+      "scheduling": "正在安排下次清理…",
+      "compacting": "正在压缩数据库…"
     },
-    "allProjects": "所有项目",
-    "retentionPeriodLabel": "保留期",
-    "projectScopeLabel": "项目范围",
-    "dataLabel": "数据",
-    "cleanup": {
-      "title": "清理旧数据",
-      "description": "永久删除早于所选时间段的数据。请先预览——此操作无法撤销。"
+    "status": {
+      "lastRunFailed": "上次清理（{when}）失败：{error}"
     },
-    "working": "处理中…",
-    "preview": "预览",
-    "nothingMatches": "此选择 {period} 下 {scope} 没有匹配的数据——无需删除。",
-    "wouldRemove": "此清理将删除",
-    "deleteTrigger": "永久删除",
-    "deleteRowsTitle": "删除 {count} 行？",
-    "deleteRowsDescription": "这将永久删除 {scope} 中 {period} 的所选数据，且无法撤销。",
-    "cancel": "取消",
-    "deleting": "正在删除…",
-    "deleteAction": "永久删除",
-    "running": {
-      "title": "正在清理",
-      "description": "正在后台分小批删除，数据接收不受影响。你可以离开此页面，清理会继续进行。"
+    "age": {
+      "title": "数据存放时长",
+      "description": "每个字节是多久之前到达的。带斜线的部分将在下次清理时删除。",
+      "age": "时长",
+      "bucket0": "< 7 天",
+      "bucket1": "7–14 天",
+      "bucket2": "14–30 天",
+      "bucket3": "30–90 天",
+      "bucket4": "90–180 天",
+      "bucket5": "180 天 – 1 年",
+      "bucket6": "> 1 年",
+      "empty": "暂无数据。",
+      "goes": "将在下次清理时删除"
+    },
+    "projects": {
+      "title": "项目",
+      "search": "搜索项目",
+      "project": "项目",
+      "size": "大小",
+      "retention": "保留期",
+      "empty": "暂无项目。",
+      "noMatch": "没有匹配的项目。",
+      "own": "自定义",
+      "general": "通用",
+      "change": "更改 {project} 的保留期"
+    },
+    "keep": {
+      "forever": "永久",
+      "days": "{count} 天"
+    },
+    "dialog": {
+      "title": "保留期",
+      "description": "所有项目中每种数据保留多长时间。更早的数据会在每次清理时删除。",
+      "runs": "清理时间",
+      "frequency": "频率",
+      "weekday": "星期",
+      "hour": "时间",
+      "at": "于",
+      "customProjects": "{count} 个项目使用自定义保留期，可在其所在行中更改。",
+      "counting": "正在统计将被删除的内容…",
+      "impact": "下次清理将删除 {parts}（约 {size}）。",
+      "noImpact": "目前还没有足够旧的数据需要删除。",
+      "save": "保存",
+      "saveAndClean": "保存并立即清理",
+      "saved": "保留期已保存",
+      "saveFailed": "无法保存保留期",
+      "alreadyRunning": "已有清理正在运行。",
+      "confirmTitle": "立即删除约 {size}？",
+      "confirmDescription": "将永久删除 {parts}，以及未被任何上传使用的 source map。在后台运行，无法撤销。",
+      "confirmAction": "删除约 {size}",
+      "kindColumn": "数据",
+      "keepColumn": "保留时长",
+      "foreverHint": "超过保留时长的数据会在每次清理时删除。选择“永久”则该类数据永不删除。",
+      "countFailed": "无法统计将被删除的内容。",
+      "retry": "重试"
+    },
+    "projectDialog": {
+      "title": "{project} 的保留期",
+      "description": "使用通用保留期，或为此项目设置不同的保留期。",
+      "general": "使用通用保留期",
+      "own": "自定义保留期",
+      "ownHint": "仅为此项目设置不同的保留期"
+    },
+    "schedule": {
+      "daily": "每天",
+      "weekly": "每周"
     },
     "toasts": {
-      "previewFailed": "无法预览清理",
       "cleanupFailed": "清理失败",
       "removed": "已删除 {parts}",
-      "nothingRemoved": "没有匹配的数据——未删除任何数据",
-      "sourceMapPreviewFailed": "无法预览源映射清理",
-      "gcFailed": "源映射清理失败",
-      "sourceMapsRemoved": "已删除 {count} 个孤立源映射（释放 {freed}）"
+      "nothingRemoved": "没有可删除的内容",
+      "gcFailed": "无法删除未使用的 source map",
+      "compacting": "正在压缩数据库… {elapsed}",
+      "compacted": "数据库已压缩",
+      "compactionFailed": "压缩失败",
+      "compactedFreed": "已将 {size} 归还给磁盘"
     },
     "unit": {
       "errors": "{count} 个错误",
       "transactions": "{count} 个事务",
-      "spans": "{count} 个跨度",
+      "spans": "{count} 个 span",
       "logs": "{count} 条日志",
-      "emptyIssues": "{count} 个空问题"
+      "metrics": "{count, plural, other {# 个指标}}",
+      "uptimeChecks": "{count, plural, other {# 次可用性检查}}",
+      "cronCheckIns": "{count, plural, other {# 次 cron 签到}}",
+      "emptyIssues": "{count} 个空 issue",
+      "sourceMaps": "{count} 个未使用的 source map",
+      "pluginRows": "{count} 行插件数据",
+      "debugFiles": "{count, plural, other {# 个未使用的调试文件}}",
+      "replays": "{count} 个会话回放"
     },
-    "sourceMaps": {
-      "title": "孤立源映射",
-      "description": "删除不再被任何上传引用的源映射文件——例如项目删除后遗留的文件。请先预览；被引用的文件绝不会被改动。",
-      "nothingToClean": "没有孤立源映射——无需清理。",
-      "wouldRemove": "此清理将删除：",
-      "fileCount": "{count} 个孤立源映射",
-      "freed": "释放 {bytes}",
-      "removeAction": "删除孤立源映射",
-      "removeTitle": "删除 {count} 个孤立源映射？",
-      "removeDescription": "这将从数据库和磁盘中永久删除 {count} 个未被任何上传引用的源映射文件（{bytes}）。被引用的文件不受影响。"
+    "deleteAction": "立即删除数据",
+    "kindHint": {
+      "events": "错误事件，以及因此变为空的 issue",
+      "transactions": "性能追踪及其 span",
+      "logs": "结构化日志",
+      "metrics": "计数器、仪表和分布",
+      "uptime": "对受监控 URL 的请求",
+      "crons": "定时任务上报的运行记录",
+      "debugFiles": "从最后一次上传或使用起计算：仍在符号化错误的文件会被保留",
+      "replays": "浏览器录下的用户所见与操作"
     },
-    "removing": "正在删除…",
-    "remove": "删除"
+    "delete": {
+      "title": "立即删除数据",
+      "description": "立即永久删除所选数据，无需等待清理。在后台运行，无法撤销。",
+      "what": "删除内容",
+      "olderThan": "早于",
+      "in": "范围",
+      "allProjects": "所有项目",
+      "pickOne": "请至少选择一种数据。",
+      "impact": "将删除 {parts}（约 {size}）。",
+      "nothing": "没有匹配项：没有可删除的内容。",
+      "action": "删除约 {size}",
+      "actionIdle": "删除",
+      "sourceMaps": "未使用的 source map",
+      "sourceMapsHint": "已不再被任何上传引用的文件；被引用的文件永远不会被删除",
+      "plugin": "{plugin} 的历史记录"
+    },
+    "compaction": {
+      "title": "此数据库由旧版 Rustrak 创建",
+      "description": "旧版本创建的数据库从不将已删除数据的空间归还给磁盘：保留策略删除的空间会被复用，但文件永远不会缩小。压缩一次即可永久解决；由此版本创建的数据库无需此操作。现在可释放 {size}。",
+      "action": "压缩数据库",
+      "dialogTitle": "压缩数据库？",
+      "dialogDescription": "Rustrak 会重写一次文件（与此版本创建的数据库相同）并释放 {size}。此后每次清理都会将空间归还给磁盘，此提示也会消失。",
+      "disk": "需要 {required} 磁盘可用空间 · 当前可用 {free}",
+      "diskUnknown": "需要 {required} 磁盘可用空间",
+      "pause": "运行期间数据库不接受写入：错误会被保留并稍后处理，但期间到达的日志、追踪和会话会丢失。",
+      "duration": "每 GB 数据需要几秒钟。请在空闲时段运行。",
+      "confirm": "压缩"
+    },
+    "compactionPostgres": {
+      "title": "将已删除数据的空间归还给磁盘",
+      "description": "PostgreSQL 会在表内复用保留策略释放的空间，但几乎不会将其归还给磁盘：清理后数据库仍占用 {size}。压缩会重写每张表，归还这部分空间。",
+      "action": "压缩数据表",
+      "dialogTitle": "压缩数据表？",
+      "dialogDescription": "Rustrak 使用 VACUUM FULL 从小到大依次重写保留策略会删除数据的每张表，并将已删除行占用的空间归还给磁盘。",
+      "tableSize": "{table} · 索引 {indexes}",
+      "disk": "运行期间 PostgreSQL 服务器磁盘上大约需要 {required} 可用空间，即最大一张表的大小；如果预写日志（WAL）在同一磁盘上，还需要大致相同的空间。Rustrak 无法查看该磁盘：请先确认。",
+      "lock": "每张表在重写期间会被锁定，每保留 1 GB 数据约需数秒。错误事件仍会被接收，并在其所在表完成后保存。在其所在表重写期间发送的事务、span 和日志会被拒绝并丢失（SDK 会暂停发送这些数据 10 秒），显示该表的页面在完成前会报错。",
+      "duration": "最大的表耗时最长。请在空闲时段运行，或使用 pg_repack，它只在开始和结束时短暂锁表。"
+    },
+    "plugins": {
+      "title": "插件",
+      "description": "每个插件自己的数据。其历史记录（含 created_at 的表）由与 Rustrak 相同的清理任务清除。",
+      "none": "尚未安装插件",
+      "size": "{used} / {quota}",
+      "history": "{tables} 中有 {rows} 行历史记录",
+      "noHistory": "其保存的内容不会过期",
+      "historyHint": "其历史记录：{tables}",
+      "loadFailed": "无法读取插件存储"
+    }
   },
   "errors": {
     "notFound": {
@@ -1249,14 +2488,8 @@
   },
   "auth": {
     "meta": {
-      "title": "登录 | Rustrak",
-      "description": "登录您的 Rustrak 账户"
+      "title": "登录 | Rustrak"
     },
-    "heroTitle": "欢迎回到 Rustrak",
-    "heroDescription": "轻量级、可自托管的错误跟踪。访问您的仪表盘，监控系统健康状况并解决关键事件。",
-    "statMemoryFootprint": "内存占用",
-    "statIngestionLatency": "摄取延迟",
-    "statEventsPerSecond": "事件数/秒",
     "form": {
       "title": "登录",
       "subtitle": "输入您的凭据以访问平台。",
@@ -1272,6 +2505,9 @@
       "ssoRedirecting": "正在跳转...",
       "ssoFailure": "单点登录失败，请重试。",
       "or": "或",
+      "passwordLoginDisabled": "密码登录已禁用，请使用 {provider} 继续。",
+      "usePassword": "使用密码登录",
+      "passwordLoginDisallowed": "该账户已禁用密码登录，请使用单点登录。",
       "invalidCredentials": "电子邮件或密码无效",
       "failureNetwork": "无法连接服务器。请检查您的网络连接后重试。",
       "failureRateLimited": "登录尝试次数过多。请等待约 {duration} 后再试。",
@@ -1300,12 +2536,29 @@
       "expiredTitle": "没有需要关联的内容",
       "expiredDescription": "此请求已过期或已完成。请重新登录以重新开始。",
       "backToLogin": "返回登录"
+    },
+    "footer": {
+      "docs": "文档"
+    },
+    "panel": {
+      "title": "自托管错误监控。",
+      "subtitle": "兼容 Sentry SDK。你的基础设施，你的数据。"
+    },
+    "twoFactor": {
+      "title": "双重验证",
+      "subtitle": "输入身份验证器应用中的六位数验证码。",
+      "codeLabel": "验证码",
+      "codeRequired": "请输入应用中的验证码。",
+      "invalidCode": "验证码无效。如果已超过五分钟，请返回并重新登录。",
+      "recoveryHint": "设备丢失？请改为输入一个恢复码。",
+      "verify": "验证",
+      "verifying": "正在验证…",
+      "back": "返回"
     }
   },
   "invite": {
     "meta": {
-      "title": "接受邀请 | Rustrak",
-      "description": "接受邀请加入 Rustrak"
+      "title": "接受邀请 | Rustrak"
     },
     "form": {
       "title": "接受邀请",
@@ -1319,7 +2572,10 @@
       "accept": "接受并继续",
       "passwordRequired": "密码为必填项",
       "confirmRequired": "请确认您的密码",
-      "passwordsMismatch": "两次输入的密码不一致"
+      "passwordsMismatch": "两次输入的密码不一致",
+      "createdTitle": "账户已创建",
+      "createdUseSso": "此实例已禁用密码登录。请使用单点登录，并使用接收此邀请的电子邮件地址。",
+      "goToLogin": "前往登录"
     },
     "unavailable": {
       "brandStatement": "链接会过期",
@@ -1331,179 +2587,167 @@
     }
   },
   "projectPages": {
-    "projectNotFound": "未找到项目 | Rustrak",
     "projectTitle": "{project} | Rustrak",
-    "loadProjectFailed": "无法加载项目",
-    "loadIssueFailed": "无法加载问题",
-    "spanCount": "{count} 个跨度",
     "projectsList": {
       "meta": {
-        "title": "项目 | Rustrak",
-        "description": "管理您的 Rustrak 项目"
+        "title": "项目 | Rustrak"
       },
       "title": "项目",
       "subtitle": "管理您的错误跟踪项目",
       "newProject": "新建项目",
-      "loadFailed": "无法加载项目"
+      "search": "搜索项目",
+      "sort": {
+        "newest": "最新",
+        "recent": "最近活动",
+        "oldest": "最早",
+        "name": "名称"
+      },
+      "layout": {
+        "label": "布局",
+        "cards": "卡片",
+        "list": "列表"
+      },
+      "filters": {
+        "type": "类型",
+        "status": "状态",
+        "active": "活跃",
+        "inactive": "不活跃"
+      }
     },
     "newProject": {
       "meta": {
-        "title": "新建项目 | Rustrak",
-        "description": "创建新的 Rustrak 项目"
+        "title": "新建项目 | Rustrak"
       },
       "backToProjects": "返回项目列表",
       "title": "创建新项目",
       "subtitle": "选择您要监控的平台。完成后您将立即获得 DSN 和接入代码片段。"
     },
     "overview": {
-      "meta": {
-        "description": "{project} 概览"
-      },
-      "periodAll": "全部",
-      "errorVolume": "按严重程度统计的错误量",
-      "events": "事件数",
+      "errorVolume": "错误趋势",
       "newIssues": "新问题",
       "openIssues": "{count} 个未解决",
       "crashFreeSessions": "无崩溃会话",
       "sessionHealth": "会话健康",
-      "sessionHealthSubtitle": "健康与崩溃会话随时间的变化",
+      "sessionHealthSubtitle": "时间范围内的无崩溃会话",
       "latency": "延迟",
       "latencySubtitle": "按 p95 统计的最慢事务（全部时间）",
-      "topIssues": "热门问题",
-      "topIssuesSubtitle": "按事件总数统计的未解决问题（全部时间）",
-      "noIssuesYet": "暂无问题"
+      "noIssuesYet": "暂无问题",
+      "allEnvironments": "所有环境",
+      "compare": "对比",
+      "storedEvents": "已存储 {count} 个事件",
+      "kpisFailed": "无法加载关键指标",
+      "errors": "错误",
+      "crashes": "崩溃会话",
+      "sessionsCount": "{count} 个会话",
+      "noSessions": "暂无会话",
+      "noSessionsHint": "SDK 发送会话（自动会话跟踪）后将显示版本健康度。",
+      "crashFreeUsers": "无崩溃用户",
+      "activeReleases": "{count} 个版本",
+      "eventsInWindow": "此时间范围内 {count} 个事件",
+      "thisPeriod": "本期",
+      "previousPeriod": "上期",
+      "levelError": "错误",
+      "levelWarning": "警告",
+      "levelInfo": "信息",
+      "issues": "未解决问题",
+      "issuesDescription": "优先查看（全部时间）",
+      "issuesRecent": "最近",
+      "issuesNew": "新增",
+      "issuesFrequent": "事件最多",
+      "viewAllIssues": "查看所有问题",
+      "issueTrend": "事件趋势",
+      "sessions": "会话",
+      "errored": "出错",
+      "crashed": "崩溃",
+      "allReleases": "所有版本",
+      "noEnvironments": "暂无环境",
+      "noReleases": "暂无版本",
+      "periods": {
+        "1h": "最近 1 小时",
+        "6h": "最近 6 小时",
+        "24h": "最近 24 小时",
+        "7d": "最近 7 天",
+        "14d": "最近 14 天",
+        "30d": "最近 30 天",
+        "90d": "最近 90 天",
+        "all": "全部时间",
+        "allShort": "全部"
+      },
+      "environment": "环境",
+      "release": "版本"
     },
     "issues": {
-      "meta": {
-        "description": "{project} 的问题"
-      },
       "title": "问题",
-      "subtitle": "{project} 的未解决问题",
-      "loadFailed": "无法加载问题",
-      "loadLatestEventFailed": "无法加载最新事件"
+      "subtitle": "{project} 的错误，按原因分组"
     },
     "logs": {
       "meta": {
-        "title": "日志 | {project} | Rustrak",
-        "description": "{project} 的结构化日志"
+        "title": "日志 | {project} | Rustrak"
       },
       "title": "日志",
-      "subtitle": "{project} 的结构化日志，最新优先",
-      "loadFailed": "无法加载日志",
       "emptyTitle": "暂无日志",
       "emptyDescription": "使用您的 SDK 发送结构化日志（例如 <code>Sentry.logger.info(...)</code>），即可在此开始收集。"
     },
+    "metrics": {
+      "meta": {
+        "title": "指标 | {project} | Rustrak"
+      },
+      "title": "指标",
+      "emptyTitle": "还没有指标",
+      "emptyDescription": "从 SDK 发送计数器、仪表和分布（例如 <code>Sentry.metrics.count(\"jobs.processed\", 1)</code>），即可在这里看到。"
+    },
     "performance": {
       "meta": {
-        "title": "性能 | {project} | Rustrak",
-        "description": "{project} 的事务性能"
+        "title": "性能 | {project} | Rustrak"
       },
-      "title": "性能",
-      "subtitle": "{project} 的事务，按名称和操作分组",
-      "loadFailed": "无法加载事务",
-      "emptyTitle": "暂无事务",
-      "emptyDescription": "在 SDK 中配置 <code>tracesSampleRate</code> 以开始采集性能数据。",
-      "backLink": "性能"
+      "title": "性能"
     },
     "transaction": {
       "meta": {
         "title": "{name} | 性能 | Rustrak",
         "fallbackTitle": "事务 | Rustrak"
-      },
-      "loadFailed": "无法加载事务",
-      "unnamed": "（未命名事务）",
-      "spans": "跨度",
-      "noSpans": "此事务没有跨度。",
-      "tags": "标签",
-      "request": "请求",
-      "user": "用户"
+      }
     },
     "summary": {
       "meta": {
         "title": "{name} | 性能 | Rustrak",
         "fallbackName": "事务"
-      },
-      "metricCount": "次数",
-      "metricP50": "p50",
-      "metricP95": "p95",
-      "metricP99": "p99",
-      "metricFailureRate": "失败率",
-      "samples": "样本"
+      }
     },
     "releases": {
       "meta": {
-        "title": "版本 | {project} | Rustrak",
-        "description": "{project} 的版本健康"
+        "title": "版本 | {project} | Rustrak"
       },
-      "title": "版本",
-      "subtitle": "{project} 各版本的会话健康",
-      "loadFailed": "无法加载版本健康数据",
-      "emptyTitle": "暂无版本",
-      "emptyDescription": "在事件或会话中附带 <code>release</code> 属性，即可开始跟踪版本健康。"
+      "title": "版本"
     },
     "releaseDetail": {
       "meta": {
-        "title": "{release} | {project} | Rustrak",
-        "description": "{release} 的版本健康"
-      },
-      "loadFailed": "无法加载此版本",
-      "subtitle": "{project} 的版本健康",
-      "newIssues": "新问题",
-      "newIssuesEmpty": "此版本未引入新问题",
-      "loadNewIssuesFailed": "无法加载新问题"
+        "title": "{release} | {project} | Rustrak"
+      }
     },
     "agents": {
       "meta": {
-        "title": "智能体 | {project} | Rustrak",
-        "description": "{project} 的 AI 智能体监控"
+        "title": "智能体 | {project} | Rustrak"
       },
       "title": "智能体",
-      "subtitle": "{project} 的 AI 智能体运行、令牌与工具使用情况",
       "loadFailed": "无法加载智能体活动",
       "emptyTitle": "暂无智能体活动",
-      "emptyDescription": "使用遵循 OpenTelemetry GenAI 语义约定的 Sentry SDK 为您的 AI 智能体接入监控，即可开始采集智能体运行数据。",
-      "cardRuns": "智能体运行",
-      "cardRunsDescription": "每个时间间隔启动的运行",
-      "cardDuration": "耗时",
-      "cardDurationDescription": "智能体运行的平均耗时与 p95 耗时",
-      "cardModelsByCalls": "各模型的 LLM 调用次数",
-      "cardModelsByCallsDescription": "按调用次数排名靠前的模型",
-      "cardModelsByTokens": "各模型的令牌用量",
-      "cardModelsByTokensDescription": "按令牌用量排名靠前的模型",
-      "cardTools": "各工具的调用次数",
-      "cardToolsDescription": "按调用次数排名靠前的工具",
-      "cardTraces": "追踪",
-      "cardTracesDescription": "每个追踪一行，汇总其包含的所有 AI 跨度",
-      "cardModelsTable": "模型",
-      "cardModelsTableDescription": "每个模型的调用量、失败、耗时与 Token 构成。",
-      "cardToolsTable": "工具",
-      "cardToolsTableDescription": "每个工具的调用量与失败率。"
+      "emptyDescription": "使用遵循 OpenTelemetry GenAI 语义约定的 Sentry SDK 为您的 AI 智能体接入监控，即可开始采集智能体运行数据。"
     },
     "trace": {
       "meta": {
         "title": "{traceId} | 智能体 | Rustrak"
       },
       "loadFailed": "无法加载追踪",
-      "backLink": "智能体",
       "unnamed": "（未命名智能体）",
-      "tokens": "{count} 个令牌",
-      "toolCalls": "{count} 次工具调用",
       "spans": "跨度",
-      "llmCalls": "{count} 次 LLM 调用",
-      "errors": "{count} 个错误",
-      "spanDetail": "跨度详情",
       "selectSpan": "选择一个跨度以查看其提示词、响应和属性。",
       "spanUnavailable": "该跨度已不可用。"
     },
     "event": {
       "meta": {
-        "eventNotFound": "未找到事件 | Rustrak",
-        "description": "事件详情",
-        "issueNotFound": "未找到问题 | Rustrak",
         "noEvents": "无事件 | {issue} | Rustrak"
       },
-      "loadFailed": "无法加载事件",
-      "loadNavigationFailed": "无法加载此问题中的事件",
       "lastSeen": "最后出现",
       "firstSeen": "首次出现",
       "inRelease": "发布于 <rel>{release}</rel>",
@@ -1524,26 +2768,81 @@
       "sectionDetails": "事件详情",
       "sectionRawJson": "原始 JSON",
       "sectionTags": "标签",
+      "formatMarkdown": "Markdown",
       "formatPlainText": "纯文本",
       "formatJson": "JSON",
       "noEventsYet": "暂无事件",
-      "noEventsDescription": "此问题已创建，但尚未记录任何事件。一旦您的应用发送事件，它们就会显示在这里。"
+      "noEventsDescription": "此问题已创建，但尚未记录任何事件。一旦您的应用发送事件，它们就会显示在这里。",
+      "sectionFeedback": "反馈",
+      "sectionUserFeedback": "用户反馈",
+      "feedback": {
+        "from": "来自",
+        "anonymous": "匿名",
+        "email": "邮箱",
+        "page": "页面",
+        "viewError": "查看相关错误",
+        "errorNotFound": "该错误事件尚未到达，或已被删除。",
+        "showOlder": "显示更早的反馈（{count}）",
+        "showOlderFailed": "无法加载更早的反馈。"
+      },
+      "sectionAttachments": "附件",
+      "attachmentDownload": "下载",
+      "attachmentsFailed": "无法加载附件",
+      "userFeedbackFailed": "无法加载用户反馈",
+      "sectionReplay": "会话回放",
+      "sectionEvidence": "证据",
+      "evidence": {
+        "clicked_element": "被点击的元素",
+        "selector": "选择器路径",
+        "component_name": "React 组件"
+      }
+    },
+    "feedback": {
+      "title": "用户反馈",
+      "subtitle": "{project} 的用户告诉你的内容",
+      "mailbox": {
+        "inbox": "收件箱",
+        "resolved": "已解决",
+        "spam": "垃圾"
+      },
+      "empty": {
+        "title": "这里没有反馈",
+        "description": "通过 SDK 的反馈组件或 captureFeedback 发送的反馈会显示在这里"
+      },
+      "anonymous": "匿名",
+      "count": "{count} 条反馈",
+      "pageOf": "第 {page} 页，共 {total} 页",
+      "previousPage": "上一页",
+      "nextPage": "下一页",
+      "attachments": "{count} 个附件",
+      "linkedError": "关联的错误",
+      "noLinkedError": "未关联任何错误",
+      "viewError": "查看相关错误",
+      "page": "页面",
+      "received": "收到时间",
+      "openIssue": "作为问题打开",
+      "back": "返回列表",
+      "replay": "会话回放"
+    },
+    "spanCount": "{count} 个跨度",
+    "metricDetail": {
+      "meta": {
+        "title": "{name} | 指标 | Rustrak"
+      }
     }
   },
   "settings": {
-    "meta": {
-      "description": "管理您的 Rustrak 设置"
-    },
     "nav": {
       "groupProject": "项目",
       "groupSdkSetup": "SDK 接入",
       "general": "常规",
       "alerts": "告警",
       "members": "成员",
-      "clientKeys": "客户端密钥",
+      "clientKeys": "SDK",
       "apiTokens": "API 令牌",
       "integrations": "集成",
-      "team": "团队",
+      "mcp": "AI 助手",
+      "team": "成员",
       "storage": "存储",
       "account": "账户",
       "appearance": "外观",
@@ -1552,7 +2851,19 @@
       "projectSettingsTitle": "项目设置",
       "openSettingsMenu": "打开设置菜单",
       "settingsTitle": "设置",
-      "apiKeys": "API 密钥"
+      "github": "仓库",
+      "products": "产品",
+      "groupAccount": "账户",
+      "profile": "个人资料",
+      "preferences": "偏好设置",
+      "instance": "实例",
+      "data": "数据",
+      "roles": "角色",
+      "plugins": "插件",
+      "groupAccess": "访问",
+      "groupConnections": "连接",
+      "groupSystem": "系统",
+      "beta": "测试版"
     },
     "loadProjectFailed": "无法加载项目",
     "loadProjectsFailed": "无法加载项目",
@@ -1568,7 +2879,7 @@
       "meta": {
         "title": "客户端密钥 | Rustrak"
       },
-      "title": "客户端密钥（DSN）",
+      "title": "SDK",
       "subtitle": "将应用连接到该项目。"
     },
     "alerts": {
@@ -1580,72 +2891,135 @@
     "members": {
       "meta": {
         "title": "项目成员 | Rustrak"
-      },
-      "loadFailed": "无法加载项目成员"
+      }
     },
     "tokens": {
       "meta": {
-        "title": "API 令牌 | Rustrak",
-        "description": "管理您的 API 令牌"
+        "title": "API 令牌 | Rustrak"
       },
       "title": "API 令牌",
       "subtitle": "管理用于程序化访问的 API 令牌",
-      "loadFailed": "无法加载 API 令牌",
       "apiReference": "API 参考",
       "apiReferenceDescription": "所有端点、身份认证及请求示例的完整文档"
     },
     "team": {
       "meta": {
-        "title": "团队 | Rustrak",
-        "description": "管理您的团队成员和邀请"
+        "title": "团队 | Rustrak"
       },
-      "title": "团队",
+      "title": "成员",
       "subtitle": "管理您的团队成员和邀请",
-      "notAuthorizedDescription": "只有实例管理员可以管理团队。如需访问权限，请联系管理员。",
-      "loadFailed": "无法加载团队"
+      "notAuthorizedDescription": "你的访问权限不包含团队。请联系所有者申请。"
     },
     "integrations": {
       "meta": {
-        "title": "集成 | Rustrak",
-        "description": "将 Rustrak 与您的工具和服务集成"
+        "title": "集成 | Rustrak"
       },
       "title": "集成",
       "subtitle": "将 Rustrak 与您的工具和服务集成，以自动化工作流并及时掌握错误动态。",
-      "backToAlerts": "返回告警设置",
+      "backToAlerts": "返回告警",
       "backToProjects": "返回项目列表",
-      "loadFailed": "无法加载集成"
+      "loadFailed": "无法加载集成",
+      "githubLoadFailed": "无法加载 GitHub 连接",
+      "gitlabLoadFailed": "无法加载 GitLab 连接"
+    },
+    "mcp": {
+      "meta": {
+        "title": "AI 助手 | Rustrak"
+      },
+      "title": "AI 助手",
+      "subtitle": "让 Claude、ChatGPT 或 Cursor 读取并处理你的错误。",
+      "copy": "复制",
+      "copied": "已复制",
+      "copyLabel": "复制{label}",
+      "server": {
+        "title": "MCP 服务器",
+        "description": "在下方端点响应 AI 助手。默认关闭；关闭后所有助手会立即断开。",
+        "adminOnly": "你的访问权限不包含开启或关闭 MCP 服务器。",
+        "on": "已开启",
+        "off": "已关闭",
+        "toggleLabel": "开启或关闭 MCP 服务器",
+        "endpoint": "端点 URL",
+        "offNotice": "MCP 服务器已关闭：在管理员开启之前，任何助手都无法连接。",
+        "updateFailed": "无法更新 MCP 服务器"
+      },
+      "oauth": {
+        "title": "使用你的账户登录",
+        "recommended": "推荐",
+        "description": "助手会打开 Rustrak，你登录并批准即可。无需复制或轮换令牌。",
+        "clients": "适用于 claude.ai、ChatGPT、Claude Code、Cursor 和 VS Code。",
+        "step1": "复制上方的端点 URL。",
+        "step2": "将其作为 MCP 服务器或自定义连接器添加到你的助手中。",
+        "step3": "在提示时登录 Rustrak 并批准访问。",
+        "note": "它以你的权限执行操作。你可以随时在“已连接的助手”中断开它。",
+        "needsPublicUrl": "登录方式已关闭：请在服务器上将 DASHBOARD_URL 或 PUBLIC_URL 设置为助手访问它的地址（例如 https://rustrak.example.com）并重启。在此之前，请使用 API 令牌。"
+      },
+      "token": {
+        "title": "API 令牌",
+        "description": "将令牌放入客户端配置中。适用于无法登录的客户端、脚本和 CI。",
+        "clients": "适用于任何能发送 HTTP 请求头的 MCP 客户端。",
+        "step1": "在此创建令牌：",
+        "createToken": "API 令牌",
+        "step2": "将下方配置添加到你的客户端。",
+        "step3": "将 YOUR_TOKEN 替换为你创建的令牌（VS Code 会提示你输入并加密保存）。",
+        "note": "它以令牌所有者的权限执行操作。撤销令牌即可断开。"
+      },
+      "clients": {
+        "web": "claude.ai / ChatGPT",
+        "claudeCode": "Claude Code",
+        "json": "Cursor / 其他",
+        "webSteps": "在 claude.ai 中打开 Settings → Connectors → Add custom connector；在 ChatGPT 中添加自定义连接器。粘贴端点 URL 并保存：你会被带到这里登录并批准。",
+        "vscode": "VS Code"
+      },
+      "connected": {
+        "title": "已连接的助手",
+        "description": "你通过登录批准的助手。断开后其访问权限会立即失效。",
+        "empty": "你的账户尚未连接任何助手。",
+        "columns": {
+          "name": "助手",
+          "client": "发布者",
+          "since": "连接时间"
+        },
+        "revoke": "断开",
+        "revokeLabel": "断开 {name}",
+        "revokeFailed": "无法断开该助手",
+        "revoked": "已断开 {name}",
+        "loadFailed": "无法加载已连接的助手"
+      },
+      "page": {
+        "offTitle": "MCP 服务器已关闭",
+        "offAdmin": "开启后即可连接助手。",
+        "offMember": "请让管理员开启。",
+        "enable": "开启",
+        "connect": "连接助手",
+        "webHint": "添加自定义连接器并粘贴上面的 URL。你登录 Rustrak 并批准即可。",
+        "tokenHint": "此服务器未设置 DASHBOARD_URL 或 PUBLIC_URL，助手需使用 API 令牌连接。",
+        "help": "工作原理",
+        "helpTitle": "两种连接方式",
+        "helpIntro": "两种方式可同时使用：选择你的助手支持的那一种。",
+        "oauthName": "登录",
+        "tokenName": "API 令牌",
+        "oauth1": "claude.ai、ChatGPT、Claude Code、Cursor、VS Code",
+        "oauth2": "登录 Rustrak 并批准",
+        "oauth3": "无需复制或续期",
+        "token1": "脚本、CI 及无法登录的客户端",
+        "token2": "在客户端中粘贴令牌",
+        "token3": "吊销令牌即断开连接",
+        "publicUrl": "登录需要 DASHBOARD_URL 或 PUBLIC_URL：访问此服务器的地址。",
+        "tokenSetup": "使用令牌配置"
+      }
     },
     "storage": {
       "meta": {
-        "title": "存储 | Rustrak",
-        "description": "存储用量与数据保留"
+        "title": "存储 | Rustrak"
       },
       "title": "存储",
-      "subtitle": "查看 Rustrak 存储了哪些数据，并通过清理旧数据释放空间",
-      "notAuthorizedDescription": "只有实例管理员可以查看存储用量并执行清理。如需访问权限，请联系管理员。",
-      "loadSummaryFailed": "无法读取存储用量",
-      "dbSize": "数据库大小",
-      "eventsCount": "{count} 个事件",
-      "transactions": "事务",
-      "spansCount": "{count} 个跨度",
-      "spans": "跨度",
-      "spansSub": "来自事务的索引",
-      "logs": "日志",
-      "logsSub": "结构化日志记录",
-      "sourceMaps": "源映射",
-      "sourceMapsFiles": "{count} 个文件",
-      "loadBreakdownFailed": "无法读取各项目明细",
-      "byProject": "按项目",
-      "byProjectDescription": "各项目持有数据的数量与估算体积",
-      "noProjects": "暂无项目。",
-      "project": "项目",
-      "events": "事件数",
-      "estSize": "估算大小"
+      "subtitle": "Rustrak 保存了哪些数据以及保存多久",
+      "notAuthorizedDescription": "你的访问权限不包含存储。请联系所有者申请。",
+      "loadFailed": "无法读取存储信息"
     },
     "account": {
       "meta": {
-        "title": "账户 | Rustrak",
-        "description": "管理您的账户设置"
+        "title": "账户 | Rustrak"
       },
       "title": "账户",
       "subtitle": "管理您的账户信息",
@@ -1669,13 +3043,48 @@
         "changed": "密码已更改",
         "change": "更改密码",
         "dialogDescription": "输入当前密码，然后输入两次新密码。",
-        "cancel": "取消"
+        "cancel": "取消",
+        "incorrect": "当前密码不正确。"
+      },
+      "ssoOnly": {
+        "title": "登录",
+        "description": "登录由你的身份提供商处理，包括它要求的第二重验证。"
+      },
+      "twoFactor": {
+        "title": "双重验证",
+        "description": "已关闭。登录时要求输入身份验证器应用的验证码。",
+        "since": "自 {date} 起开启 · 剩余 {count} 个恢复码",
+        "enable": "开启双重验证",
+        "passwordDescription": "请确认密码以继续。",
+        "continue": "继续",
+        "scanTitle": "扫描二维码",
+        "scanDescription": "使用身份验证器应用（1Password、Google Authenticator、Authy 等）扫描，然后输入显示的验证码。",
+        "qrLabel": "身份验证器应用的二维码",
+        "manualEntry": "无法扫描？请改为输入此密钥：",
+        "copySecret": "复制密钥",
+        "copied": "已复制",
+        "codeLabel": "应用中的验证码",
+        "codeInvalid": "请输入应用中的六位数字。",
+        "codeIncorrect": "验证码不正确，请输入当前的验证码。",
+        "verify": "验证并开启",
+        "enabled": "双重验证已开启",
+        "recoveryCodesTitle": "保存恢复码",
+        "recoveryCodesDescription": "设备丢失时，每个恢复码可登录一次。请妥善保存，它们不会再次显示。",
+        "copy": "复制",
+        "download": "下载",
+        "done": "完成",
+        "regenerate": "恢复码",
+        "regenerateDescription": "当前的恢复码将失效。请确认密码以继续。",
+        "disable": "关闭",
+        "disableDescription": "之后仅凭密码即可登录。请确认密码以继续。",
+        "disabled": "双重验证已关闭",
+        "loadFailed": "无法加载双重验证状态。",
+        "disableTitle": "关闭双重验证？"
       }
     },
     "appearance": {
       "meta": {
-        "title": "外观 | Rustrak",
-        "description": "自定义 Rustrak 的外观"
+        "title": "外观 | Rustrak"
       },
       "title": "外观",
       "subtitle": "自定义 Rustrak 在此设备上的外观",
@@ -1684,8 +3093,7 @@
     },
     "about": {
       "meta": {
-        "title": "关于 | Rustrak",
-        "description": "关于 Rustrak 错误跟踪系统"
+        "title": "关于 | Rustrak"
       },
       "title": "关于",
       "subtitle": "有关您的 Rustrak 安装的信息",
@@ -1700,208 +3108,1241 @@
       "githubRepository": "GitHub 仓库",
       "reportAnIssue": "报告问题",
       "sentryDocs": "Sentry SDK 文档"
+    },
+    "products": {
+      "title": "产品",
+      "subtitle": "此项目保存哪些数据，以及侧边栏中的显示顺序。",
+      "note": "关闭某个产品会将其从侧边栏移除，并在数据到达时停止保存：SDK 仍会发送，Rustrak 会丢弃。已保存的数据会保留，重新开启后会再次显示。",
+      "alwaysOn": "始终开启",
+      "saved": "已保存",
+      "saveFailed": "无法保存产品设置",
+      "drag": "拖动以重新排序 {name}",
+      "moveUp": "上移 {name}",
+      "moveDown": "下移 {name}",
+      "items": {
+        "issues": "错误和异常，归并为问题。",
+        "feedback": "用户通过反馈组件发送的内容。",
+        "releases": "基于会话的版本健康度。",
+        "performance": "事务和 span。",
+        "logs": "来自 SDK 的结构化日志。",
+        "metrics": "来自 SDK 的计数器、仪表和分布。",
+        "crons": "定时任务的签到。",
+        "replays": "会话回放：用户在浏览器中看到和做的事。",
+        "agents": "AI 代理追踪：性能数据中的 gen_ai span。"
+      }
+    },
+    "profile": {
+      "title": "个人资料",
+      "subtitle": "你在此实例中的身份，以及登录方式。"
+    },
+    "preferences": {
+      "title": "偏好设置",
+      "subtitle": "Rustrak 如何向你展示：语言、时区和主题。",
+      "display": "显示",
+      "theme": "主题",
+      "themeDescription": "浅色、深色或跟随系统。"
+    },
+    "instance": {
+      "title": "实例",
+      "subtitle": "此 Rustrak 运行的版本及其限制。",
+      "version": "版本",
+      "limits": "接收限制",
+      "limitsDescription": "服务器对每个项目的限制。项目只能在其数据设置中设置更低的限制。",
+      "unlimited": "无限制"
+    },
+    "data": {
+      "title": "数据",
+      "subtitle": "此项目保存哪些数据，以及接收多少。"
+    },
+    "projectNotAuthorizedDescription": "你的访问权限不包含此项目部分。请联系所有者申请。",
+    "workspaceNotAuthorizedDescription": "你的访问权限不包含此部分。请联系所有者申请。",
+    "plugins": {
+      "meta": {
+        "title": "插件 | Rustrak"
+      },
+      "title": "插件",
+      "subtitle": "打造属于你的 Rustrak，一键安装你需要的功能。",
+      "install": "从文件安装",
+      "installing": "正在安装…",
+      "installed": "已安装 {name} {version}",
+      "installFailed": "无法安装该插件",
+      "configureFailed": "无法更新该插件",
+      "empty": "尚未安装插件",
+      "emptyHint": "从 .rtp 文件安装一个插件，为 Rustrak 添加页面、组件和功能。",
+      "active": "已启用",
+      "inactive": "未启用",
+      "versionBy": "{version} · 作者 {author}",
+      "failed": "插件 {plugin} 无法显示此部分。",
+      "pageMissing": "此插件页面不存在",
+      "listFailed": "无法加载插件",
+      "pageMissingHint": "该插件未安装、未在此项目中启用，或在此处没有页面。",
+      "detail": {
+        "projects": "项目",
+        "projectsHint": "在每个项目中启用它，并打开某个项目进行配置：安装指南和该项目自己的设置值。",
+        "allProjects": "所有项目",
+        "allProjectsHint": "所有项目，包括以后创建的项目。",
+        "runIn": "在 {project} 中运行",
+        "configuration": "配置",
+        "nothingToConfigure": "此插件没有可配置的内容",
+        "access": "访问权限",
+        "accessHint": "插件在此服务器上可以执行的操作。",
+        "database": "独立数据库",
+        "permissions": "新增的权限",
+        "network": "可访问",
+        "networkSetting": "{setting} 中的主机",
+        "events": "接收事件",
+        "core": "对 Rustrak 数据的操作",
+        "integrations": "通过集成发送",
+        "none": "无",
+        "yes": "是",
+        "about": "关于",
+        "danger": "危险区域",
+        "uninstall": "卸载",
+        "uninstallPurge": "卸载并删除数据",
+        "uninstallHint": "卸载后会保留其数据以便重新安装，除非同时删除数据。",
+        "uninstallTitle": "卸载 {name}？",
+        "keepConfirm": "其页面和路由会立即停止。数据会被保留，重新安装后恢复。",
+        "purgeConfirm": "其页面、路由和所有数据都将被删除，且无法撤销。",
+        "cancel": "取消",
+        "uninstalled": "已卸载 {name}",
+        "uninstallFailed": "无法卸载该插件",
+        "runs": "运行中",
+        "off": "已关闭",
+        "defaults": "默认值",
+        "defaultsHint": "适用于整个实例。上方各项目自己的设置优先。",
+        "project": "项目",
+        "status": "状态",
+        "active": "启用",
+        "details": "详情",
+        "version": "版本",
+        "author": "作者",
+        "source": "来源",
+        "verified": "已验证",
+        "unverified": "未验证",
+        "runsIn": "运行于",
+        "everyProject": "所有项目",
+        "someProjects": "{total} 个项目中的 {count} 个",
+        "pages": "页面",
+        "widgets": "小组件",
+        "repository": "仓库",
+        "openSetup": "安装与设置",
+        "direct": "直接发送通过"
+      },
+      "form": {
+        "save": "保存",
+        "saved": "设置已保存",
+        "saveFailed": "无法保存设置",
+        "secretSet": "已设置，输入以替换",
+        "secretNotSet": "未设置",
+        "missing": "请先设置 {fields}，插件才能运行。",
+        "reset": "重置",
+        "loadFailed": "无法读取插件设置"
+      },
+      "verified": "✓ 已由注册表验证",
+      "notVerified": "未验证：手动上传",
+      "registryUnavailable": "插件注册表不可用",
+      "update": "{from} → {to}",
+      "updateButton": "更新",
+      "installButton": "安装",
+      "setup": {
+        "title": "{project} 中的 {plugin}",
+        "where": "在此项目中",
+        "runs": "在此运行",
+        "runsHint": "它的页面、小组件和路由只存在于它运行的项目中。",
+        "everywhere": "已在所有项目中启用：请在插件设置中更改。",
+        "install": "安装",
+        "installHint": "此项目让插件工作所需的内容。",
+        "settings": "项目设置",
+        "settingsHint": "此项目自己的值：优先于实例的默认值。",
+        "offHint": "在此项目中启用它以进行配置。"
+      },
+      "registryLoadFailed": "无法读取插件注册表",
+      "search": "搜索插件",
+      "noMatch": "没有匹配的插件",
+      "notInstalled": "未安装",
+      "updateAvailable": "有可用更新",
+      "readmeFailed": "无法读取此插件的 README",
+      "openSettings": "设置",
+      "filter": {
+        "label": "显示",
+        "all": "全部",
+        "installed": "已安装",
+        "available": "可安装",
+        "updates": "更新"
+      },
+      "local": {
+        "title": "从文件安装插件？",
+        "description": "从文件安装的插件未经验证：Rustrak 无法确认其作者，也无法确认它是否被修改过。它的服务端代码在沙箱中运行，但请只安装你信任的插件。",
+        "confirm": "选择文件"
+      },
+      "approve": {
+        "title": "批准此版本的请求?",
+        "description": "此版本请求的比已安装版本更多:",
+        "confirm": "批准并安装",
+        "host": "调用 {host}",
+        "mcpTool": "公开 MCP 工具 {tool}",
+        "hostSetting": "调用其设置 {setting} 中的主机",
+        "event": "接收 {event} 事件",
+        "integration": "通过 {integration} 发送",
+        "direct": "通过你共享给它的 {integration} 集成发送到它选择的地方"
+      },
+      "core": {
+        "issuesRead": "读取问题",
+        "issuesUpdate": "更改问题"
+      },
+      "integrations": {
+        "slack": "Slack",
+        "email": "邮件",
+        "webhook": "Webhook",
+        "customWebhook": "自定义 Webhook",
+        "github": "GitHub",
+        "gitlab": "GitLab"
+      },
+      "direct": {
+        "title": "直接发送所用的集成",
+        "hint": "此插件自行选择每条消息的去向。它只通过你在此开启的集成发送，且永远看不到其凭据。",
+        "none": "暂无它所用类型的集成",
+        "failed": "无法更改该集成"
+      }
+    },
+    "replayIssues": {
+      "title": "回放问题",
+      "note": "在会话回放中发现并单独创建问题的情况。",
+      "rageClicks": "狂点",
+      "rageClicksNote": "有人在同一个链接或按钮上点击了五次或更多次，但没有任何反应。",
+      "hydrationErrors": "水合错误",
+      "hydrationErrorsNote": "React 发现服务器渲染的 HTML 与页面不一致。",
+      "saveFailed": "无法保存回放问题设置"
     }
   },
-  "projectApiKeys": {
+  "github": {
+    "section": {
+      "title": "开发",
+      "description": "代码仓库、提交和问题跟踪工具，与你的错误关联。"
+    },
+    "save": "保存",
+    "cancel": "取消",
+    "connection": {
+      "description": "来自代码仓库的 Issue、提交和代码负责人",
+      "intro": "Rustrak 会为此服务器创建一个私有 GitHub App。GitHub 会请你确认，然后由你选择它能访问的仓库。",
+      "organizationLabel": "你的仓库在哪里？个人账户请留空，组织请填写组织名称。GitHub 只允许将应用安装在那里。",
+      "organizationPlaceholder": "组织（可选）",
+      "connect": "连接 GitHub",
+      "connectFailed": "无法开始 GitHub 设置",
+      "app": "应用",
+      "accounts": "已安装于",
+      "suspended": "已暂停",
+      "install": "选择仓库",
+      "webhooks": "Webhooks",
+      "lastWebhook": "最近接收于 {when}",
+      "noWebhook": "尚未收到",
+      "unreachable": "GitHub 无法访问 {url}，因此关闭、评论和提交不会同步过来。请将 PUBLIC_URL 设置为 GitHub 可以访问的地址。",
+      "disconnect": "断开 GitHub",
+      "disconnectTitle": "断开 GitHub？",
+      "disconnectDescription": "Rustrak 将忘记该应用及每个项目的仓库。已关联的 Issue 保留其链接。如不再需要，也请在 GitHub 上删除该应用。",
+      "disconnectFailed": "无法断开 GitHub",
+      "notInstalled": "未安装"
+    },
+    "repository": {
+      "metaTitle": "GitHub",
+      "subtitle": "将此项目关联到仓库，即可从堆栈跟踪打开代码、找到导致问题的提交并同步 Issue。",
+      "unavailable": "此项目无法使用 {provider}",
+      "disconnected": "请先在集成设置中连接 {provider}，再选择仓库。",
+      "goToIntegrations": "打开集成",
+      "section": "仓库",
+      "repository": "仓库",
+      "repositoryDescription": "此项目代码所在的位置。",
+      "noRepositories": "没有与该应用共享的仓库",
+      "choose": "选择仓库",
+      "openOnGitHub": "在 {provider} 上打开 · {branch}",
+      "stackTraces": "堆栈跟踪",
+      "mappings": "路径映射",
+      "mappingsDescription": "将堆栈跟踪中的路径转换为仓库中的文件，例如 /app/ → src/。未设置时，Rustrak 会根据路径推断。",
+      "stackRoot": "堆栈跟踪中的路径",
+      "sourceRoot": "仓库中的路径",
+      "addMapping": "添加映射",
+      "removeMapping": "移除映射",
+      "issues": "Issue",
+      "autoCreate": "自动创建 {provider} issue",
+      "autoCreateDescription": "通过下方筛选条件的新错误会创建一个 {provider} issue，每个问题一次。",
+      "fixes": "通过提交解决",
+      "fixesDescription": "默认分支上包含此内容的提交会解决该 Issue。",
+      "codeowners": "代码负责人",
+      "codeownersDescription": "从仓库的 CODEOWNERS 文件读取，并显示在每个 Issue 上。",
+      "codeownersSync": "同步",
+      "codeownersStatus": "{count} 条规则 · {when}",
+      "codeownersNever": "尚未同步",
+      "codeownersFailed": "无法同步 CODEOWNERS",
+      "danger": "危险区域",
+      "disconnect": "断开仓库",
+      "disconnectDescription": "停止将此项目的 Issue 关联到 {provider}。现有链接将保留。",
+      "saveFailed": "无法保存仓库",
+      "autoCreateFilters": "哪些错误",
+      "autoCreateFiltersDescription": "没有筛选条件时，每个新问题都会创建一个。“最少事件数”会等到问题发生这么多次。"
+    },
+    "issue": {
+      "menu": "{provider} 操作",
+      "open": "打开",
+      "closed": "已关闭",
+      "create": "创建 {provider} Issue",
+      "link": "关联现有 Issue…",
+      "unlink": "取消关联 #{number}",
+      "createFailed": "无法创建 {provider} Issue",
+      "linkFailed": "无法关联 {provider} Issue",
+      "unlinkFailed": "无法取消关联 {provider} Issue",
+      "linkTitle": "关联 {provider} Issue",
+      "linkDescription": "粘贴 {provider} Issue 的 URL，或输入前面加 # 的编号（例如 #42），用于此项目仓库中的 Issue。",
+      "linkSubmit": "关联",
+      "createTitle": "创建 {provider} issue",
+      "createDescription": "基于最新事件和 {provider} 模板生成，创建前可以修改任何内容。",
+      "titleField": "标题",
+      "bodyField": "描述",
+      "labelsField": "标签，用逗号分隔",
+      "createSubmit": "创建 issue",
+      "assigneeField": "负责人（{provider} 用户名）"
+    },
+    "code": {
+      "connect": "将此项目连接到 {provider}",
+      "title": "代码",
+      "suspect": "可疑提交",
+      "owners": "负责人"
+    },
+    "account": {
+      "title": "{provider} 用户名",
+      "description": "在 Rustrak 中分配给你的 Issue，其关联的 {provider} Issue 也会分配给你，反之亦然。",
+      "saved": "已保存 {provider} 用户名",
+      "saveFailed": "无法保存你的 {provider} 用户名"
+    },
+    "setup": {
+      "title": "设置 GitHub",
+      "createTitle": "创建 GitHub App",
+      "createDescription": "GitHub 会在创建前向你展示该应用，它只属于你的账户或组织。",
+      "created": "已创建为 {slug}",
+      "organization": "组织",
+      "organizationHint": "留空则使用个人账户。应用只能安装在创建它的地方。",
+      "installTitle": "选择仓库",
+      "installDescription": "安装应用并选择 Rustrak 可以读取的仓库。",
+      "linkTitle": "将每个项目关联到其仓库",
+      "linkDescription": "在每个项目的设置中，GitHub 下。",
+      "featuresTitle": "带来的功能",
+      "active": "已启用",
+      "you": "你",
+      "features": {
+        "code": "堆栈中的代码",
+        "codeDescription": "在运行它的提交中打开出错的那一行。",
+        "commits": "可疑提交",
+        "commitsDescription": "问题上显示最可能导致错误的提交。",
+        "issues": "GitHub Issues",
+        "issuesDescription": "创建或关联 Issue，并通过提交解决错误。",
+        "owners": "代码所有者",
+        "ownersDescription": "根据 CODEOWNERS 显示出错代码的负责人。"
+      }
+    },
+    "template": {
+      "section": "{provider} issue 模板",
+      "instanceDescription": "Rustrak 在所有项目中打开的每个 {provider} issue 的开头内容。项目可以在此之上添加自己的模板。",
+      "projectDescription": "叠加在实例模板之上：这里的标签会与实例标签合并，这里设置的标题前缀或页脚会替换实例的设置。",
+      "labels": "标签",
+      "labelsDescription": "用逗号分隔。尚不存在的标签会由 {provider} 创建。",
+      "titlePrefix": "标题前缀",
+      "titlePrefixDescription": "放在 issue 标题之前。",
+      "bodyFooter": "描述页脚",
+      "bodyFooterDescription": "追加到描述末尾的 Markdown，例如要提及的人。",
+      "saveFailed": "无法保存模板"
+    }
+  },
+  "conditions": {
+    "minLevel": "级别",
+    "anyLevel": "任意级别",
+    "levelOrAbove": "{level} 及以上",
+    "minEvents": "最少事件数",
+    "environments": "环境",
+    "description": "用逗号分隔。留空表示所有环境。"
+  },
+  "crons": {
     "meta": {
-      "title": "API 密钥"
+      "listTitle": "Crons | {project} | Rustrak",
+      "newTitle": "新建监控 | {project} | Rustrak",
+      "editTitle": "编辑 {monitor} | Crons | Rustrak",
+      "detailTitle": "{monitor} | Crons | Rustrak"
     },
-    "loadFailed": "无法加载 API 密钥",
-    "title": "API 密钥",
-    "subtitle": "允许脚本和服务通过 /api/v1 读写此项目数据的密钥。",
-    "create": {
-      "trigger": "新建 API 密钥",
-      "createdTitle": "API 密钥已创建",
-      "createdDescription": "请立即复制您的密钥。您也可以稍后从列表中获取。",
-      "copyKeyLabel": "复制新密钥",
-      "copyAgainHint": "您可以随时从密钥列表中再次复制此密钥。",
-      "done": "完成",
-      "title": "创建 API 密钥",
-      "description": "创建一个仅限此项目使用的新密钥，用于 /api/v1 接口。",
-      "descriptionLabel": "描述（可选）",
-      "descriptionPlaceholder": "例如：CI/CD 流水线",
-      "charCount": "{count}/{max} 个字符",
-      "descriptionTooLong": "描述最多 {max} 个字符",
-      "cancel": "取消",
-      "creating": "正在创建...",
-      "submit": "创建密钥"
-    },
-    "copyKeyLabel": "复制密钥 {label}",
-    "deleteKeyLabel": "删除密钥 {label}",
+    "title": "Crons",
+    "newMonitor": "新建监控",
+    "loadMonitorFailed": "无法加载此监控",
     "never": "从未",
-    "neverUsed": "从未使用",
-    "createdOn": "创建于 {date}",
-    "usedOn": "使用于 {time}",
     "columns": {
-      "key": "密钥",
-      "description": "描述",
-      "created": "创建时间",
-      "lastUsed": "最后使用"
-    },
-    "actionsLabel": "操作",
-    "toasts": {
-      "createFailed": "创建密钥失败",
-      "created": "密钥已创建",
-      "createdHint": "请立即复制您的密钥。",
-      "deleted": "密钥已删除",
-      "deleteFailed": "删除密钥失败",
-      "getFailed": "获取密钥失败",
-      "copied": "密钥已复制到剪贴板",
-      "copyTitle": "复制密钥"
-    },
-    "empty": {
-      "title": "暂无 API 密钥",
-      "createFirst": "创建您的第一个密钥"
-    },
-    "list": {
-      "title": "项目 API 密钥",
-      "description": "密钥用于验证 /api/v1 接口，仅限此项目使用"
-    },
-    "deleteDialog": {
-      "title": "撤销密钥？",
-      "description": "这将永久撤销此密钥。任何使用该密钥的脚本或服务将立即失去访问权限。此操作无法撤销。",
-      "cancel": "取消",
-      "deleting": "正在撤销...",
-      "confirm": "撤销"
-    }
-  },
-  "uptimeMonitors": {
-    "meta": {
-      "title": "可用性监控"
-    },
-    "loadFailed": "无法加载可用性监控",
-    "title": "可用性监控",
-    "subtitle": "主动的 HTTP/TCP 检测，用于监控此项目的端点是否可访问。",
-    "disabled": "已禁用",
-    "empty": {
-      "title": "暂无监控项",
-      "createFirst": "创建您的第一个监控项"
-    },
-    "list": {
-      "title": "监控项",
-      "description": "每个监控项按自己的时间间隔进行检测，并在状态变化时发出告警"
-    },
-    "create": {
-      "trigger": "新建监控项"
-    },
-    "columns": {
-      "name": "名称",
-      "url": "URL",
-      "state": "状态",
-      "interval": "间隔"
-    },
-    "actionsLabel": "操作",
-    "checkNowLabel": "立即检查 {name}",
-    "editLabel": "编辑 {name}",
-    "deleteLabel": "删除 {name}",
-    "state": {
-      "loading": "加载中",
-      "pending": "待定",
-      "up": "正常",
-      "down": "故障",
-      "pending_up": "恢复中",
-      "pending_down": "异常中"
-    },
-    "form": {
-      "createTitle": "创建可用性监控",
-      "editTitle": "编辑可用性监控",
-      "description": "按设定的时间间隔检测一个 URL，并在状态变化时发出告警。",
-      "name": "名称",
-      "namePlaceholder": "例如：生产环境健康检查",
-      "checkType": "检测类型",
-      "checkTypeHttp": "HTTP",
-      "checkTypeTcp": "TCP",
-      "url": "URL",
-      "intervalSecs": "间隔（秒）",
-      "timeoutSecs": "超时（秒）",
-      "failThreshold": "失败阈值",
-      "recoveryThreshold": "恢复阈值",
-      "expectedStatus": "期望状态码（可选）",
-      "expectedStatusPlaceholder": "例如：200",
-      "repeatIntervalSecs": "重复告警间隔（秒）",
-      "enabled": "已启用",
-      "enabledDescription": "已禁用的监控项不会按计划进行检测。",
-      "cancel": "取消",
-      "saving": "正在保存...",
-      "save": "保存更改",
-      "submit": "创建监控项"
-    },
-    "deleteDialog": {
-      "title": "删除监控项？",
-      "description": "这将永久删除“{name}”及其检测历史记录。此操作无法撤销。",
-      "cancel": "取消",
-      "deleting": "正在删除...",
-      "confirm": "删除"
-    },
-    "toasts": {
-      "created": "监控项已创建",
-      "updated": "监控项已更新",
-      "deleted": "监控项已删除",
-      "deleteFailed": "删除监控项失败",
-      "checkFailed": "执行检查失败",
-      "checkOk": "检查成功（{ms}ms）",
-      "checkFailedResult": "检查失败"
-    }
-  },
-  "cronMonitors": {
-    "meta": {
-      "title": "定时任务监控"
-    },
-    "loadFailed": "无法加载定时任务监控",
-    "title": "定时任务监控",
-    "subtitle": "计划任务心跳（Sentry Crons）。SDK 首次签入时会自动创建监控项。",
-    "empty": {
-      "title": "暂无定时任务监控项",
-      "description": "当您的应用首次为其发送签入时，监控项会自动出现在此处。"
-    },
-    "card": {
-      "checkIns": "签入记录",
-      "channels": "通知渠道",
+      "monitor": "监控",
       "schedule": "计划",
-      "margin": "宽限期",
-      "marginMinutes": "{minutes} 分钟",
-      "lastCheckIn": "上次签入",
-      "never": "从未",
-      "nextExpected": "下次预期"
+      "lastCheckIn": "上次签到",
+      "nextCheckIn": "下次预期"
     },
-    "schedule": {
-      "unknown": "未知",
-      "interval": "每 {value} {unit}"
+    "health": {
+      "failing": "失败中",
+      "ok": "正常",
+      "waiting": "等待首次签到",
+      "muted": "已静音"
     },
     "status": {
-      "active": "活动",
+      "ok": "成功",
+      "error": "失败",
+      "in_progress": "进行中",
+      "missed": "错过",
+      "timeout": "超时",
+      "unknown": "未知"
+    },
+    "environmentStatus": {
       "ok": "正常",
-      "error": "错误",
-      "missed": "已错过",
-      "timeout": "已超时",
-      "disabled": "已禁用"
+      "error": "事件进行中",
+      "active": "等待一次成功运行"
     },
-    "channels": {
-      "title": "告警渠道",
-      "description": "选择当“{slug}”错过签入或超时时要通知的渠道。",
-      "noIntegrations": "尚未配置任何告警集成。请先在“告警”中添加一个。",
+    "timeline": {
+      "noRuns": "无运行",
+      "avg": "平均 {duration}",
+      "now": "现在"
+    },
+    "empty": {
+      "title": "监控你的定时任务",
+      "description": "当 cron 任务没有按时运行、失败或运行时间过长时，Rustrak 会通知你。在任务中添加签到：首次运行时会自动创建监控。",
+      "upsertNote": "此示例每小时向 my-job 监控签到，并在首次运行时创建它。请将 slug 和计划替换为你的任务的。",
+      "orManual": "想手动设置？",
+      "manual": "创建监控",
+      "steps": {
+        "checkIn": {
+          "title": "添加签到",
+          "description": "将代码片段粘贴到你的任务中，DSN 已自动填好。"
+        },
+        "run": {
+          "title": "运行任务",
+          "description": "首次签到时会按其发送的计划自动创建监控。"
+        },
+        "alert": {
+          "title": "接收通知",
+          "description": "当任务错过运行、失败或耗时过长时，Rustrak 会通知你。"
+        }
+      }
+    },
+    "setup": {
+      "copy": "复制",
+      "copied": "已复制"
+    },
+    "guides": {
+      "curl": "cURL",
+      "cli": "Sentry CLI",
+      "python": "Python",
+      "node": "Node.js",
+      "laravel": "Laravel"
+    },
+    "detail": {
+      "environments": "环境",
+      "checkIns": "签到",
+      "instrument": "为你的任务接入签到",
+      "noCheckIns": "暂无签到",
+      "waitingTitle": "等待首次签到",
+      "waitingDescription": "只有在任务至少签到一次之后，才能检测到错过的运行。请将以下任一代码添加到你的任务中：",
+      "mutedBanner": "此监控已静音：失败仍会被记录，但不会创建问题，也不会发送告警。",
+      "config": "配置",
+      "schedule": "计划",
+      "rawSchedule": "表达式",
+      "timezone": "时区",
+      "margin": "宽限时间",
+      "maxRuntime": "最长运行时间",
+      "failureThreshold": "创建问题的条件",
+      "recoveryThreshold": "解决问题的条件",
+      "slug": "Slug",
+      "lastCheckIn": "上次签到",
+      "nextCheckIn": "下次预期",
+      "minutes": "{count, plural, other {# 分钟}}",
+      "failures": "{count, plural, other {连续 # 次签到失败}}",
+      "successes": "{count, plural, other {连续 # 次签到成功}}",
+      "took": "耗时 {duration}",
+      "late": "已延迟",
+      "successRate": "成功率",
+      "inWindow": "此时间范围内的运行",
+      "avgDuration": "平均耗时",
+      "ofMax": "最长运行时间 {duration}",
+      "duration": "耗时",
+      "durationHint": "各环境运行的平均耗时",
+      "created": "创建于",
+      "timeline": "时间线",
+      "timelineHint": "每个刻度是该时段内最差的一次运行，所有环境共用同一时间轴",
+      "checkInsHint": "所有运行，最新在前",
+      "instrumentHint": "在任务中使用以下任一方式签到"
+    },
+    "checkInColumns": {
+      "status": "状态",
+      "environment": "环境",
+      "started": "开始时间",
+      "duration": "耗时",
+      "expected": "预期时间"
+    },
+    "actions": {
+      "edit": "编辑",
+      "more": "更多操作",
+      "mute": "静音",
+      "unmute": "取消静音",
+      "muted": "监控已静音",
+      "unmuted": "监控已取消静音",
+      "updateFailed": "无法更新监控",
+      "delete": "删除",
+      "deleteTitle": "删除 {monitor}？",
+      "deleteDescription": "其签到会一并删除；它创建的问题会保留。若任务继续带着计划签到，会重新创建该监控。",
       "cancel": "取消",
-      "saving": "正在保存...",
-      "save": "保存",
-      "loadFailed": "无法加载当前渠道",
-      "saveFailed": "无法保存渠道",
-      "saved": "渠道已更新"
+      "confirmDelete": "删除监控",
+      "deleted": "监控已删除",
+      "deleteFailed": "无法删除监控"
     },
-    "checkIns": {
-      "title": "签入历史",
-      "description": "“{slug}”的最近执行记录，最新在前。",
-      "empty": "尚无签入记录。",
-      "columns": {
-        "status": "状态",
-        "duration": "耗时",
-        "environment": "环境",
-        "timestamp": "时间"
-      },
-      "durationSeconds": "{seconds}秒",
-      "prev": "上一页",
-      "next": "下一页",
-      "page": "第 {page} 页",
-      "loadFailed": "无法加载签入记录"
+    "form": {
+      "newTitle": "新建监控",
+      "newDescription": "告诉 Rustrak 你的任务应在何时运行，以及多晚或多久算异常。",
+      "editTitle": "编辑 {monitor}",
+      "editDescription": "新的计划将从下一次签到开始生效。任务若自行发送 monitor_config，会覆盖其发送的配置。",
+      "sectionMonitor": "监控",
+      "sectionSchedule": "计划",
+      "sectionTolerance": "容忍度",
+      "name": "名称",
+      "namePlaceholder": "夜间备份",
+      "slug": "Slug",
+      "slugPlaceholder": "nightly-backup",
+      "slugHint": "任务签到时使用的 slug。留空时由名称生成。",
+      "slugLocked": "任务使用此 slug 签到，因此不能修改。",
+      "timezone": "时区",
+      "timezonePlaceholder": "搜索时区",
+      "timezoneNoResults": "没有匹配的时区",
+      "margin": "宽限时间",
+      "marginHint": "签到可延迟多久，超过后该次运行记为错过。",
+      "maxRuntime": "最长运行时间",
+      "maxRuntimeHint": "运行可保持进行中多久，超过后记为超时。",
+      "failureThreshold": "失败容忍度",
+      "failureThresholdHint": "连续失败多少次签到后创建问题。",
+      "recoveryThreshold": "恢复容忍度",
+      "recoveryThresholdHint": "连续成功多少次签到后解决问题。",
+      "minutesSuffix": "分钟",
+      "checkInsSuffix": "次签到",
+      "previewNote": "时间为 {timezone}。每次运行在其时间之后 {margin, plural, other {# 分钟}} 记为错过。",
+      "cancel": "取消",
+      "create": "创建监控",
+      "save": "保存更改",
+      "created": "监控已创建",
+      "saved": "监控已保存",
+      "saveFailed": "无法保存监控"
+    },
+    "validation": {
+      "nameRequired": "名称为必填项",
+      "slugFormat": "请使用小写字母、数字、- 和 _",
+      "intervalMin": "至少为 1",
+      "crontabInvalid": "不是有效的五字段 crontab",
+      "numberRange": "介于 {min} 和 {max} 之间",
+      "tooLong": "最多 {max} 个字符",
+      "timezoneRequired": "请选择时区"
+    },
+    "noMatch": "没有符合搜索条件的监控",
+    "late": "已延迟",
+    "state": "状态",
+    "search": "搜索监控，或按 state: 筛选",
+    "count": "{count} 个监控",
+    "failingCount": "{count} 个失败",
+    "pageOf": "第 {page} 页，共 {total} 页",
+    "newer": "较新的签到",
+    "older": "较早的签到",
+    "periods": {
+      "24h": "最近 24 小时",
+      "7d": "最近 7 天",
+      "30d": "最近 30 天"
+    },
+    "legend": {
+      "timeout": "超时（超过 {count} 分钟）",
+      "missed": "错过（{count} 分钟内无签到）"
     }
+  },
+  "schedule": {
+    "type": "计划类型",
+    "crontab": "Crontab",
+    "interval": "间隔",
+    "crontabHint": "五个字段：分钟、小时、日、月、星期。也支持 @daily 等别名。",
+    "every": "每",
+    "unit": "单位",
+    "intervalHint": "从每次签到开始计算。",
+    "units": {
+      "minute": "{count, plural, other {分钟}}",
+      "hour": "{count, plural, other {小时}}",
+      "day": "{count, plural, other {天}}",
+      "week": "{count, plural, other {周}}",
+      "month": "{count, plural, other {个月}}",
+      "year": "{count, plural, other {年}}"
+    },
+    "intervalText": {
+      "minute": "每 {count, plural, other {# 分钟}}",
+      "hour": "每 {count, plural, other {# 小时}}",
+      "day": "每 {count, plural, other {# 天}}",
+      "week": "每 {count, plural, other {# 周}}",
+      "month": "每 {count, plural, other {# 个月}}",
+      "year": "每 {count, plural, other {# 年}}"
+    },
+    "preview": {
+      "title": "接下来的运行",
+      "empty": "输入有效的计划以查看运行时间。",
+      "failed": "无法加载预览。",
+      "invalid": "此计划无法运行，请检查 crontab。",
+      "timesIn": "时间为 {timezone}。"
+    }
+  },
+  "oauth": {
+    "meta": {
+      "title": "授权访问 | Rustrak"
+    },
+    "title": "{client} 想要访问你的 Rustrak 账户",
+    "signedInAs": "已登录为 {email}",
+    "canDo": "如果你批准，它将能够：",
+    "canRead": "读取你的项目中的问题、事件、性能数据和日志",
+    "canAct": "以你的权限对其执行操作：解决、评论以及更改你可以更改的设置",
+    "clientId": "客户端",
+    "returnsTo": "完成后返回到",
+    "warning": "仅当此请求由该助手发起时才批准。你可以随时在 设置 → AI 助手 (MCP) 中断开它。",
+    "approve": "批准",
+    "deny": "拒绝",
+    "decideFailed": "无法完成授权",
+    "failedTitle": "无法完成此请求",
+    "failedDescription": "助手发送的授权请求无法被 Rustrak 验证，因此没有共享任何内容。请从助手重新发起连接。"
+  },
+  "performance": {
+    "count": "{count} 个端点",
+    "search": "搜索端点…",
+    "environment": "环境",
+    "emptyWindow": "没有端点",
+    "empty": {
+      "title": "还没有事务",
+      "description": "在 SDK 中设置 <code>tracesSampleRate</code>，即可查看每个端点的耗时。"
+    },
+    "columns": {
+      "endpoint": "端点",
+      "timeSpent": "总耗时",
+      "calls": "调用",
+      "avg": "平均",
+      "failures": "失败",
+      "lastSeen": "最近"
+    },
+    "table": {
+      "most": "从大到小",
+      "least": "从小到大"
+    },
+    "detail": {
+      "figures": "指标",
+      "noSamples": "此时段内没有样本",
+      "latency": "延迟",
+      "latencyHint": "时段内的 p50 和 p95",
+      "calls": "调用",
+      "callsHint": "调用次数及失败次数",
+      "ok": "成功",
+      "failed": "失败",
+      "slowest": "最慢的样本",
+      "slowestHint": "打开一个查看其追踪",
+      "callsFigure": "调用",
+      "perMinute": "每分钟 {rate} 次",
+      "failures": "失败",
+      "timeSpent": "总耗时",
+      "totalTime": "共 {time}",
+      "p50": "p50 {time}",
+      "failedCalls": "{count} 个失败",
+      "operation": "操作",
+      "environment": "环境",
+      "allEnvironments": "全部",
+      "average": "平均",
+      "lastSeen": "最近",
+      "details": "详情",
+      "duration": "耗时",
+      "release": "版本",
+      "status": "状态",
+      "when": "时间",
+      "breakdown": {
+        "title": "时间花在哪里",
+        "hint": "按 span 类型划分的平均调用",
+        "empty": "此时段内没有调用",
+        "sampled": "基于此时段内最近的 {count} 次调用",
+        "parts": {
+          "db": "数据库",
+          "http": "外部 HTTP",
+          "cache": "缓存",
+          "template": "模板",
+          "app": "应用代码"
+        }
+      }
+    },
+    "transaction": {
+      "unnamed": "(未命名)",
+      "idCopied": "已复制事件 ID",
+      "copyId": "复制事件 ID",
+      "request": "请求",
+      "tags": "标签",
+      "user": "用户",
+      "trace": "追踪",
+      "spans": "{count} 个 span",
+      "traceOf": "{name} 的追踪",
+      "noSpans": "此事务没有发送 span",
+      "op": "操作",
+      "description": "描述",
+      "duration": "耗时",
+      "selfTime": "自身耗时",
+      "start": "开始",
+      "status": "状态",
+      "spanId": "Span ID",
+      "missingInstrumentation": "缺少插桩",
+      "replay": "会话回放"
+    },
+    "overview": {
+      "title": "概览",
+      "kind": "事务",
+      "kinds": {
+        "all": "全部",
+        "web": "Web",
+        "jobs": "任务"
+      },
+      "callsPerMinute": "每分钟调用",
+      "failures": "失败",
+      "vsPrevious": "较上一时段 {change}",
+      "points": "{change} 个百分点",
+      "noPrevious": "暂无可对比的数据",
+      "latencyHint": "所有调用的 p50 和 p95",
+      "callsHint": "运行次数及失败次数",
+      "ranking": {
+        "all": "端点和任务",
+        "web": "端点",
+        "jobs": "任务"
+      },
+      "topQueries": {
+        "title": "按耗时排列的查询",
+        "hint": "所有事务的数据库查询，按其占数据库耗时的比例排序",
+        "viewAll": "全部查询",
+        "empty": "此时间段内没有数据库查询"
+      }
+    },
+    "tabs": {
+      "overview": "概览",
+      "queries": "查询"
+    },
+    "queries": {
+      "count": "{count, plural, other {# 条查询}}",
+      "title": "查询",
+      "search": "搜索查询…",
+      "environment": "环境",
+      "emptyWindow": "没有查询",
+      "columns": {
+        "query": "查询",
+        "timeSpent": "耗时占比",
+        "runs": "执行次数",
+        "avg": "平均",
+        "max": "最慢",
+        "total": "总耗时"
+      },
+      "perMinute": "每分钟 {rate} 次",
+      "p95": "p95 {time}",
+      "endpoint": "端点",
+      "noEndpoints": "未在事务中执行",
+      "standalone": "单独发送",
+      "latencyHint": "所有执行的 p50 和 p95",
+      "runsTitle": "执行次数",
+      "runsHint": "执行次数及失败次数",
+      "endpointsTitle": "执行位置",
+      "endpointsHint": "执行它的端点和任务，按耗时排序",
+      "slowestHint": "打开一条以在其追踪中查看"
+    }
+  },
+  "access": {
+    "meta": {
+      "title": "角色 | Rustrak"
+    },
+    "title": "角色",
+    "subtitle": "可复用的权限集合，用于为多位成员分配一致的访问权限。",
+    "notAuthorized": "无权访问",
+    "notAuthorizedDescription": "查看角色需要“角色”权限。",
+    "resource": "资源",
+    "actions": {
+      "read": "查看",
+      "create": "创建",
+      "update": "编辑",
+      "delete": "删除"
+    },
+    "wholeRow": "{resource} 的所有操作",
+    "general": "常规",
+    "modules": {
+      "workspace": "工作区",
+      "settings": "设置",
+      "issues": "问题",
+      "monitoring": "监控",
+      "releases": "版本",
+      "alerts": "告警",
+      "project": "项目"
+    },
+    "resources": {
+      "projects": "项目",
+      "users": "用户",
+      "invitations": "邀请",
+      "roles": "角色",
+      "api-tokens": "其他用户的 API 令牌",
+      "integrations": "集成（Slack、Webhook、邮件）",
+      "github-app": "GitHub 应用",
+      "storage": "存储与保留",
+      "mcp": "AI 助手（MCP）",
+      "telemetry": "遥测",
+      "issues": "问题与事件",
+      "performance": "性能与智能体",
+      "logs": "日志",
+      "metrics": "指标",
+      "sessions": "版本健康度",
+      "releases": "版本",
+      "source-maps": "Source map 与调试文件",
+      "alert-rules": "告警规则",
+      "monitors": "Cron 监控",
+      "uptime": "可用性监控",
+      "replays": "会话回放",
+      "project": "项目设置",
+      "client-keys": "SDK 密钥（DSN）",
+      "project-members": "项目成员",
+      "project-github": "仓库关联",
+      "gitlab": "GitLab",
+      "project-gitlab": "GitLab · 仓库关联"
+    },
+    "you": "（你）",
+    "owner": "所有者",
+    "save": "保存",
+    "cancel": "取消",
+    "users": {
+      "meta": "{email} · 成员",
+      "ownerNote": "所有者可不受限制地访问所有项目和设置，角色对其不适用。",
+      "roleAria": "角色",
+      "readOnlySelf": "你无法修改自己的访问权限。",
+      "readOnlyPermission": "修改访问权限需要“用户”的编辑权限。",
+      "saved": "访问权限已更新",
+      "saveFailed": "无法更新访问权限",
+      "accessTitle": "访问权限",
+      "addAccess": "添加访问权限",
+      "removeAccess": "移除访问权限",
+      "customize": "自定义",
+      "customRole": "自定义权限",
+      "customRoleHint": "此成员专属的权限，请在下方配置。",
+      "noAccessHint": "此成员尚无任何角色或权限。",
+      "pickProject": "请至少选择一个项目。",
+      "customTitle": "自定义权限",
+      "sectionHint": "定义分配给此成员的权限及其适用范围。",
+      "whatLabel": "角色",
+      "whereLabel": "范围",
+      "everywhere": "整个工作区",
+      "pickRole": "选择角色",
+      "giveAccess": "授予访问权限",
+      "noAccessTitle": "未分配访问权限",
+      "ownerTitle": "不受限制的访问权限"
+    },
+    "roles": {
+      "title": "角色",
+      "description": "可在每位成员的页面分配角色。",
+      "new": "新建角色",
+      "newTitle": "新建角色",
+      "empty": "尚未定义角色",
+      "permissionCount": "{count} 项权限",
+      "name": "名称",
+      "descriptionLabel": "描述",
+      "copyFrom": "复制权限自",
+      "fromScratch": "无（从空白开始）",
+      "create": "创建角色",
+      "createFailed": "无法创建角色",
+      "saved": "角色已保存",
+      "saveFailed": "无法保存角色",
+      "delete": "删除角色",
+      "deleteTitle": "删除 {name}？",
+      "deleteDescription": "只能删除没有分配的角色。",
+      "deleted": "角色已删除",
+      "deleteFailed": "无法删除角色",
+      "assignedTo": "{count, plural, =0 {未分配} other {# 项分配}}",
+      "meta": "{name} | 角色 | Rustrak",
+      "descriptionPlaceholder": "此角色的用途及其提供的访问权限。",
+      "descriptionHint": "在分配此角色的位置显示。",
+      "allProjects": "所有项目",
+      "detailsTitle": "详情",
+      "allProjectsHint": "包括将来创建的项目。",
+      "noProjects": "无项目",
+      "noProjectsYet": "暂无可用项目。",
+      "projectCount": "{count, plural, other {# 个项目}}"
+    },
+    "resourceHelp": {
+      "projects": "创建新项目。至少需要一项项目权限，该权限会扩展到所创建的项目。",
+      "users": "查看成员、在其首次 SSO 登录前创建账户、管理其访问权限并移除成员。只有所有者可以管理其他所有者。",
+      "invitations": "通过链接或邮件发送邀请、查看待处理的邀请并撤销。邀请只能包含你拥有的权限。",
+      "roles": "查看、创建、编辑和删除角色。角色只能包含你拥有的权限。",
+      "api-tokens": "查看和撤销其他成员的 API 令牌。成员无需此权限即可管理自己的令牌。",
+      "integrations": "用于告警和邀请的 Slack、Webhook 和邮件发送。",
+      "github-app": "将堆栈跟踪和版本关联到代码仓库的 GitHub 应用。",
+      "storage": "磁盘用量和数据保留：配置保留期限，并删除或压缩历史数据。",
+      "mcp": "启用或禁用让 AI 助手访问 Rustrak 的 MCP 服务器。",
+      "telemetry": "查看 Rustrak 发送的匿名使用情况报告。",
+      "issues": "错误及其事件：查看、解决、忽略、指派、合并和删除。",
+      "performance": "事务、Span、端点和 AI 代理追踪。",
+      "logs": "项目日志流。",
+      "metrics": "应用指标：计数器、仪表和分布。",
+      "sessions": "版本健康度：无崩溃会话和用户。",
+      "replays": "会话回放：用户在浏览器中看到和做过的事。",
+      "releases": "版本及其提交和部署。",
+      "source-maps": "用于显示可读堆栈的 Source Map 和调试文件。",
+      "alert-rules": "满足条件时通过 Slack、Webhook 或邮件发送通知的规则。",
+      "monitors": "Cron 监控及其签到。",
+      "uptime": "可用性监控及其检查。创建和编辑后，服务器会请求你输入的任意 URL",
+      "project": "项目名称、平台、数据和产品。删除操作将永久移除项目及其数据。",
+      "client-keys": "应用用于发送事件的 SDK 密钥（DSN）。编辑权限可轮换或禁用密钥。",
+      "project-members": "项目成员及其角色。编辑权限可在此项目中分配和移除角色。",
+      "project-github": "与此项目关联的 GitHub 仓库。",
+      "gitlab": "可查看实例的 GitLab 连接状态。拥有编辑权限后，还可连接或断开 GitLab，并修改默认的议题模板。",
+      "project-gitlab": "与此项目关联的 GitLab 仓库。"
+    }
+  },
+  "workspaceIssues": {
+    "title": "问题",
+    "subtitle": "所有项目",
+    "allProjects": "所有项目",
+    "errors": "错误",
+    "feedback": "反馈",
+    "allProjectsHint": "你可以访问的所有项目"
+  },
+  "savedViews": {
+    "trigger": "视图",
+    "empty": "还没有保存的视图",
+    "shared": "与项目共享",
+    "personal": "仅自己",
+    "unsaved": "有未保存的更改",
+    "saveChanges": "保存对“{name}”的更改",
+    "saveAsNew": "另存为新视图",
+    "reset": "放弃更改",
+    "setMyDefault": "打开此页面时使用此视图",
+    "unsetMyDefault": "不再默认打开此视图",
+    "setProjectDefault": "设为项目默认视图",
+    "unsetProjectDefault": "取消项目默认视图",
+    "delete": "删除视图",
+    "deleteTitle": "删除“{name}”？",
+    "deleteDescription": "与之共享的所有人也将失去它。",
+    "dialogHint": "保存当前的筛选、搜索和排序。",
+    "name": "名称",
+    "namePlaceholder": "生产环境中的致命错误",
+    "nameRequired": "请为视图命名",
+    "share": "与项目中的所有人共享",
+    "cancel": "取消",
+    "save": "保存视图",
+    "saveFailed": "视图未保存",
+    "defaultFailed": "默认视图未更改",
+    "deleteFailed": "视图未删除",
+    "sharedWorkspace": "与所有人共享",
+    "shareWorkspace": "与整个工作区共享",
+    "setWorkspaceDefault": "设为所有人的默认视图",
+    "unsetWorkspaceDefault": "取消所有人的默认视图",
+    "loadFailed": "无法加载视图"
+  },
+  "mobile": {
+    "tabs": "标签栏",
+    "search": "搜索",
+    "more": "更多",
+    "projects": "项目",
+    "back": "返回",
+    "switchProject": "切换项目，当前：{name}",
+    "switchProjectHint": "切换项目",
+    "chooseProject": "选择项目",
+    "workspace": "工作区",
+    "allIssues": "所有项目的问题",
+    "install": "安装应用",
+    "installHint": "从主屏幕全屏打开 Rustrak",
+    "installIntro": "Safari 通过分享菜单安装网页应用，只需三步。",
+    "installStep1": "点按 Safari 工具栏中的分享 <share></share>",
+    "installStep2": "选择“添加到主屏幕”",
+    "installStep3": "点按“添加”"
+  },
+  "webVitals": {
+    "title": "Web Vitals",
+    "meta": {
+      "title": "Web Vitals · {project}",
+      "pageTitle": "Web Vitals · {page}",
+      "metricTitle": "{vital} · Web Vitals"
+    },
+    "pages": "{count, plural, other {# 个页面}}",
+    "score": "性能评分",
+    "bands": {
+      "good": "良好",
+      "meh": "需要改进",
+      "poor": "较差"
+    },
+    "noData": "无数据",
+    "trend": "趋势",
+    "trendHint": "每个时段中良好、需要改进和较差的页面加载所占比例。",
+    "browser": "浏览器",
+    "allBrowsers": "所有浏览器",
+    "noBrowsers": "暂无浏览器",
+    "columns": {
+      "page": "页面",
+      "opportunity": "提升空间",
+      "score": "评分",
+      "pageloads": "页面加载"
+    },
+    "emptyWindow": "此时间范围内没有 Web Vitals",
+    "pageloadsLink": "页面加载",
+    "empty": {
+      "title": "暂无 Web Vitals",
+      "description": "在浏览器 SDK 中添加 <code>browserTracingIntegration()</code>，即可衡量每个页面对真实用户的加载情况。"
+    },
+    "pageSpeedLink": "PageSpeed Insights",
+    "ratings": {
+      "good": "良好",
+      "meh": "需要改进",
+      "poor": "较差"
+    },
+    "assessment": {
+      "label": "Core Web Vitals 评估",
+      "passed": "通过",
+      "failed": "未通过",
+      "passedHint": "LCP、INP 和 CLS 在第 75 百分位均为良好。",
+      "failedHint": "{vitals} 在第 75 百分位不是良好。"
+    },
+    "devices": {
+      "device": "设备",
+      "all": "所有设备",
+      "mobile": "移动设备",
+      "desktop": "桌面设备",
+      "title": "按设备",
+      "hint": "手机和电脑的表现各不相同。",
+      "unknown": "未知"
+    },
+    "detail": {
+      "causes": "原因",
+      "causesHint": "测量到该指标的元素，失分最多的排在最前。",
+      "pages": "最差的页面",
+      "pagesHint": "在该指标上失分最多的页面。",
+      "samples": "最差的测量",
+      "samplesHint": "点击可打开其页面加载的 trace。",
+      "noTargets": "此时间范围内 SDK 未报告任何元素。",
+      "noTargetsForVital": "FCP 和 TTFB 不是由某个元素引起的：请检查服务器响应和阻塞渲染的资源。",
+      "noPages": "此时间范围内没有页面有该指标。",
+      "noSamples": "此时间范围内没有测量数据。",
+      "times": "{count, plural, other {# 次}}",
+      "device": {
+        "mobile": "移动设备",
+        "desktop": "桌面设备"
+      },
+      "reading": "如何解读",
+      "readingHint": "Core Web Vitals 以第 75 百分位为准；其他百分位显示分布情况。",
+      "measured": "此时间范围内共 {count, plural, other {# 次测量}}。",
+      "howToFix": "如何改进",
+      "howToFixHint": "根据 web.dev，通常的解决方法。",
+      "browsers": "按浏览器",
+      "browsersHint": "每个浏览器都有自己的评分曲线。"
+    },
+    "vitals": {
+      "lcp": "Largest Contentful Paint：最大的图片或文本块完成绘制的时间。通常是图片过大、服务器缓慢或 CSS 与 JavaScript 阻塞渲染。",
+      "inp": "Interaction to Next Paint：页面响应点击、触摸或按键所用的时间。通常是主线程上的长 JavaScript 任务。",
+      "cls": "Cumulative Layout Shift：加载过程中内容移动的程度。通常是没有尺寸的图片、广告或延迟插入的内容。",
+      "fcp": "First Contentful Paint：第一个文本或图片出现的时间。主要取决于服务器响应时间和阻塞渲染的资源。",
+      "ttfb": "Time to First Byte：服务器开始响应所用的时间。通常是后端、重定向或缺少缓存。"
+    },
+    "coreTitle": "Core Web Vitals",
+    "otherTitle": "其他指标",
+    "pagesTitle": "页面",
+    "noDataFor": "此时间范围内没有测量数据。",
+    "scoreHint": "性能评分：{band}。它综合了所有指标，而不仅是三项 Core Web Vitals。",
+    "trendOf": "{vital} 趋势",
+    "atP75": "p75",
+    "analyse": "分析 {vital}",
+    "allPages": "所有页面",
+    "firstFix": {
+      "label": "从这里开始",
+      "sentence": "<mono>{page}</mono> 的 {vital} 在第 75 百分位为 <value></value>，是对评分影响最大的页面。",
+      "cause": " 主要由 <mono>{cause}</mono> 引起。",
+      "none": "没有紧急问题：对评分影响最大的 {count} 个页面的所有指标都达到良好。"
+    },
+    "guide": {
+      "more": "在 web.dev 阅读完整指南",
+      "lcp": [
+        "以现代格式（AVIF、WebP）并按显示尺寸提供最大的图片。",
+        "预加载它或设置 fetchpriority=\"high\"；切勿延迟加载。",
+        "缩短服务器响应时间，减少页面之前的重定向。",
+        "内联关键 CSS，并延迟阻塞渲染的脚本。"
+      ],
+      "inp": [
+        "将长 JavaScript 任务拆分为会让出主线程的小任务。",
+        "延迟或移除在用户交互时运行的第三方脚本。",
+        "在事件处理程序中少做事：先更新界面，其余稍后再做。",
+        "避免每次交互时的大规模重新渲染和强制布局。"
+      ],
+      "cls": [
+        "为图片、视频和 iframe 设置宽高或 aspect-ratio。",
+        "在广告、嵌入内容和横幅加载前预留空间。",
+        "除非用户请求，否则不要在正在阅读的内容上方插入内容。",
+        "使用 font-display 和相近的后备字体加载网页字体。"
+      ],
+      "fcp": [
+        "缩短服务器响应时间（TTFB）。",
+        "内联关键 CSS，延迟加载其余部分。",
+        "对非关键 JavaScript 使用 defer 或 async。",
+        "对关键资源（如字体）的源使用 preconnect。"
+      ],
+      "ttfb": [
+        "在靠近用户的 CDN 上缓存响应。",
+        "避免页面之前的重定向链。",
+        "加快页面背后的后端处理和数据库查询。",
+        "尽可能流式传输 HTML 或静态提供。"
+      ]
+    }
+  },
+  "uptime": {
+    "title": "可用性",
+    "newMonitor": "新建监控",
+    "newAlert": "新建告警",
+    "count": "{count, plural, other {# 个监控}}",
+    "downCount": "{count, plural, other {# 个宕机}}",
+    "never": "从未",
+    "lastChecked": "上次检查 {when}",
+    "ms": "{ms} 毫秒",
+    "checksCount": "{count, plural, other {# 次检查}}",
+    "yes": "是",
+    "no": "否",
+    "pageOf": "第 {page} 页,共 {total} 页",
+    "newer": "较新",
+    "older": "较旧",
+    "meta": {
+      "listTitle": "可用性 · {project}",
+      "newTitle": "新建可用性监控 · {project}",
+      "detailTitle": "{monitor} · 可用性",
+      "editTitle": "编辑 {monitor} · 可用性"
+    },
+    "empty": {
+      "title": "在 URL 无响应时第一时间知道",
+      "description": "Rustrak 定期请求一个 URL，连续多次失败时会创建一个问题。点击新建监控添加一个。"
+    },
+    "status": {
+      "up": "正常",
+      "down": "宕机",
+      "pending": "等待中",
+      "disabled": "已停用"
+    },
+    "columns": {
+      "monitor": "监控",
+      "status": "状态",
+      "interval": "间隔",
+      "lastCheck": "上次检查"
+    },
+    "checkColumns": {
+      "status": "状态",
+      "time": "时间",
+      "code": "HTTP",
+      "duration": "耗时",
+      "reason": "原因"
+    },
+    "checkStatus": {
+      "success": "正常",
+      "failure": "失败"
+    },
+    "intervals": {
+      "60": "每分钟",
+      "300": "每 5 分钟",
+      "600": "每 10 分钟",
+      "1200": "每 20 分钟",
+      "1800": "每 30 分钟",
+      "3600": "每小时"
+    },
+    "detail": {
+      "checks": "检查",
+      "checksHint": "每次请求,最新的在前。",
+      "noChecks": "还没有检查。第一次检查将在一分钟内运行。",
+      "config": "配置"
+    },
+    "actions": {
+      "edit": "编辑",
+      "enable": "启用",
+      "disable": "停用",
+      "enabled": "监控已启用",
+      "disabled": "监控已停用",
+      "updateFailed": "无法更新监控",
+      "more": "更多操作",
+      "delete": "删除",
+      "deleteTitle": "删除 {monitor}?",
+      "deleteDescription": "其检查会一并删除,问题会保留。",
+      "confirmDelete": "删除",
+      "cancel": "取消",
+      "deleted": "监控已删除",
+      "deleteFailed": "无法删除监控"
+    },
+    "form": {
+      "newTitle": "新建可用性监控",
+      "newDescription": "服务器定期请求的 URL。",
+      "editTitle": "编辑 {monitor}",
+      "editDescription": "更改从下一次检查起生效。",
+      "sectionMonitor": "监控",
+      "sectionRequest": "请求",
+      "sectionSchedule": "频率与阈值",
+      "name": "名称",
+      "namePlaceholder": "API 健康",
+      "environment": "环境",
+      "url": "URL",
+      "method": "方法",
+      "headers": "请求头",
+      "headerName": "名称",
+      "headerValue": "值",
+      "addHeader": "添加请求头",
+      "removeHeader": "移除请求头",
+      "body": "请求体",
+      "bodyHint": "每次请求原样发送。",
+      "interval": "间隔",
+      "timeout": "超时",
+      "timeoutHint": "请求在判定失败前可持续的时间。",
+      "msSuffix": "毫秒",
+      "downtimeThreshold": "宕机判定",
+      "downtimeThresholdHint": "连续失败多少次后创建问题。",
+      "recoveryThreshold": "恢复判定",
+      "recoveryThresholdHint": "连续成功多少次后解决问题。",
+      "checksSuffix": "次检查",
+      "traceSampling": "采样追踪",
+      "traceSamplingHint": "以采样方式发送 sentry-trace 请求头,使请求显示为追踪。",
+      "cancel": "取消",
+      "create": "创建监控",
+      "save": "保存",
+      "created": "监控已创建",
+      "saved": "监控已保存",
+      "saveFailed": "无法保存监控",
+      "assertion": "断言",
+      "assertionHint": "响应必须满足的条件，使用 Sentry 格式的 JSON。留空则检查 2xx 响应。",
+      "format": "格式化"
+    },
+    "validation": {
+      "nameRequired": "请输入名称。",
+      "tooLong": "最多 {max} 个字符。",
+      "numberRange": "请输入 {min} 到 {max} 之间的整数。",
+      "urlInvalid": "请输入 http 或 https URL。",
+      "headerName": "每个请求头都需要名称。",
+      "environmentRequired": "请输入环境。",
+      "assertionJson": "请输入一个 JSON 对象。"
+    }
+  },
+  "gitlab": {
+    "duplicate": "该项目已获授权。如需更换签名令牌，请编辑该项目。",
+    "authorized": "已授权项目",
+    "configured": "已配置",
+    "replaceToken": "更换访问令牌",
+    "replaceKey": "更换签名令牌",
+    "saved": "已保存 GitLab 设置",
+    "stale": "GitLab 设置已变更，请核对最新设置后重试。",
+    "filter": "按路径或项目 ID 搜索",
+    "more": "显示更多",
+    "refresh": "测试连接以加载项目路径",
+    "impact": "移除 {name}（ID {id}）？这会清除 {bindings} 个主仓库配置，停止同步 {links} 个 Issue 链接。历史链接将保留，重新添加项目也不会恢复旧链接的同步。",
+    "tokenOrder": "在 GitLab 中为同一账号创建具有 api 范围的令牌。先在此保存并测试连接，再到 GitLab 撤销旧令牌。",
+    "keyOrder": "在 GitLab 中为此 Webhook 生成新的签名令牌。在此处和 GitLab 中分别保存后，发送测试事件。两端令牌一致前，消息可能投递失败。",
+    "keep": "留空可保留当前值。",
+    "linkHelp": "主仓库可输入 #42 或 42。其他已授权项目请填写 group/subgroup/project#42 或完整的 GitLab Issue 地址。",
+    "unlink": "解除关联 {name}#{number}",
+    "url": "GitLab 地址",
+    "token": "访问令牌",
+    "access": "使用拥有 api 范围和开发者权限的专用账号。仅下列项目 ID 可用。",
+    "project": "项目 ID",
+    "signing": "Webhook 签名令牌",
+    "instructions": "在每个 GitLab 项目中使用此地址添加 Webhook，订阅议题、评论和推送事件。为每个项目单独生成签名令牌（GitLab 19.0 及以上）。",
+    "add": "添加项目",
+    "remove": "移除项目",
+    "connect": "连接 GitLab",
+    "test": "测试连接",
+    "verified": "已验证 GitLab 连接",
+    "failed": "无法完成 GitLab 请求",
+    "disconnect": "断开 GitLab",
+    "forget": "移除连接和项目设置，保留已有议题链接。请在 GitLab 中另行删除 Webhook 并撤销令牌。"
   }
 }

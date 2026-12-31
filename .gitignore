@@ -23,6 +23,7 @@ coverage
 
 # Build Outputs
 .next/
+.astro/
 out/
 build
 dist
@@ -48,15 +49,17 @@ release-cards/
 __pycache__/
 *.pyc
 
-# Generated at docs build time by scripts/generate-versions.mjs
-apps/docs/public/versions.json
-
-# React Doctor JSON report (pnpm doctor:json)
-react-doctor-report.json
 
 # Storybook static builds
 storybook-static/
+debug-storybook.log
 /.idea
 
-# Kamal deploy secrets (fleet convention — see vps-playbook)
+# Copied from apps/server at docs build time
+apps/docs/public/openapi.json
+
+# OpenShowcase editable recordings; the exported .openshowcase lives in apps/docs/public/demos
+*.osrec
+
+# Kamal deploy secrets (fleet convention, see vps-playbook)
 .env.deploy

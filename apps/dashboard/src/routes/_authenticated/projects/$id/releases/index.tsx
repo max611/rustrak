@@ -1,154 +1,250 @@
-import { createFileRoute, redirect } from '@tanstack/react-router';
-import { Rocket } from 'lucide-react';
-import { useTranslations } from 'use-intl';
-import { getProject } from '@/features/project/api/queries';
-import { getReleaseHealth } from '@/features/release/api/queries';
-import { parseReleasePeriod } from '@/features/release/model/session-health';
-import { ReleasesList } from '@/features/release/ui/components/releases-list';
-import { translator } from '@/shared/i18n/intl';
-import { searchPage, searchString } from '@/shared/lib/search-params';
-import { LoadFailure } from '@/shared/ui/components/load-failure';
+import type { ProjectResponse, ReleasesListResponse } from '@rustrak/client';
+import {
+  EmptyState,
+  type FilterVariants,
+  Page,
+  PageHeader,
+  Skeleton,
+} from '@rustrak/ui';
+import { noop, useQuery, useSuspenseQuery } from '@tanstack/react-query';
+import { createFileRoute, Navigate } from '@tanstack/react-router';
+import { useDeferredValue } from 'react';
+import { projectQueries } from '@/features/project/api/queries';
+import { releaseQueries } from '@/features/release/api/queries';
+import { ReleasesTable } from '@/features/release/ui/components/releases-table';
+import { savedViewQueries } from '@/features/saved-view/api/queries';
+import { SavedViews } from '@/features/saved-view/ui/components/saved-views';
+import { useEntryView } from '@/features/saved-view/ui/hooks/use-entry-view';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import {
+  apiPeriod,
+  lastPeriod,
+  PERIOD_CHOICES,
+  type PeriodChoice,
+  periodChoice,
+} from '@/shared/lib/period';
+import { searchOneOf } from '@/shared/lib/search-params';
+import {
+  filterList,
+  pageBeyondEnd,
+  type TableSearch,
+  tableSearch,
+} from '@/shared/lib/table-search';
+import { PageLoading } from '@/shared/ui/components/page-loading';
+import { PeriodFilter } from '@/shared/ui/components/period-filter';
 
-/** Canonical URL for a page of the releases list, keeping the active window. */
-function releasesHref(
-  projectId: number,
-  page: number,
-  period?: string,
-): string {
-  const params = new URLSearchParams({ page: String(page) });
-  if (period) params.set('period', period);
-  return `/projects/${projectId}/releases?${params.toString()}`;
+const PAGE_SIZE = 25;
+
+/** `environment:` is the one key the bar takes; the rest is the version. */
+const VARIANTS: FilterVariants = { environment: 'options' };
+
+interface ReleasesSearch extends TableSearch {
+  period?: PeriodChoice;
+}
+
+const table = tableSearch({
+  variants: VARIANTS,
+  pageSize: PAGE_SIZE,
+  // No column sorts.
+  normalise: (query) => ({ ...query, sorting: [] }),
+});
+
+/** The page of releases a URL shows, the same entry for loader and page. */
+function releasesList(projectId: number, search: ReleasesSearch) {
+  const query = table.read(search);
+  const period = search.period ?? lastPeriod.read(periodChoice);
+  return releaseQueries.list(projectId, {
+    environment: filterList(query, 'environment'),
+    query: query.search || undefined,
+    period: apiPeriod(period),
+    page: query.pagination.pageIndex + 1,
+    per_page: query.pagination.pageSize,
+  });
+}
+
+/** The address as typed search; a saved view's text goes through it too. */
+function validateReleasesSearch(
+  search: Record<string, unknown>,
+): ReleasesSearch {
+  return {
+    ...table.validate(search),
+    period: searchOneOf(search.period, PERIOD_CHOICES),
+  };
 }
 
 export const Route = createFileRoute('/_authenticated/projects/$id/releases/')({
-  validateSearch: (search: Record<string, unknown>) => ({
-    page: searchPage(search.page),
-    // An unrecognized window would otherwise reach the API, which ignores what
-    // it cannot parse and answers with all-time data while no filter button
-    // reads as selected. Drop it instead, so the URL and the UI always agree.
-    period: parseReleasePeriod(searchString(search.period)),
-  }),
-  loaderDeps: ({ search }) => ({
-    page: search.page ?? 1,
-    period: search.period,
-  }),
-  loader: async ({ params, deps }) => {
-    const projectId = Number.parseInt(params.id, 10);
-    const project = await getProject(projectId);
-
-    if (!project.success) return { project, health: null };
-
-    // Nothing is swallowed: a fetch/auth failure renders an outage surface
-    // rather than the "no releases yet" onboarding state.
-    const health = await getReleaseHealth(projectId, {
-      page: deps.page,
-      per_page: 20,
-      period: deps.period,
-    });
-
-    // A page past the end still carries a positive total, which would render a
-    // nonsensical range ("19961-27 of 27", "Page 999 of 2"). Send the browser
-    // to a page that exists; the target is always within range, so this settles
-    // in one hop.
-    if (health.success) {
-      const { total_pages } = health.data;
-      if (total_pages > 0 && deps.page > total_pages) {
-        throw redirect({
-          href: releasesHref(projectId, total_pages, deps.period),
-        });
-      }
-      if (total_pages === 0 && deps.page > 1) {
-        throw redirect({ href: releasesHref(projectId, 1, deps.period) });
-      }
-    }
-
-    return { project, health };
+  validateSearch: validateReleasesSearch,
+  loaderDeps: ({ search }) => search,
+  loader: ({ context: { queryClient }, params, deps }) => {
+    const projectId = params.id;
+    void queryClient.query(releasesList(projectId, deps)).catch(noop);
+    void queryClient.query(projectQueries.environments(projectId)).catch(noop);
+    void queryClient
+      .query(savedViewQueries.list(projectId, 'releases'))
+      .catch(noop);
   },
-  head: ({ loaderData }) => {
-    const t = translator('projectPages');
-
-    if (!loaderData?.project.success) {
-      return { meta: [{ title: t('projectNotFound') }] };
-    }
-
-    const project = loaderData.project.data;
-    return {
-      meta: [
-        { title: t('releases.meta.title', { project: project.name }) },
-        {
-          name: 'description',
-          content: t('releases.meta.description', { project: project.name }),
-        },
-      ],
-    };
-  },
+  pendingComponent: ReleasesLoading,
   component: ReleasesPage,
 });
 
+/**
+ * The list follows the address a beat behind: a new search or page keeps the
+ * rows on screen, dimmed, until the next page is in.
+ */
 function ReleasesPage() {
-  const t = useTranslations('projectPages');
-  const { id } = Route.useParams();
-  const { page, period } = Route.useSearch({
-    select: (search) => ({ page: search.page ?? 1, period: search.period }),
-  });
-  const { project: projectResult, health: healthResult } =
-    Route.useLoaderData();
-  const projectId = Number.parseInt(id, 10);
-
-  if (!projectResult.success) {
+  const { id: projectId } = Route.useParams();
+  const live = Route.useSearch();
+  const search = useDeferredValue(live);
+  const { data: project } = useSuspenseQuery(projectQueries.detail(projectId));
+  const { data: page } = useSuspenseQuery(releasesList(projectId, search));
+  const entry = useEntryView(
+    projectId,
+    'releases',
+    live,
+    validateReleasesSearch,
+  );
+  if (entry) {
     return (
-      <LoadFailure error={projectResult.error} title={t('loadProjectFailed')} />
-    );
-  }
-
-  // `null` only where the project read already failed, and that branch
-  // returned above — so this one is a real failure of its own request.
-  if (healthResult === null) return null;
-
-  if (!healthResult.success) {
-    return (
-      <LoadFailure
-        error={healthResult.error}
-        title={t('releases.loadFailed')}
-        notFoundOnMissing={false}
+      <Navigate
+        to="/projects/$id/releases"
+        params={{ id: projectId }}
+        search={entry}
+        replace
       />
     );
   }
 
-  const project = projectResult.data;
-  const health = healthResult.data;
+  // A stale or shared `?page=` past the end lands on the last page, not on
+  // an empty table under a positive count. Only once the rows on screen are
+  // the address's: an older answer must not overrule what was since asked.
+  const last = pageBeyondEnd(
+    table.read(search).pagination.pageIndex + 1,
+    page.total_pages,
+  );
+  if (search === live && last !== false) {
+    return (
+      <Navigate
+        to="/projects/$id/releases"
+        params={{ id: projectId }}
+        search={{
+          ...search,
+          page: last,
+        }}
+        replace
+      />
+    );
+  }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-64px)]">
-      <div className="shrink-0 w-full px-4 md:px-8 py-4 md:py-6 border-b">
-        <h1 className="text-lg font-semibold">{t('releases.title')}</h1>
-        <p className="text-sm text-muted-foreground mt-0.5">
-          {t('releases.subtitle', { project: project.name })}
-        </p>
-      </div>
+    <ReleasesScreen project={project} page={page} loading={search !== live} />
+  );
+}
 
-      <div className="flex-1 overflow-hidden w-full px-4 md:px-8 py-4 md:py-6">
-        {health.total_count === 0 && !period ? (
-          <div className="flex flex-col items-center justify-center min-h-full text-center">
-            <Rocket className="size-12 text-muted-foreground/30 mb-4" />
-            <h2 className="text-lg font-semibold mb-1">
-              {t('releases.emptyTitle')}
-            </h2>
-            <p className="text-sm text-muted-foreground max-w-md">
-              {t.rich('releases.emptyDescription', {
-                code: (chunks) => <code>{chunks}</code>,
-              })}
-            </p>
-          </div>
-        ) : (
-          <ReleasesList
+function ReleasesLoading() {
+  return (
+    <PageLoading>
+      <ReleasesScreen loading />
+    </PageLoading>
+  );
+}
+
+function ReleasesScreen({
+  project,
+  page,
+  loading,
+}: {
+  project?: ProjectResponse;
+  page?: ReleasesListResponse;
+  loading: boolean;
+}) {
+  const t = useTranslations('projectPages');
+  const tReleases = useTranslations('releases');
+  const { id: projectId } = Route.useParams();
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const query = table.read(search);
+  const period = search.period ?? lastPeriod.read(periodChoice);
+
+  // What the bar can suggest; not the list, so the list does not wait for
+  // it, and no suggestions while it loads or when it fails.
+  // The skeleton reads nothing: an observer that unmounts mid-flight cancels
+  // the loader's request, and the page would ask again.
+  const environments =
+    useQuery({
+      ...projectQueries.environments(projectId),
+      enabled: !!project,
+      subscribed: !!project,
+    }).data ?? [];
+
+  const filtered = query.search !== '' || query.filters.length > 0;
+
+  return (
+    <div className="flex h-full flex-col">
+      {project ? (
+        <title>{t('releases.meta.title', { project: project.name })}</title>
+      ) : null}
+      <PageHeader
+        title={t('releases.title')}
+        summary={
+          project && page
+            ? [project.name, tReleases('count', { count: page.total_count })]
+            : [<Skeleton key="summary" className="h-4 w-48" />]
+        }
+        actions={
+          project ? (
+            <SavedViews
+              projectId={projectId}
+              page="releases"
+              search={search}
+              onApply={(next) =>
+                navigate({ search: validateReleasesSearch(next) })
+              }
+            />
+          ) : undefined
+        }
+      />
+
+      {page && page.total_count === 0 && !filtered && !loading ? (
+        <EmptyState
+          title={tReleases('empty.title')}
+          description={tReleases.rich('empty.description', {
+            code: (chunks) => <code className="font-mono">{chunks}</code>,
+          })}
+        />
+      ) : (
+        <Page scroll={false}>
+          <ReleasesTable
             projectId={projectId}
-            initialHealth={health}
-            currentPage={page}
-            activePeriod={period}
+            page={page}
+            query={query}
+            loading={loading}
+            environments={environments}
+            onQueryChange={(updater) =>
+              navigate({
+                search: (prev) => ({ ...prev, ...table.apply(updater, prev) }),
+              })
+            }
+            scope={{
+              environment: filterList(query, 'environment'),
+              period: search.period,
+            }}
+            period={
+              <PeriodFilter
+                period={period}
+                onChange={(next) =>
+                  navigate({
+                    search: (prev) => ({
+                      ...prev,
+                      period: next,
+                      page: undefined,
+                    }),
+                  })
+                }
+              />
+            }
           />
-        )}
-      </div>
+        </Page>
+      )}
     </div>
   );
 }

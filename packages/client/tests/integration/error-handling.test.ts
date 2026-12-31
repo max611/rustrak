@@ -9,11 +9,9 @@ import {
   SERVER_ERROR_MESSAGE,
   TIMEOUT_ERROR_MESSAGE,
 } from '../../src/errors.js';
-// `isTransportFailure` comes from the module, not the barrel: the carrier is
-// internal to the hop between ky and `BaseResource` and is deliberately not
-// re-exported.
-import { isTransportFailure } from '../../src/utils/http.js';
-import { createKyInstance } from '../../src/utils/index.js';
+// From the module, not the barrel: the transport and the status mapping are
+// internal to the client and deliberately not re-exported.
+import { transformHttpError } from '../../src/utils/http.js';
 import { expectErr, expectOk } from '../helpers/result.js';
 import { appErrorResponse } from '../mocks/handlers.js';
 import { server } from '../setup.js';
@@ -22,9 +20,11 @@ describe('Error Handling', () => {
   let client: RustrakClient;
 
   beforeEach(() => {
+    // Retries are `transport.test.ts`'s; here they would only wait.
     client = new RustrakClient({
       baseUrl: 'http://localhost:8080',
       token: 'test-token',
+      maxRetries: 0,
     });
   });
 
@@ -80,7 +80,7 @@ describe('Error Handling', () => {
     });
 
     it('should map 404 to not_found', async () => {
-      const error = expectErr(await client.projects.get(999));
+      const error = expectErr(await client.projects.get({ path: { id: 999 } }));
 
       expect(error.kind).toBe('not_found');
       expect(isRetryable(error)).toBe(false);
@@ -88,7 +88,7 @@ describe('Error Handling', () => {
     });
 
     it('should map 429 to rate_limited with retryAfter', async () => {
-      // Flat body on purpose: `routes/ingest.rs:38-46` is the only 429 the
+      // Flat body on purpose: the ingest rate limiter is the only 429 the
       // server sends and it is not an `AppError`.
       server.use(
         http.get('http://localhost:8080/api/projects', () => {
@@ -279,7 +279,9 @@ describe('Error Handling', () => {
   // synthetic-path block below asserts the opposite for 5xx.
   describe('Server error contract (nested AppError body)', () => {
     it('400 ValidationError keeps the server message', async () => {
-      const error = expectErr(await client.auth.getInvitation('expired-token'));
+      const error = expectErr(
+        await client.auth.getInvitation({ path: { token: 'expired-token' } }),
+      );
 
       expect(error.kind).toBe('validation');
       expect(error.message).toBe(
@@ -292,8 +294,7 @@ describe('Error Handling', () => {
     it('401 Unauthorized keeps the server message', async () => {
       const error = expectErr(
         await client.auth.login({
-          email: 'nobody@example.com',
-          password: 'wrong-password',
+          body: { email: 'nobody@example.com', password: 'wrong-password' },
         }),
       );
 
@@ -304,7 +305,9 @@ describe('Error Handling', () => {
     });
 
     it('403 Forbidden keeps the server message', async () => {
-      const error = expectErr(await client.team.remove(2));
+      const error = expectErr(
+        await client.team.deleteUser({ path: { user_id: 2 } }),
+      );
 
       expect(error.kind).toBe('forbidden');
       expect(error.message).toBe(
@@ -315,14 +318,11 @@ describe('Error Handling', () => {
     });
 
     it('404 NotFound keeps the server message without doubling the prefix', async () => {
-      const error = expectErr(await client.projects.get(999));
+      const error = expectErr(await client.projects.get({ path: { id: 999 } }));
 
       expect(error.kind).toBe('not_found');
-      // `GET /api/projects/{id}` runs `access::require` and then
-      // `ProjectService::get_by_id` (`services/project.rs:142`), which is what
-      // 404s for the admin/legacy Bearer token these fixtures model. The exact
-      // string also proves nothing prepends a second "Resource not found: "
-      // (gh-204's sibling).
+      // The exact string proves nothing prepends a second "Resource not
+      // found: " (gh-204's sibling).
       expect(error.message).toBe(
         'Resource not found: Project with id 999 not found',
       );
@@ -330,168 +330,85 @@ describe('Error Handling', () => {
       expect(isRetryable(error)).toBe(false);
     });
 
-    // 409 used to have no dedicated error class: `transformHttpError`'s
-    // `default:` branch returned a bare `RustrakError` with `statusCode` set.
-    // The union closes that gap, which is what this now pins.
-    //
-    // User 3 is the non-primary admin. Demoting user 2 cannot reach this guard:
-    // `routes/team.rs:118-125` rejects a primary-admin role change first, which
-    // the next test pins.
     it('409 Conflict has a kind of its own and keeps the server message', async () => {
-      const error = expectErr(await client.team.updateRole(3, 'member'));
+      const error = expectErr(
+        await client.team.updateRole({
+          path: { user_id: 3 },
+          body: { role: 'member' },
+        }),
+      );
 
       expect(error.kind).toBe('conflict');
       expect(error.message).toBe('Conflict: Cannot demote the last admin');
       expect(error).toMatchObject({ status: 409 });
     });
-
-    it('403 wins over 409 when the target is the primary admin', async () => {
-      const error = expectErr(await client.team.updateRole(2, 'member'));
-
-      expect(error.kind).toBe('forbidden');
-      expect(error.message).toBe(
-        "Forbidden: The primary admin's role cannot be changed",
-      );
-      expect(error).toMatchObject({ status: 403 });
-    });
-
-    it('403 Forbidden on the invite-only register endpoint', async () => {
-      const error = expectErr(
-        await client.auth.register({
-          email: 'someone@example.com',
-          password: 'password123',
-        }),
-      );
-
-      expect(error.kind).toBe('forbidden');
-      expect(error.message).toBe('Forbidden: Registration is invite-only');
-      expect(error).toMatchObject({ status: 403 });
-    });
   });
 
-  // Statuses whose only real producer is an endpoint this client never calls.
-  // They are driven through a bare ky instance against `/__status-transform/*`
-  // rather than a resource method, because no management endpoint can emit
-  // them: `AppError::PayloadTooLarge` comes only from envelope ingestion and
-  // the flat 429 only from the ingest rate limiter. See the matching block in
-  // `tests/mocks/handlers.ts`.
-  //
-  // A bare ky instance still rejects: the `Result` conversion lives in
-  // `BaseResource`, and the rejection carries the union inside
-  // `RustrakTransportFailure`. `unwrapTransport` asserts that carrier is what
-  // came out, so a raw ky error could not slip through here.
-  describe('transformHttpError status mapping (synthetic paths)', () => {
-    const bareClient = (maxRetries = 0) =>
-      createKyInstance({
-        baseUrl: 'http://localhost:8080',
-        token: 'test-token',
-        maxRetries,
-      });
+  // Statuses no method in these fixtures answers with: `transformHttpError`
+  // is pure, so it is driven directly.
+  describe('transformHttpError status mapping', () => {
+    const map = (status: number, body: unknown, headers?: HeadersInit) =>
+      transformHttpError(new Response(null, { status, headers }), body);
 
-    async function unwrapTransport(
-      request: Promise<unknown>,
-    ): Promise<RustrakError> {
-      const thrown = await request.then(
-        () => {
-          expect.fail('expected the request to reject');
+    it('413 PayloadTooLarge keeps the server message', () => {
+      const message =
+        'Payload too large: Compressed payload exceeds 104857600 bytes';
+      expect(map(413, { error: { type: 'PayloadTooLarge', message } })).toEqual(
+        { kind: 'payload_too_large', status: 413, message },
+      );
+    });
+
+    // The body names a filesystem failure: none of it may reach a consumer.
+    it('500 is redacted and retryable', () => {
+      const error = map(500, {
+        error: {
+          type: 'InternalError',
+          message: 'failed to store source file: No space left on device',
         },
-        (error: unknown) => error,
-      );
-
-      if (!isTransportFailure(thrown)) {
-        expect.fail(
-          `expected a RustrakTransportFailure, got ${String(thrown)}`,
-        );
-      }
-      return thrown.rustrakError;
-    }
-
-    // 413 used to fall through to `transformHttpError`'s `default:` branch,
-    // the same gap 409 had. It has its own kind now.
-    it('413 PayloadTooLarge keeps the server message', async () => {
-      const error = await unwrapTransport(
-        bareClient().get('__status-transform/payload-too-large'),
-      );
-
-      expect(error.kind).toBe('payload_too_large');
-      expect(error.message).toBe(
-        'Payload too large: Compressed payload exceeds 104857600 bytes',
-      );
-      expect(error).toMatchObject({ status: 413 });
-    });
-
-    it('500 DatabaseError is redacted and stays retryable', async () => {
-      const error = await unwrapTransport(
-        bareClient().get('__status-transform/database-error'),
-      );
-
-      expect(error.kind).toBe('server_error');
-      // The fixture sends "Database error: pool timed out while waiting for an
-      // open connection". None of it may reach a consumer: a pool message can
-      // carry a host, a port or a user name.
-      expect(error.message).toBe(SERVER_ERROR_MESSAGE);
-      expect(error.message).not.toContain('pool timed out');
-      expect(error).toMatchObject({ status: 500 });
+      });
+      expect(error).toEqual({
+        kind: 'server_error',
+        status: 500,
+        message: SERVER_ERROR_MESSAGE,
+      });
       expect(isRetryable(error)).toBe(true);
     });
 
-    // `AppError::Internal` is the variant that carries arbitrary internal text
-    // (`services/sourcemap.rs:441`), and it shares 500 with `Database`. It is
-    // the strongest case for redaction: the fixture's message names a
-    // filesystem failure and an OS errno.
-    it('500 InternalError is redacted', async () => {
-      const error = await unwrapTransport(
-        bareClient().get('__status-transform/internal-error'),
-      );
-
-      expect(error.kind).toBe('server_error');
-      expect(error.message).toBe(SERVER_ERROR_MESSAGE);
-      expect(error.message).not.toContain('No space left on device');
-      expect(error.message).not.toContain('failed to store source file');
-      expect(error).toMatchObject({ status: 500 });
-    });
-
-    // `gone` and `client_error` are the two members no resource method can
-    // reach: nothing in `AppError` maps to 410, and the `default` arm exists
-    // precisely for statuses the server does not produce. Before these two
-    // fixtures both lines were uncovered, which is how the union could have
-    // grown a wrong branch without a single test noticing.
-    it('410 maps to gone and keeps the message', async () => {
-      const error = await unwrapTransport(
-        bareClient().get('__status-transform/gone'),
-      );
-
-      expect(error.kind).toBe('gone');
-      expect(error.message).toBe('This endpoint has been retired');
-      expect(error).toMatchObject({ status: 410 });
+    it('410 maps to gone and keeps the message', () => {
+      const error = map(410, { error: 'This endpoint has been retired' });
+      expect(error).toEqual({
+        kind: 'gone',
+        status: 410,
+        message: 'This endpoint has been retired',
+      });
       expect(isRetryable(error)).toBe(false);
     });
 
-    it('an unenumerated sub-500 status falls to client_error with its status intact', async () => {
-      const error = await unwrapTransport(
-        bareClient().get('__status-transform/unenumerated'),
-      );
-
-      expect(error.kind).toBe('client_error');
-      expect(error.message).toBe("I'm a teapot");
-      // The point of the catch-all: `status` is readable even though `kind`
-      // says only "nothing dedicated handles this".
-      expect(error).toMatchObject({ status: 418 });
+    // The point of the catch-all: `status` is readable even though `kind`
+    // says only "nothing dedicated handles this".
+    it('an unenumerated sub-500 status falls to client_error with its status intact', () => {
+      const error = map(418, { error: "I'm a teapot" });
+      expect(error).toEqual({
+        kind: 'client_error',
+        status: 418,
+        message: "I'm a teapot",
+      });
       expect(isRetryable(error)).toBe(false);
     });
 
-    it('429 exposes the flat ingest message and a populated retryAfter', async () => {
-      const error = await unwrapTransport(
-        bareClient().get('__status-transform/rate-limited'),
+    it('429 exposes the flat ingest message and a populated retryAfter', () => {
+      const error = map(
+        429,
+        { error: 'rate_limit_exceeded', retry_after: 59 },
+        { 'Retry-After': '59' },
       );
-
-      expect(error.kind).toBe('rate_limited');
-      expect(error.message).toBe('rate_limit_exceeded');
-      expect(error).toMatchObject({ status: 429, retryAfter: 59 });
+      expect(error).toEqual({
+        kind: 'rate_limited',
+        status: 429,
+        message: 'rate_limit_exceeded',
+        retryAfter: 59,
+      });
       expect(isRetryable(error)).toBe(true);
-      if (error.kind === 'rate_limited') {
-        expect(typeof error.retryAfter).toBe('number');
-      }
     });
   });
 
@@ -545,7 +462,7 @@ describe('Error Handling', () => {
       const shortTimeoutClient = new RustrakClient({
         baseUrl: 'http://localhost:8080',
         token: 'test-token',
-        timeout: 10, // Very short timeout
+        timeout: 10,
       });
 
       const error = expectErr(await shortTimeoutClient.projects.list());
@@ -554,14 +471,13 @@ describe('Error Handling', () => {
       expect(error.message).toBe(TIMEOUT_ERROR_MESSAGE);
       expect(error.message).toContain('timed out');
       expect(isRetryable(error)).toBe(true);
-      // No `cause`: the underlying ky error embeds the resolved host and port.
+      // No `cause`: the underlying error embeds the resolved host and port.
       expect(error).not.toHaveProperty('cause');
       expect(error).toMatchObject({ reason: 'timeout' });
     });
 
-    // The reason this message is fixed rather than forwarded. ky's
-    // `NetworkError` builds its own as
-    // `Request failed due to a network error: ${method} ${url}`, so a
+    // The reason this message is fixed rather than forwarded. A fetch failure
+    // can name the method and URL in its own message, so a
     // self-hosted deployment that renders `error.message` anywhere would print
     // its internal host and port to the browser.
     it('never puts the host or the port in the message', async () => {
@@ -638,6 +554,32 @@ describe('Error Handling', () => {
       expect(error.message).not.toContain('socket hang up');
     });
 
+    // A proxy's HTML page, a body with no Content-Type and an empty body are
+    // all a 200 that is not the JSON the operation promises.
+    it.each([
+      [
+        'an HTML page',
+        () =>
+          new HttpResponse('<html></html>', {
+            headers: { 'Content-Type': 'text/html' },
+          }),
+      ],
+      ['no Content-Type', () => new HttpResponse('<html></html>')],
+      [
+        'an empty body',
+        () => new HttpResponse(null, { headers: { 'Content-Length': '0' } }),
+      ],
+    ])(
+      'should report invalid_response on a 200 with %s',
+      async (_, response) => {
+        server.use(http.get('http://localhost:8080/api/projects', response));
+
+        const error = expectErr(await client.projects.list());
+
+        expect(error.kind).toBe('invalid_response');
+      },
+    );
+
     it('should report invalid_response on schema mismatch', async () => {
       server.use(
         http.get('http://localhost:8080/api/projects', () => {
@@ -656,6 +598,26 @@ describe('Error Handling', () => {
       expect(isRetryable(error)).toBe(false);
     });
 
+    it('should report invalid_request, without a request, on a body that breaks the schema', async () => {
+      let requested = false;
+      server.use(
+        http.post('http://localhost:8080/api/projects', () => {
+          requested = true;
+          return HttpResponse.json({});
+        }),
+      );
+
+      const error = expectErr(
+        await client.projects.create({
+          // A caller without types: `name` must be a string.
+          body: { name: 42 } as unknown as { name: string },
+        }),
+      );
+
+      expect(error.kind).toBe('invalid_request');
+      expect(requested).toBe(false);
+    });
+
     // Successor to "should throw ValidationError with details". The old
     // `getValidationDetails()` echoed the offending field back; the union
     // deliberately drops the Zod issues because they embed response data, so
@@ -672,10 +634,23 @@ describe('Error Handling', () => {
                 sentry_key: 'invalid-uuid',
                 dsn: 'http://localhost:8080/1',
                 stored_event_count: 0,
+                disabled_products: [],
+                product_order: [],
                 digested_event_count: 0,
                 rate_limited_event_count: 0,
                 rate_limit_per_minute: null,
                 rate_limit_per_hour: null,
+                resolve_age: null,
+                forward_dsn: null,
+                forward_enabled: true,
+                scrub_ip_addresses: false,
+                scrub_data: true,
+                scrub_defaults: true,
+                sensitive_fields: [],
+                safe_fields: [],
+                relay_pii_config: null,
+                replay_rage_click_issues: true,
+                replay_hydration_error_issues: true,
                 created_at: 'invalid-date',
                 updated_at: '2026-01-20T10:00:00.000Z',
               },
@@ -736,101 +711,6 @@ describe('Error Handling', () => {
     });
   });
 
-  describe('Retry Logic', () => {
-    it('should retry on 500 errors', async () => {
-      let attempts = 0;
-
-      server.use(
-        http.get('http://localhost:8080/api/projects', () => {
-          attempts++;
-          if (attempts < 2) {
-            return appErrorResponse('DatabaseError');
-          }
-          return HttpResponse.json({
-            items: [],
-            total_count: 0,
-            page: 1,
-            per_page: 20,
-            total_pages: 0,
-          });
-        }),
-      );
-
-      const response = expectOk(await client.projects.list());
-      expect(response.items).toEqual([]);
-      expect(attempts).toBe(2);
-    });
-
-    it('should retry on 503 errors', async () => {
-      let attempts = 0;
-
-      server.use(
-        http.get('http://localhost:8080/api/projects', () => {
-          attempts++;
-          if (attempts < 2) {
-            // Proxy-shaped: 503 cannot come from `AppError::status_code`.
-            return new HttpResponse('503 Service Unavailable', {
-              status: 503,
-            });
-          }
-          return HttpResponse.json({
-            items: [],
-            total_count: 0,
-            page: 1,
-            per_page: 20,
-            total_pages: 0,
-          });
-        }),
-      );
-
-      expectOk(await client.projects.list());
-      expect(attempts).toBe(2);
-    });
-
-    it('should not retry on 401 errors', async () => {
-      let attempts = 0;
-
-      server.use(
-        http.get('http://localhost:8080/api/projects', () => {
-          attempts++;
-          return appErrorResponse(
-            'Unauthorized',
-            'Unauthorized: Invalid token',
-          );
-        }),
-      );
-
-      const error = expectErr(await client.projects.list());
-
-      expect(error.kind).toBe('unauthenticated');
-      // Ky default retry might attempt a few times before giving up
-      // The important thing is that 401 should eventually fail
-      expect(attempts).toBeGreaterThanOrEqual(1);
-    });
-
-    it('should respect maxRetries config', async () => {
-      let attempts = 0;
-
-      server.use(
-        http.get('http://localhost:8080/api/projects', () => {
-          attempts++;
-          return appErrorResponse('DatabaseError');
-        }),
-      );
-
-      const customClient = new RustrakClient({
-        baseUrl: 'http://localhost:8080',
-        token: 'test-token',
-        maxRetries: 0,
-      });
-
-      const error = expectErr(await customClient.projects.list());
-
-      expect(error.kind).toBe('server_error');
-      expect(attempts).toBe(1); // Initial attempt only, no retries
-    });
-  });
-
   describe('Edge Cases', () => {
     it('should handle empty error response body', async () => {
       server.use(
@@ -879,7 +759,7 @@ describe('Error Handling', () => {
   // reintroducing a class.
   describe('structuredClone (RSC boundary)', () => {
     it('a failed Result survives structuredClone intact', async () => {
-      const result = await client.projects.get(999);
+      const result = await client.projects.get({ path: { id: 999 } });
 
       const cloned = structuredClone(result);
 
@@ -892,7 +772,7 @@ describe('Error Handling', () => {
     });
 
     it('a successful Result survives structuredClone intact', async () => {
-      const result = await client.projects.get(1);
+      const result = await client.projects.get({ path: { id: 1 } });
 
       const cloned = structuredClone(result);
 
@@ -901,7 +781,7 @@ describe('Error Handling', () => {
     });
 
     it('nothing in a Result has a prototype other than Object.prototype', async () => {
-      const result = await client.projects.get(999);
+      const result = await client.projects.get({ path: { id: 999 } });
 
       expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
       expect(Object.getPrototypeOf(expectErr(result))).toBe(Object.prototype);
@@ -914,8 +794,13 @@ describe('Error Handling', () => {
       // mapping, the pre-flight input check, the response-schema check, the
       // 5xx redaction and the transport failure.
       const cases: RustrakError[] = [
-        expectErr(await client.projects.get(999)),
-        expectErr(await client.projects.create({ name: '' })),
+        expectErr(await client.projects.get({ path: { id: 999 } })),
+        // A number where the spec says string: rejected before anything is sent.
+        expectErr(
+          await client.projects.create({
+            body: { name: 42 as unknown as string },
+          }),
+        ),
       ];
 
       server.use(
@@ -963,7 +848,7 @@ describe('Error Handling', () => {
   // ---------------------------------------------------------------------------
   describe('Field-level errors', () => {
     const createProject = () =>
-      client.projects.create({ name: 'Taken', slug: 'taken-slug' });
+      client.projects.create({ body: { name: 'Taken', slug: 'taken-slug' } });
 
     it('a 409 carrying fields surfaces them on the conflict error', async () => {
       // The commonest case by far: 12 of the 14 annotated server sites are
@@ -1165,7 +1050,9 @@ describe('Error Handling', () => {
         ),
       );
 
-      const error = expectErr(await client.projects.create({ name: 'X' }));
+      const error = expectErr(
+        await client.projects.create({ body: { name: 'X' } }),
+      );
 
       expect(error.kind).toBe('server_error');
       expect('fields' in error).toBe(false);

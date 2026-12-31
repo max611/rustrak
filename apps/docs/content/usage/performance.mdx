@@ -1,0 +1,101 @@
+---
+description: "Track endpoint and page-load latency, throughput and failure rate in Rustrak from the transactions Sentry SDKs send when tracing is on."
+---
+
+# Performance
+
+Performance shows how long each endpoint or page load takes, how often it runs and how often it fails, from the transactions your SDK sends.
+
+## Turn on tracing
+
+Set a sample rate in the SDK. `1.0` sends every transaction, `0.2` one in five:
+
+```javascript
+Sentry.init({
+  dsn: 'YOUR_DSN',
+  tracesSampleRate: 0.2,
+});
+```
+
+```python
+sentry_sdk.init(dsn="YOUR_DSN", traces_sample_rate=0.2)
+```
+
+The SDK names each transaction after the route or page (`POST /api/orders`, `/checkout`) and records spans inside it: database queries, outgoing HTTP calls, cache reads. Rustrak also accepts spans sent on their own, outside a transaction. In a browser project, page loads also feed [Web Vitals](/usage/web-vitals).
+
+### SDKs that stream spans
+
+The JavaScript SDKs from version 11 send no transactions by default (`traceLifecycle: 'stream'`): each span is sent when it ends, and the one at the root of a request or page load is marked as its segment's root. Rustrak shows that root as a transaction, and the segment's other spans as its waterfall, so these pages work the same in both modes and no SDK option is needed. A span that ends after its root, like the LCP of a page, joins the transaction when it arrives.
+
+Two things differ from a transaction the SDK sends whole:
+
+- **Status** is `ok` or `error`. The SDK sends the specific one (`not_found`, `internal_error`) as the `sentry.status.message` attribute of the root.
+- **Platform** is the SDK's language (`javascript` for `sentry.javascript.nextjs`), because a streamed span carries none.
+
+### OpenTelemetry
+
+An app instrumented with OpenTelemetry can send its traces straight to Rustrak, with no Sentry SDK. Point its OTLP exporter at the project, over HTTP. For a DSN of `https://<key>@rustrak.example.com/3`:
+
+```bash
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="https://rustrak.example.com/api/3/integration/otlp/v1/traces"
+export OTEL_EXPORTER_OTLP_TRACES_HEADERS="x-sentry-auth=sentry sentry_key=<key>"
+export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="http/protobuf"
+```
+
+It is the endpoint Sentry has, so an exporter set up for Sentry only needs the new address and key. Protobuf and JSON both work; gRPC does not.
+
+A span with no parent becomes a transaction, and so does one whose parent ran in another service. The spans under it are its waterfall, in whatever order the exporter sends them. The environment is read from the `deployment.environment.name` resource attribute (or the older `deployment.environment`) and the release from `service.version`.
+
+- **Another service's parent** is known from the span's OTLP flags. An older OpenTelemetry SDK does not send them, and its spans then join the caller's transaction, if the caller sends its traces to the same project.
+- **Span events and links** are not stored, and an exception recorded on a span does not open an issue.
+- **Logs and metrics** have no OTLP endpoint yet.
+- **Size:** a request over 12 MB, or with more than 250,000 spans and attributes, is refused with `413`. So is one whose spans take over 32 MB once each has its own copy of the resource's attributes. Lower the exporter's batch size if you see it.
+
+## The endpoint list
+
+**Performance** groups transactions by name and operation (`http.server`, `pageload`) into endpoints:
+
+| Column | What it is |
+|---|---|
+| **Time spent** | This endpoint's share of the total time of all endpoints. Start here: it is where speeding up pays off most |
+| **Calls** | Transactions in the window |
+| **Average** | Mean duration |
+| **p95** | 95% of calls were faster than this |
+| **Failures** | Share of calls whose trace status is not `ok` |
+
+The window button (`14d` by default, 90 days at most) and the environment filter narrow the numbers. Search the list by name, and save a search you repeat as a [view](/usage/saved-views).
+
+## An endpoint's page
+
+Click an endpoint to see calls per minute, p50 and p95, failures and time spent, then latency and calls over time, and the slowest samples of the window.
+
+Open a sample to see its trace: the transaction and its spans as a waterfall. Click a span for its operation, description, duration, start, status and self time (its duration minus its children's). The request, tags and user the SDK attached are next to the trace.
+
+<InteractiveDemo src="/demos/performance.openshowcase" />
+
+## API
+
+Read transactions with an [API token](/usage/tokens):
+
+```bash
+curl -H "Authorization: Bearer $RUSTRAK_TOKEN" \
+  "$RUSTRAK_URL/api/projects/3/transactions?name=POST%20/api/orders&op=http.server&sort=slowest&period=7d"
+```
+
+| Parameter | What it does |
+|---|---|
+| `name`, `op`, `status`, `environment`, `release` | Exact match on each |
+| `sort` | `slowest` for the longest first. Newest first otherwise |
+| `period` | Window such as `24h`, `7d`, `14d`. 90 days when absent, and at most |
+| `page`, `per_page` | Pagination. `per_page` is 20 by default, at most 100 |
+
+`GET /api/projects/{id}/transactions/stats` returns the endpoint list, and `GET /api/projects/{id}/spans` lists spans, filtered by `op`, `status`, `trace_id` or `operation_type` over the same kind of window. With a `trace_id` and no `period`, it returns every span of that trace, whatever its age.
+
+### Totals stop at 1000
+
+The transaction and span lists count matches up to 1000, because an exact count reads every matching row and these are the largest tables. When more match:
+
+- `total_count` is `1000` and `total_capped` is `true`.
+- `total_pages` covers those 1000 only. The pages after it still exist.
+
+To read every match, ask for the next page until one comes back with fewer than `per_page` items. The endpoint list counts endpoints exactly.

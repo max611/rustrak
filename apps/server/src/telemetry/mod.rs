@@ -14,12 +14,12 @@ pub mod reporter;
 pub mod resources;
 pub mod volume;
 
-pub use counters::{Counters, Health, Rejection};
+pub use counters::{Counters, Health, PluginHealth, PluginOutcome, Rejection, Shed};
 pub use identity::instance_id;
-pub use report::{ConfigFacts, Report, Sink, SinkError, Volume, SCHEMA};
+pub use report::{ConfigFacts, Plugins, Report, SCHEMA, Sink, SinkError, Volume};
 pub use reporter::{Context, Reporter, Schedule};
-pub use resources::{probe, Rss, Sampler};
-pub use volume::alert_providers;
+pub use resources::{Rss, Sampler, probe};
+pub use volume::{alert_providers, github_connected};
 
 use crate::config::TelemetryConfig;
 
@@ -103,22 +103,11 @@ pub fn install_panic_hook(counters: &'static Counters) {
     }));
 }
 
-/// `3.46.1` reads as `3.46`, `16.4 (Debian 16.4-1)` as `16.4`.
-pub fn major_minor(raw: &str) -> String {
-    raw.split(|c: char| !c.is_ascii_digit() && c != '.')
-        .next()
-        .unwrap_or("")
-        .split('.')
-        .take(2)
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
 /// The file behind a `sqlite:` `DATABASE_URL`, for its size. `None` for any
 /// other engine and for an in-memory database.
 pub fn sqlite_path_from_url(url: &str) -> Option<std::path::PathBuf> {
     let rest = url.strip_prefix("sqlite:")?;
-    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    let rest = rest.trim_prefix("//");
     let path = rest.split('?').next().unwrap_or("");
     (!path.is_empty() && path != ":memory:").then(|| std::path::PathBuf::from(path))
 }

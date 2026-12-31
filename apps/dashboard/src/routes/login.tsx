@@ -1,119 +1,143 @@
+import { Skeleton, Text, Wordmark } from '@rustrak/ui';
+import { noop, useQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { useTranslations } from 'use-intl';
-import { getSsoConfig } from '@/features/user/api/queries';
-import { translator } from '@/shared/i18n/intl';
+import { userQueries } from '@/features/user/api/queries';
+import { ssoConfigPollInterval } from '@/features/user/model/sso';
+import { useTranslations } from '@/shared/i18n/use-translations';
 import { Link } from '@/shared/ui/components/link';
-import { RustrakWordmark } from '@/shared/ui/components/rustrak-wordmark';
+import { PageLoading } from '@/shared/ui/components/page-loading';
 import { LoginForm } from './-components/login-form';
+import { LoginOrbit } from './-components/login-orbit';
 
 /**
- * `/login`, where the Next app had `/auth/login`.
- *
- * **The one address this migration changes, and it had to.** `/auth` is the
+ * `/login`, not `/auth/login`: `/auth` is the
  * API's namespace — `/auth/me`, `/auth/login` as a POST — and now that the
  * page and the API answer on the same origin, a page at `/auth/login` would be
  * a GET the API scope claims and has no handler for. `routes::dashboard` keeps
  * the five API prefixes for the server precisely so that a mistyped endpoint
  * stays a JSON answer rather than becoming HTML, and carving a hole in that
  * list for one page would give up the property for every other path under it.
- *
- * Nothing else moved: `/projects`, `/settings/...`, `/invite/<token>` and every
- * project route are the addresses they were.
  */
 export const Route = createFileRoute('/login')({
-  validateSearch: (search: Record<string, unknown>): { error?: string } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { error?: string; step?: 'two-factor' } => ({
     error: typeof search.error === 'string' ? search.error : undefined,
+    // Where an SSO login lands when the account has two-factor sign-in: the
+    // server holds the pending sign-in and waits for the code.
+    step: search.step === 'two-factor' ? 'two-factor' : undefined,
   }),
-  loader: async () => {
-    const result = await getSsoConfig();
-    return result.success ? result.data : null;
-  },
-  head: () => {
-    const t = translator('auth');
-    return {
-      meta: [
-        { title: t('meta.title') },
-        { name: 'description', content: t('meta.description') },
-      ],
-    };
+  loader: ({ context: { queryClient } }) => {
+    void queryClient.query(userQueries.ssoConfig()).catch(noop);
   },
   component: LoginPage,
 });
 
 function LoginPage() {
   const t = useTranslations('auth');
-  const ssoConfig = Route.useLoaderData();
+  // `useQuery`, not a suspending read: a failed lookup leaves the password
+  // form, and the server decides whether it is allowed. The form waits for
+  // the answer, though, so it does not reshape under the reader.
+  //
+  // `enabled` follows the server's discovery, which may still be running: a
+  // page opened while the provider is down would otherwise keep hiding the
+  // SSO button after the provider comes back, since the answer is cached and
+  // nothing here would ask again. Poll while a configured provider is off,
+  // which is rare and only while someone is looking at the login page, and
+  // stop as soon as the server reports the provider.
+  const sso = useQuery({
+    ...userQueries.ssoConfig(),
+    refetchInterval: (query) => ssoConfigPollInterval(query.state.data),
+  });
   const search = Route.useSearch();
   const ssoFailed = search.error === 'sso';
 
   return (
-    <div className="min-h-screen flex">
-      {/* Left Panel - Decorative (hidden on mobile) */}
-      <div className="hidden lg:flex lg:w-1/2 bg-background flex-col justify-between p-12 relative overflow-hidden">
-        {/* Background gradient */}
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,_hsl(var(--card)),_transparent_50%)]" />
-        <div className="absolute bottom-0 left-0 right-0 h-32 bg-gradient-to-t from-background to-transparent z-10" />
+    <main className="flex min-h-screen bg-canvas">
+      <title>{t('meta.title')}</title>
 
-        {/* Brand */}
-        <Link href="/" className="relative z-20 flex items-center w-fit">
-          <RustrakWordmark className="h-[22px] w-auto" />
+      {/* The sheet the dashboard's pages sit on, here holding only the brand,
+          so signing in already happens inside the product's frame. */}
+      <aside className="relative my-frame ms-frame hidden flex-[1.2] overflow-hidden rounded-3xl border border-border-subtle bg-panel lg:block">
+        <LoginOrbit />
+        {/* What the copy needs behind it, then the edges falling away to the
+            frame's own tone, over everything but the copy. */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-linear-to-t from-panel from-40% to-transparent"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 backdrop-blur-[6px] mask-[radial-gradient(ellipse_at_50%_44%,transparent_50%,#000_95%)]"
+        />
+        <div
+          aria-hidden="true"
+          className="login-vignette pointer-events-none absolute inset-0 rounded-3xl"
+        />
+        <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 p-10 motion-safe:animate-login-rise motion-safe:[animation-delay:300ms]">
+          <p className="text-fg text-page-title">{t('panel.title')}</p>
+          <Text render={<p />} tone="muted">
+            {t('panel.subtitle')}
+          </Text>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col gap-10 p-8 lg:p-10">
+        {/* On a wide screen the mark is at the centre of the panel. */}
+        <Link
+          href="/"
+          className="flex w-fit motion-safe:animate-login-rise lg:hidden"
+        >
+          <Wordmark className="h-[22px] w-auto text-fg" />
         </Link>
 
-        {/* Welcome message */}
-        <div className="relative z-20 max-w-xl">
-          <h2 className="text-6xl xl:text-7xl font-extrabold tracking-tighter leading-[1.05] mb-8">
-            {t('heroTitle')}
-            <span className="text-primary">.</span>
-          </h2>
-          <p className="text-muted-foreground text-lg font-medium leading-relaxed max-w-md">
-            {t('heroDescription')}
-          </p>
-
-          {/* Stats */}
-          <div className="mt-12 flex items-center gap-8">
-            <div>
-              <span className="text-2xl font-bold text-primary">50MB</span>
-              <p className="text-sm text-muted-foreground">
-                {t('statMemoryFootprint')}
-              </p>
-            </div>
-            <div>
-              <span className="text-2xl font-bold text-primary">&lt;50ms</span>
-              <p className="text-sm text-muted-foreground">
-                {t('statIngestionLatency')}
-              </p>
-            </div>
-            <div>
-              <span className="text-2xl font-bold text-primary">10k+</span>
-              <p className="text-sm text-muted-foreground">
-                {t('statEventsPerSecond')}
-              </p>
-            </div>
-          </div>
+        <div className="login-stagger mx-auto my-auto w-full max-w-[22rem]">
+          {sso.isPending ? (
+            <LoginFormLoading />
+          ) : (
+            <LoginForm
+              ssoConfig={sso.data ?? null}
+              ssoFailed={ssoFailed}
+              codeStep={search.step === 'two-factor'}
+            />
+          )}
         </div>
 
-        {/* Footer. No version: the instance version is told to signed-in
-            people only, and this page is the one surface every stranger
-            reaches. The server withholds it from anonymous callers for the same
-            reason, so printing it here would give away what the API will not.
-            It lives on `settings/about` instead. */}
-        <div className="relative z-20 flex items-end text-xs text-muted-foreground font-mono">
-          <p>&copy; {new Date().getFullYear()} Rustrak</p>
+        <nav className="mx-auto flex items-center gap-3 motion-safe:animate-login-rise motion-safe:[animation-delay:650ms] text-meta text-fg-subtle">
+          <a href="https://rustrak.dev" className="hover:text-fg">
+            {t('footer.docs')}
+          </a>
+          <span aria-hidden="true">·</span>
+          <a
+            href="https://github.com/rustrak/rustrak"
+            className="hover:text-fg"
+          >
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </main>
+  );
+}
+
+/** The form's heading as itself, its fields and button while SSO is asked. */
+function LoginFormLoading() {
+  const t = useTranslations('auth');
+  return (
+    <PageLoading>
+      <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-fg text-page-title">{t('form.title')}</h1>
+          <Text render={<p />} tone="muted">
+            {t('form.subtitle')}
+          </Text>
+        </div>
+        <div className="flex flex-col gap-4">
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="mt-2 h-10 w-full" />
         </div>
       </div>
-
-      {/* Right Panel - Form */}
-      <div className="w-full lg:w-1/2 bg-card flex items-center justify-center p-8 lg:p-12">
-        <div className="w-full max-w-[420px] space-y-10">
-          {/* Mobile brand (hidden on desktop) */}
-          <div className="lg:hidden flex items-center mb-8">
-            <RustrakWordmark className="h-[22px] w-auto" />
-          </div>
-
-          {/* Form */}
-          <LoginForm ssoConfig={ssoConfig} ssoFailed={ssoFailed} />
-        </div>
-      </div>
-    </div>
+    </PageLoading>
   );
 }

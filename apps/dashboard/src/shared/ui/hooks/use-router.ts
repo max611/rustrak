@@ -1,49 +1,41 @@
-import {
-  useNavigate,
-  useRouter as useTanStackRouter,
-} from '@tanstack/react-router';
+import { useNavigate, useRouterState } from '@tanstack/react-router';
 import { useMemo } from 'react';
 
-/**
- * The four things this application ever asked a router to do.
- *
- * It reads like `next/navigation`'s `useRouter` because it is the same four
- * calls at the same forty call sites; only what happens underneath changed.
- * Keeping the shape meant the framework move touched the import line of those
- * files and nothing else, which is the difference between a diff a reviewer
- * can read and one they can only trust.
- *
- * `refresh` is the one worth reading twice. Under Next it re-ran the Server
- * Components for the current URL and reconciled, so scroll position and open
- * dialogs survived. `router.invalidate()` is the same promise kept the same
- * way: it re-runs the route loaders and re-renders from their answers, without
- * unmounting the tree. `location.reload()` would have been neither.
- */
-export interface AppRouter {
-  push(href: string): void;
-  replace(href: string): void;
-  back(): void;
-  /** Re-run the loaders for the routes currently on screen. */
-  refresh(): Promise<void>;
-}
-
-export function useRouter(): AppRouter {
+/** Navigation by `href`, for the call sites that build one. */
+export function useRouter() {
   const navigate = useNavigate();
-  const router = useTanStackRouter();
 
   return useMemo(
     () => ({
       push: (href: string) => {
-        void navigate({ href });
+        void navigate({ href, state: { entry: true } });
       },
       replace: (href: string) => {
         void navigate({ href, replace: true });
       },
-      back: () => {
-        router.history.back();
-      },
-      refresh: () => router.invalidate(),
     }),
-    [navigate, router],
+    [navigate],
   );
+}
+
+declare module '@tanstack/react-router' {
+  interface HistoryState {
+    /** Arrived by a link or `push`, not by the page changing its own search. */
+    entry?: boolean;
+  }
+}
+
+/**
+ * Whether the reader came in through a link (the logo, the sidebar, a
+ * `push`), as opposed to the page rewriting its own address: a filter
+ * cleared on the page and a visit by its link can be the same address.
+ *
+ * Read from the location on screen (`resolvedLocation`), not the one being
+ * loaded: a page on its way out must not take the next page's link for its
+ * own arrival.
+ */
+export function useEntered(): boolean {
+  return useRouterState({
+    select: (state) => state.resolvedLocation?.state.entry === true,
+  });
 }

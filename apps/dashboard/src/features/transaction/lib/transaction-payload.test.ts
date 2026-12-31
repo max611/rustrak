@@ -1,8 +1,14 @@
-import type { TransactionDetail } from '@rustrak/client';
+import type { TransactionDetailResponse } from '@rustrak/client';
 import { describe, expect, it } from 'vitest';
-import { readTransactionPayload } from './transaction-payload';
+import {
+  readMeasurements,
+  readTransactionPayload,
+  waterfallSpans,
+} from './transaction-payload';
 
-function txn(over: Partial<TransactionDetail> = {}): TransactionDetail {
+function txn(
+  over: Partial<TransactionDetailResponse> = {},
+): TransactionDetailResponse {
   return {
     id: 't1',
     transaction_name: 'GET /',
@@ -11,7 +17,7 @@ function txn(over: Partial<TransactionDetail> = {}): TransactionDetail {
     start_timestamp: '2026-01-01T00:00:00.000Z',
     data: {},
     ...over,
-  } as unknown as TransactionDetail;
+  } as unknown as TransactionDetailResponse;
 }
 
 describe('readTransactionPayload', () => {
@@ -131,105 +137,6 @@ describe('readTransactionPayload', () => {
       ((span.timestamp as number) - (span.start_timestamp as number)) * 1000;
 
     expect(durationMs).toBeCloseTo(300, 3);
-    // Math.max over a string is NaN, which takes the whole waterfall window.
-    expect(
-      Math.max(payload.transactionStart, span.timestamp as number),
-    ).not.toBeNaN();
-  });
-
-  it('reads a span timestamp with no offset as UTC, the way Relay does', () => {
-    const [span] = readTransactionPayload(
-      txn({
-        data: {
-          spans: [
-            {
-              span_id: 's1',
-              start_timestamp: 1757000000.5,
-              timestamp: '2025-09-04T15:33:20.8',
-            },
-          ],
-        },
-      }),
-    ).spans;
-
-    expect(span.timestamp).toBeCloseTo(1757000000.8, 3);
-  });
-
-  it('rejects date strings Relay would not have accepted', () => {
-    const [span] = readTransactionPayload(
-      txn({
-        data: {
-          spans: [
-            // Date.parse turns both of these into a finite epoch.
-            { span_id: 's1', start_timestamp: '2025/09/04', timestamp: '0' },
-          ],
-        },
-      }),
-    ).spans;
-
-    expect(span.start_timestamp).toBeUndefined();
-    expect(span.timestamp).toBeUndefined();
-  });
-
-  it('keeps microsecond precision so a sub-ms span is not negative', () => {
-    // Both ends are the same instant; the SDK just encodes them differently.
-    const [span] = readTransactionPayload(
-      txn({
-        data: {
-          spans: [
-            {
-              span_id: 's1',
-              start_timestamp: 1757000000.123456,
-              timestamp: '2025-09-04T15:33:20.123456Z',
-            },
-          ],
-        },
-      }),
-    ).spans;
-
-    expect(span.timestamp).toBe(1757000000.123456);
-    expect(
-      ((span.timestamp as number) - (span.start_timestamp as number)) * 1000,
-    ).toBe(0);
-  });
-
-  it('rejects calendar-impossible dates instead of rolling them forward', () => {
-    const [span] = readTransactionPayload(
-      txn({
-        data: {
-          spans: [
-            {
-              span_id: 's1',
-              // Date.parse turns these into March 2nd and March 1st.
-              start_timestamp: '2025-02-30T00:00:00Z',
-              timestamp: '2025-02-29T00:00:00Z',
-            },
-          ],
-        },
-      }),
-    ).spans;
-
-    expect(span.start_timestamp).toBeUndefined();
-    expect(span.timestamp).toBeUndefined();
-  });
-
-  it('rejects hour 24, which Date.parse rolls into the next day', () => {
-    const [span] = readTransactionPayload(
-      txn({
-        data: {
-          spans: [
-            {
-              span_id: 's1',
-              start_timestamp: '2025-09-04T24:00:00Z',
-              timestamp: '2025-09-04T23:59:59Z',
-            },
-          ],
-        },
-      }),
-    ).spans;
-
-    expect(span.start_timestamp).toBeUndefined();
-    expect(span.timestamp).toBe(1757030399);
   });
 
   it('prefers the payload epoch seconds over the row timestamps', () => {
@@ -260,5 +167,121 @@ describe('readTransactionPayload', () => {
     expect(payload.transactionStart).toBe(
       Date.parse('2026-01-01T00:00:10.000Z') / 1000,
     );
+  });
+});
+
+describe('waterfallSpans', () => {
+  it('puts the transaction at the root and its spans on its clock', () => {
+    const payload = readTransactionPayload(
+      txn({
+        data: {
+          start_timestamp: 100,
+          timestamp: 100.5,
+          contexts: { trace: { span_id: 'r', op: 'http.server' } },
+          spans: [
+            {
+              span_id: 'a',
+              parent_span_id: 'r',
+              op: 'db',
+              description: 'SELECT 1',
+              start_timestamp: 100.1,
+              timestamp: 100.2,
+            },
+            // Its parent was never sent: it hangs off the root, not nowhere.
+            {
+              span_id: 'b',
+              parent_span_id: 'gone',
+              start_timestamp: 100.3,
+              timestamp: 100.4,
+              status: 'internal_error',
+            },
+          ],
+        },
+      }),
+    );
+
+    const rows = waterfallSpans(payload, 'GET /');
+    expect(rows[0]).toMatchObject({
+      id: 'r',
+      parentId: null,
+      op: 'http.server',
+      description: 'GET /',
+      startMs: 0,
+    });
+    expect(rows[0]?.endMs).toBeCloseTo(500);
+    expect(rows[1]).toMatchObject({ id: 'a', parentId: 'r', op: 'db' });
+    expect(rows[1]?.startMs).toBeCloseTo(100);
+    expect(rows[2]).toMatchObject({ parentId: 'r', status: 'internal_error' });
+    // Self time: its own duration less its children's, 500 - 100 - 100.
+    expect(rows[0]?.selfMs).toBeCloseTo(300);
+    expect(rows[1]?.selfMs).toBeCloseTo(100);
+  });
+
+  it("takes a span's self time from the SDK when it sent one", () => {
+    const payload = readTransactionPayload(
+      txn({
+        data: {
+          start_timestamp: 100,
+          timestamp: 101,
+          spans: [
+            {
+              span_id: 'a',
+              start_timestamp: 100,
+              timestamp: 100.5,
+              exclusive_time: 42,
+            },
+          ],
+        },
+      }),
+    );
+    expect(waterfallSpans(payload, 'GET /')[1]?.selfMs).toBe(42);
+  });
+
+  it('counts time children share only once', () => {
+    const payload = readTransactionPayload(
+      txn({
+        data: {
+          start_timestamp: 100,
+          timestamp: 101,
+          contexts: { trace: { span_id: 'r' } },
+          // Two in parallel over the same 400 ms, one after them for 100 ms.
+          spans: [
+            { span_id: 'a', start_timestamp: 100.1, timestamp: 100.5 },
+            { span_id: 'b', start_timestamp: 100.1, timestamp: 100.5 },
+            { span_id: 'c', start_timestamp: 100.5, timestamp: 100.6 },
+          ],
+        },
+      }),
+    );
+    expect(waterfallSpans(payload, 'GET /')[0]?.selfMs).toBeCloseTo(500);
+  });
+
+  it('keeps a span with no clock as an unfinished row', () => {
+    const payload = readTransactionPayload(
+      txn({ data: { spans: [{ span_id: 'x' }] } }),
+    );
+    const rows = waterfallSpans(payload, 'GET /');
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toMatchObject({ id: 'x', startMs: 0, unfinished: true });
+  });
+});
+
+describe('readMeasurements', () => {
+  it('rates the web vitals first and keeps the rest', () => {
+    const rows = readMeasurements({
+      custom: { value: 3, unit: 'none' },
+      lcp: { value: 4200, unit: 'millisecond' },
+      cls: { value: 0.05, unit: '' },
+      junk: 'x',
+    });
+    expect(rows.map((r) => r.key)).toEqual(['lcp', 'cls', 'custom']);
+    expect(rows[0]).toMatchObject({ vital: true, rating: 'poor' });
+    expect(rows[1]).toMatchObject({ rating: 'good' });
+    expect(rows[2]).toMatchObject({ vital: false, rating: null });
+  });
+
+  it('never reads an inherited name as a vital', () => {
+    const [row] = readMeasurements({ constructor: { value: 1 } });
+    expect(row).toMatchObject({ vital: false, rating: null });
   });
 });

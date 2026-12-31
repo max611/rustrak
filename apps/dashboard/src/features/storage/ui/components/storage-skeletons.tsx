@@ -1,96 +1,84 @@
-import {
-  Card,
-  CardContent,
-  CardHeader,
-} from '@/shared/ui/components/shadcn/card';
-import { Skeleton } from '@/shared/ui/components/shadcn/skeleton';
+import { SettingSection, SettingsHeader, Skeleton } from '@rustrak/ui';
+import { useTranslations } from '@/shared/i18n/use-translations';
 
-/** Fallback for the overview cards while the storage summary loads. */
-export function SummaryCardsSkeleton() {
+/**
+ * `StorageView` before its retention lands: the same header, without the
+ * actions that need it, and every panel in its figures-loading state.
+ */
+export function StorageViewSkeleton({
+  title,
+  subtitle,
+}: {
+  title: string;
+  subtitle: string;
+}) {
+  const t = useTranslations('storage');
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-      {Array.from({ length: 5 }).map((_, i) => (
-        <Card key={i} size="sm">
-          <CardContent>
-            <div className="flex items-center gap-1.5 mb-1">
-              <Skeleton className="size-3.5 rounded" />
-              <Skeleton className="h-3 w-20" />
-            </div>
-            <Skeleton className="h-6 w-24 mt-1" />
-            <Skeleton className="h-3 w-16 mt-1.5" />
-          </CardContent>
-        </Card>
-      ))}
+    <div className="min-w-0">
+      <SettingsHeader title={title} description={subtitle} />
+      <SettingSection title={t('overview.title')}>
+        <OverviewSkeleton />
+      </SettingSection>
+      <SettingSection title={t('projects.retention')}>
+        <LineSkeleton />
+      </SettingSection>
+      <SettingSection title={t('age.title')} description={t('age.description')}>
+        <div className="px-5 py-4">
+          <ChartSkeleton />
+        </div>
+      </SettingSection>
+      <SettingSection title={t('projects.title')}>
+        <ProjectsSkeleton />
+      </SettingSection>
     </div>
   );
 }
 
-/** Fallback for the per-project breakdown table while it loads. */
-export function ProjectsTableSkeleton() {
+/** The overview's place while the figures load, inside its section. */
+export function OverviewSkeleton() {
   return (
-    <Card className="mb-6">
-      <CardHeader>
-        <Skeleton className="h-5 w-28" />
-        <Skeleton className="h-4 w-72 mt-1" />
-      </CardHeader>
-      <CardContent>
-        {/* Mobile */}
-        <div className="md:hidden space-y-3">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <div key={i} className="rounded-lg border p-3 space-y-2">
-              <Skeleton className="h-4 w-40" />
-              <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-                <Skeleton className="h-3 w-16" />
-                <Skeleton className="h-3 w-12 ml-auto" />
-                <Skeleton className="h-3 w-20" />
-                <Skeleton className="h-3 w-12 ml-auto" />
-                <Skeleton className="h-3 w-12" />
-                <Skeleton className="h-3 w-12 ml-auto" />
-                <Skeleton className="h-3 w-20" />
-                <Skeleton className="h-3 w-12 ml-auto" />
-                <Skeleton className="h-3 w-14" />
-                <Skeleton className="h-3 w-12 ml-auto" />
-                <Skeleton className="h-3 w-12" />
-                <Skeleton className="h-3 w-12 ml-auto" />
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Desktop */}
-        <div className="hidden md:block space-y-3">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <div key={i} className="flex items-center gap-4">
-              <Skeleton className="h-4 w-40" />
-              <Skeleton className="h-4 w-12 ml-auto" />
-              <Skeleton className="h-4 w-12" />
-              <Skeleton className="h-4 w-12" />
-              <Skeleton className="h-4 w-12" />
-              <Skeleton className="h-4 w-12" />
-              <Skeleton className="h-4 w-16" />
-            </div>
-          ))}
-        </div>
-      </CardContent>
-    </Card>
+    <div className="space-y-3 px-5 py-4" aria-hidden="true">
+      <Skeleton className="h-7 w-28" />
+      <Skeleton className="h-3 w-full rounded-full" />
+      <div className="flex gap-5">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <Skeleton key={i} className="h-4 w-28" />
+        ))}
+      </div>
+    </div>
   );
 }
 
-/** Fallback for the cleanup panel while the project list loads. */
-export function CleanupSkeleton() {
+/** The cleanup sentence's place while the figures load. */
+export function LineSkeleton() {
   return (
-    <Card>
-      <CardHeader>
-        <Skeleton className="h-5 w-40" />
-        <Skeleton className="h-4 w-80 mt-1" />
-      </CardHeader>
-      <CardContent>
-        <div className="flex flex-col sm:flex-row gap-3">
-          <Skeleton className="h-9 w-full sm:w-56" />
-          <Skeleton className="h-9 w-full sm:w-56" />
-          <Skeleton className="h-9 w-24" />
+    <div
+      className="border-b border-border-divider px-5 py-4 last:border-b-0"
+      aria-hidden="true"
+    >
+      <Skeleton className="h-4 w-64" />
+    </div>
+  );
+}
+
+/** The age chart's place while the figures load. */
+export function ChartSkeleton() {
+  return <Skeleton className="h-48 w-full" />;
+}
+
+/** The projects table's place while the figures load, inside its section. */
+export function ProjectsSkeleton() {
+  return (
+    <div aria-hidden="true">
+      {Array.from({ length: 4 }).map((_, i) => (
+        <div
+          key={i}
+          className="flex items-center justify-between border-b border-border-divider px-5 py-4 last:border-b-0"
+        >
+          <Skeleton className="h-4 w-32" />
+          <Skeleton className="h-4 w-48" />
         </div>
-      </CardContent>
-    </Card>
+      ))}
+    </div>
   );
 }

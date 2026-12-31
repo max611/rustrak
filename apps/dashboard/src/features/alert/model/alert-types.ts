@@ -2,45 +2,20 @@ import type { AlertType } from '@rustrak/client';
 
 /**
  * The triggers a rule can fire on, in the order they are offered.
- *
- * Data only: the mark each one carries lives in `AlertTypeIcon`, so this table
- * stays free of React and a build that renders no icons still knows what the
- * triggers are.
  */
-export const alertTypes: {
-  type: AlertType;
-  nameKey: string;
-  descriptionKey: string;
-}[] = [
-  {
-    type: 'new_issue',
-    nameKey: 'newIssue.name',
-    descriptionKey: 'newIssue.description',
-  },
-  {
-    type: 'regression',
-    nameKey: 'regression.name',
-    descriptionKey: 'regression.description',
-  },
-  {
-    type: 'unmute',
-    nameKey: 'unmute.name',
-    descriptionKey: 'unmute.description',
-  },
-];
+export const alertTypes = [
+  'new_issue',
+  'regression',
+  'new_feedback',
+  'new_event',
+  'escalating',
+  'resolved',
+] as const satisfies AlertType[];
 
-/**
- * The row for a trigger, or a usable stand-in.
- *
- * The server may name a trigger this build has never heard of, and the caller
- * still has a row to render: the raw type as its own label beats an empty
- * cell.
- */
-export function alertTypeInfo(type: string) {
-  return (
-    alertTypes.find((t) => t.type === type) ?? {
-      type,
-      nameKey: type,
-    }
-  );
-}
+/** What a new alert starts on: an issue's life, as Sentry's new alerts do. */
+export const defaultAlertTypes: AlertType[] = [
+  'new_issue',
+  'regression',
+  'escalating',
+  'resolved',
+];

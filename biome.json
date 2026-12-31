@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.9/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -15,30 +15,15 @@
       "**",
       "!**/node_modules",
       "!**/dist",
-      "!**/.next",
+      "!**/.astro",
       "!**/logs",
-      "!**/postgres",
       "!**/.turbo",
-      "!**/playwright-report",
-      "!**/test-results",
-      "!**/src-tauri",
-      "!apps/dashboard/src/routeTree.gen.ts"
+      "!apps/docs/public",
+      "!apps/dashboard/src/routeTree.gen.ts",
+      "!packages/client/src/generated"
     ]
   },
   "formatter": {
-    "includes": [
-      "**",
-      "!**/node_modules",
-      "!**/dist",
-      "!**/.next",
-      "!**/logs",
-      "!**/postgres",
-      "!**/.turbo",
-      "!**/playwright-report",
-      "!**/test-results",
-      "!**/src-tauri",
-      "!apps/dashboard/src/routeTree.gen.ts"
-    ],
     "enabled": true,
     "formatWithErrors": false,
     "indentStyle": "space",
@@ -54,12 +39,21 @@
       }
     }
   },
+  "markdown": {
+    "formatter": {
+      "enabled": false
+    },
+    "linter": {
+      "enabled": false
+    }
+  },
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       "correctness": {
         "noChildrenProp": "off",
+        "noComponentHookFactories": "off",
         "useExhaustiveDependencies": "off",
         "noUnsafeOptionalChaining": "off",
         "noSwitchDeclarations": "off",
@@ -77,10 +71,7 @@
           "level": "error",
           "options": {
             "strictCase": true,
-            "filenameCases": [
-              "kebab-case",
-              "export"
-            ],
+            "filenameCases": ["kebab-case", "export"],
             "requireAscii": true
           }
         },
@@ -114,26 +105,30 @@
         "noUnknownAtRules": "off",
         "noAssignInExpressions": "off"
       }
-    },
-    "includes": [
-      "**",
-      "!**/node_modules",
-      "!**/dist",
-      "!**/.next",
-      "!**/logs",
-      "!**/postgres",
-      "!**/.turbo",
-      "!**/playwright-report",
-      "!**/test-results",
-      "!**/src-tauri",
-      "!apps/dashboard/src/routeTree.gen.ts"
-    ]
+    }
   },
   "overrides": [
     {
-      "includes": [
-        "apps/dashboard/src/routes/**"
-      ],
+      "includes": ["**/*.astro"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnusedImports": "off",
+            "noUnusedVariables": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["apps/dashboard/src/**"],
+      "linter": {
+        "domains": {
+          "playwright": "none"
+        }
+      }
+    },
+    {
+      "includes": ["apps/dashboard/src/routes/**"],
       "linter": {
         "rules": {
           "style": {
@@ -143,21 +138,7 @@
       }
     },
     {
-      "includes": [
-        "**/src/shared/ui/components/shadcn/**"
-      ],
-      "linter": {
-        "rules": {
-          "a11y": {
-            "useSemanticElements": "off"
-          }
-        }
-      }
-    },
-    {
-      "includes": [
-        "packages/ui/src/**"
-      ],
+      "includes": ["packages/ui/src/**"],
       "linter": {
         "rules": {
           "a11y": {
@@ -168,9 +149,7 @@
       }
     },
     {
-      "includes": [
-        "packages/ui/src/styles/base.css"
-      ],
+      "includes": ["packages/ui/src/styles/base.css"],
       "linter": {
         "rules": {
           "complexity": {
@@ -181,9 +160,6 @@
     }
   ],
   "javascript": {
-    "parser": {
-      "unsafeParameterDecoratorsEnabled": true
-    },
     "formatter": {
       "jsxQuoteStyle": "double",
       "quoteProperties": "asNeeded",

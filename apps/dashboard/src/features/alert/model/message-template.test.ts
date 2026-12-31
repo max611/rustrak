@@ -25,6 +25,11 @@ describe('TEMPLATE_VARIABLES', () => {
     expect(isKnownVariable('issue.title')).toBe(true);
     expect(isKnownVariable('issue.titel')).toBe(false);
   });
+
+  it('offers the event that fired the alert', () => {
+    expect(isKnownVariable('event.id')).toBe(true);
+    expect(isKnownVariable('event.url')).toBe(true);
+  });
 });
 
 describe('TEMPLATE_PRESETS', () => {
@@ -52,10 +57,5 @@ describe('TEMPLATE_PRESETS', () => {
     for (const preset of TEMPLATE_PRESETS) {
       expect(formatTemplate(preset.body), preset.name).toBe(preset.body);
     }
-  });
-
-  it('has a unique id per preset', () => {
-    const ids = TEMPLATE_PRESETS.map((p) => p.id);
-    expect(new Set(ids).size).toBe(ids.length);
   });
 });

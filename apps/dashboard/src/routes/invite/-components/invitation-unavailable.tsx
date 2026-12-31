@@ -1,7 +1,7 @@
-import { useTranslations } from 'use-intl';
+import { Button } from '@rustrak/ui';
+import { useTranslations } from '@/shared/i18n/use-translations';
 import { ErrorScreen } from '@/shared/ui/components/error-screen';
 import { Link } from '@/shared/ui/components/link';
-import { Button } from '@/shared/ui/components/shadcn/button';
 
 /**
  * The verdict for a token that buys nothing: never issued, malformed, expired,
@@ -9,9 +9,7 @@ import { Button } from '@/shared/ui/components/shadcn/button';
  *
  * Built on `ErrorScreen`, like the 404 and the two error boundaries, because
  * this is the same kind of moment: a reader with no header, no navigation and
- * no session, meeting a dead end. It used to be a small card inside the invite
- * page's own chrome, which made the one screen a signed-out person is most
- * likely to hit the only failure in the app that looked improvised.
+ * no session, meeting a dead end.
  *
  * The brand half says links expire rather than reassuring anyone their data is
  * safe. That default belongs to an outage; here nothing broke and the reader
@@ -33,7 +31,7 @@ export function InvitationUnavailable() {
       description={t('unavailable.description')}
       guidance={t('unavailable.guidance')}
       actions={
-        <Button nativeButton={false} render={<Link href="/login" />}>
+        <Button variant="primary" render={<Link href="/login" />}>
           {t('unavailable.goToLogin')}
         </Button>
       }

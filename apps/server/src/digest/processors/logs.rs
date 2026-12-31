@@ -1,8 +1,8 @@
-use super::{clamp, clamp_opt, epoch_to_utc, Processor, ProcessorCtx};
+use super::ProcessorCtx;
 use crate::error::AppResult;
 use crate::models::log::{LogContainer, LogItem};
+use crate::protocol::{clamp, clamp_opt};
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use sha1::{Digest as _, Sha1};
 use uuid::Uuid;
 
@@ -14,56 +14,56 @@ use uuid::Uuid;
 /// Rustrak is the terminal store, not a forwarding Relay.
 pub struct LogsProcessor;
 
-impl Processor for LogsProcessor {
-    type Input = Bytes;
+/// Rows per INSERT: 12 binds each, far under SQLite's 32766 and Postgres's
+/// 65535 bind limits; the same batch size spans use.
+const LOG_ROWS_PER_INSERT: usize = 256;
 
-    async fn process(&self, work: Bytes, ctx: &ProcessorCtx) -> AppResult<()> {
+impl LogsProcessor {
+    pub async fn process(&self, work: Bytes, ctx: &ProcessorCtx) -> AppResult<()> {
         // Reject a malformed container instead of silently dropping the batch.
         let logs = LogContainer::parse(&work)?;
 
         // Batch the whole container in one DB transaction: a partially-stored
-        // batch is harder to reason about than an all-or-nothing one, and the
-        // SDK will resend on failure.
+        // batch is harder to reason about than an all-or-nothing one. On
+        // failure the envelope gets a 5xx and the SDK drops it.
         let mut tx = ctx.pool.begin().await?;
         let container_hash = hex::encode(Sha1::digest(&work));
 
-        for (index, log) in logs.into_iter().enumerate() {
-            let id = Uuid::new_v4();
-            let dedupe_key = dedupe_key(&container_hash, index, ctx.event_id);
-            let timestamp = epoch_to_datetime(log.timestamp).unwrap_or(ctx.ingested_at);
-            let level = normalize_level(&log.level);
-            let severity_number = severity_number(&level);
-
-            sqlx::query(
-                r#"
-                INSERT INTO logs (
+        let mut logs = logs.into_iter().enumerate().peekable();
+        while logs.peek().is_some() {
+            let mut query = sqlx::QueryBuilder::new(
+                "INSERT INTO logs (
                     id, project_id, dedupe_key,
                     trace_id, span_id,
-                    level, severity_number, body, attributes,
+                    level, severity_number, body, attributes, environment,
                     timestamp, ingested_at
-                ) VALUES (
-                    $1, $2, $3,
-                    $4, $5,
-                    $6, $7, $8, $9,
-                    $10, $11
-                )
-                ON CONFLICT (project_id, dedupe_key)
-                    WHERE dedupe_key IS NOT NULL DO NOTHING
-                "#,
-            )
-            .bind(id)
-            .bind(ctx.project_id)
-            .bind(dedupe_key)
-            .bind(clamp_opt(empty_to_none(&log.trace_id), 64))
-            .bind(clamp_opt(log.span_id.clone(), 32))
-            .bind(&level)
-            .bind(severity_number)
-            .bind(&log.body)
-            .bind(attributes_json(&log))
-            .bind(timestamp)
-            .bind(ctx.ingested_at)
-            .execute(&mut *tx)
-            .await?;
+                ) ",
+            );
+            query.push_values(
+                logs.by_ref().take(LOG_ROWS_PER_INSERT),
+                |mut row, (index, log)| {
+                    let level = normalize_level(&log.level);
+                    let severity_number = severity_number(&level);
+                    let attributes = attributes_json(&log);
+                    let environment = environment(&attributes);
+                    row.push_bind(Uuid::now_v7())
+                        .push_bind(ctx.project_id)
+                        .push_bind(dedupe_key(&container_hash, index, ctx.event_id))
+                        .push_bind(clamp_opt(empty_to_none(&log.trace_id), 64))
+                        .push_bind(clamp_opt(log.span_id, 32))
+                        .push_bind(level)
+                        .push_bind(severity_number)
+                        .push_bind(log.body)
+                        .push_bind(attributes)
+                        .push_bind(environment)
+                        .push_bind(log.timestamp)
+                        .push_bind(ctx.ingested_at);
+                },
+            );
+            query.push(
+                " ON CONFLICT (project_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING",
+            );
+            query.build().persistent(false).execute(&mut *tx).await?;
         }
 
         tx.commit().await?;
@@ -73,17 +73,6 @@ impl Processor for LogsProcessor {
 
 fn dedupe_key(container_hash: &str, index: usize, delivery_id: Uuid) -> String {
     format!("{container_hash}:{delivery_id}:{index}")
-}
-
-/// Converts an epoch-seconds float (with sub-second precision) to a UTC instant.
-fn epoch_to_datetime(epoch: f64) -> Option<DateTime<Utc>> {
-    // NaN/inf must fall through to the ingested_at fallback: `epoch <= 0.0` is
-    // false for NaN (IEEE 754), and a saturating NaN-to-int cast would otherwise
-    // store 1970-01-01 instead.
-    if !epoch.is_finite() || epoch <= 0.0 {
-        return None;
-    }
-    epoch_to_utc(epoch)
 }
 
 /// Normalizes the log level, defaulting to "info" when the SDK omits it.
@@ -121,6 +110,16 @@ fn attributes_json(log: &LogItem) -> serde_json::Value {
     } else {
         serde_json::json!({})
     }
+}
+
+/// The `sentry.environment` attribute SDKs send each log and metric with, or
+/// `None`.
+pub(crate) fn environment(attributes: &serde_json::Value) -> Option<String> {
+    let value = attributes
+        .get("sentry.environment")?
+        .get("value")?
+        .as_str()?;
+    empty_to_none(value).map(|env| clamp(&env, 64))
 }
 
 fn empty_to_none(s: &str) -> Option<String> {

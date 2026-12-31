@@ -3,11 +3,54 @@ version = 2
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 ignore = [
+    # SQLite before 3.54.0 can return stale page-cache bytes when it opens a
+    # database together with a crafted `-wal` of another page size. Rustrak
+    # only opens the database it writes itself; the fix (`libsqlite3-sys`
+    # 0.39) is not reachable until sqlx moves past 0.9.0. Drop then.
+    { id = "RUSTSEC-2026-0459", reason = "only the server's own database and WAL are ever opened" },
     # Marvin Attack in `rsa`, a required dependency of `openidconnect`. It leaks
     # private-key operations through timing; Rustrak only verifies ID token
     # signatures with the provider's public key and never holds an RSA private
     # key. No patched release exists yet: drop this once `rsa` ships one.
     { id = "RUSTSEC-2023-0071", reason = "only RSA public-key verification is used (OIDC ID tokens)" },
+    # `chrono` and `chrono-tz` are flagged unmaintained, with no fixed release.
+    # chrono comes in through sqlx, oauth2, openidconnect, rmcp, schemars and
+    # croner, so dropping it is not in our hands; the way out is moving the
+    # server's own date and timezone code to `jiff` once those crates allow it.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no alternative reachable: required by sqlx, openidconnect, rmcp, croner" },
+    { id = "RUSTSEC-2026-0555", reason = "unmaintained, no fixed release; timezone handling would move to jiff together with chrono" },
+    # `cookie` 0.16, pinned by actix-web 4.20 (`^0.16`): private cookie nonces
+    # can repeat in a process that calls fork(). Rustrak never forks; actix
+    # workers are threads. The fix is cookie 0.18.3: drop this once actix-web
+    # moves to it.
+    { id = "RUSTSEC-2026-0594", reason = "the server never forks; actix-web pins cookie ^0.16" },
+    # `zip` 7, pulled in by `symbolic-debuginfo` (up to 13.9 it requires ^7.2):
+    # all four are in `ZipArchive::extract` / `ZipStreamReader::extract`,
+    # which neither symbolic nor Rustrak calls; both only read entries. Rustrak's
+    # own `zip` is 9. Drop these once symbolic moves to zip 9.
+    { id = "RUSTSEC-2026-0367", reason = "zip 7 extract() is never called (symbolic-debuginfo reads entries only)" },
+    { id = "RUSTSEC-2026-0368", reason = "zip 7 extract() is never called (symbolic-debuginfo reads entries only)" },
+    { id = "RUSTSEC-2026-0369", reason = "zip 7 extract() is never called (symbolic-debuginfo reads entries only)" },
+    { id = "RUSTSEC-2026-0429", reason = "zip 7 extract() is never called (symbolic-debuginfo reads entries only)" },
+    { id = "RUSTSEC-2026-0546", reason = "zip 7 extract() is never called (symbolic-debuginfo reads entries only)" },
+    # symbolic builds zip 7 with only `deflate`: no `aes-crypto` (0545), no
+    # `legacy-zip` (0547), and it never uses `ZipStreamReader` (0548).
+    { id = "RUSTSEC-2026-0545", reason = "zip 7 is built without aes-crypto (symbolic-debuginfo enables deflate only)" },
+    { id = "RUSTSEC-2026-0547", reason = "zip 7 is built without legacy-zip (symbolic-debuginfo enables deflate only)" },
+    { id = "RUSTSEC-2026-0548", reason = "ZipStreamReader is never used (symbolic-debuginfo reads through ZipArchive)" },
+    # `zstd` 0.13 / `zstd-safe` 7, pulled in by `symbolic-debuginfo` (up to
+    # 14.0-alpha it requires ^0.13.1), which only calls `zstd::bulk::decompress`
+    # on compressed ELF sections. 0391 is `with_context` stream reuse, 0398
+    # needs the `seekable` feature (not enabled), and 0403's own text exempts
+    # the bulk API. Rustrak's own `zstd` is 0.14.3. Drop these once symbolic
+    # moves to zstd 0.14.
+    { id = "RUSTSEC-2026-0391", reason = "zstd 0.13 is only used through the bulk API (symbolic-debuginfo); no with_context streams" },
+    { id = "RUSTSEC-2026-0398", reason = "zstd-safe 7 seekable feature is not enabled" },
+    { id = "RUSTSEC-2026-0403", reason = "zstd 0.13 is only used through the bulk API (symbolic-debuginfo), which the advisory exempts" },
+    # `astral-tokio-tar` is unmaintained, with no replacement in `testcontainers`
+    # (0.28 still requires ^0.6.1). A dev-dependency: it only ever tars test
+    # images, and never ships. Drop this once testcontainers moves off it.
+    { id = "RUSTSEC-2026-0440", reason = "dev-dependency of testcontainers only; not in the shipped binary" },
 ]
 [licenses]
 version = 2
@@ -22,19 +65,12 @@ allow = [
     "Zlib",
     "0BSD",
     "CDLA-Permissive-2.0",
-    "GPL-3.0-only",
+    "AGPL-3.0-only",
+    # nom-supreme, brownstone, indent_write (via symbolic-debuginfo). MPL-2.0
+    # is compatible with the GNU licences (MPL 2.0 section 3.3).
+    "MPL-2.0",
 ]
 private = { ignore = true }
-
-# zstd-sys uses "MIT/Apache-2.0" (slash = non-SPDX) instead of SPDX "MIT OR Apache-2.0".
-# cargo-deny can't parse the slash form, so we clarify it manually using the actual license files.
-[[licenses.clarify]]
-name = "zstd-sys"
-expression = "MIT OR Apache-2.0"
-license-files = [
-    { path = "LICENSE.Mit", hash = 0x94c25aa8 },
-    { path = "LICENSE.Apache-2.0", hash = 0x1ea3b7b0 },
-]
 
 [bans]
 multiple-versions = "warn"

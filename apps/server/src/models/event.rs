@@ -14,7 +14,13 @@ pub struct Event {
     pub issue_id: Option<Uuid>,
     /// NULL for transaction events (they don't have a grouping)
     pub grouping_id: Option<i32>,
+    /// The payload, decoded from `stored` by `EventService`'s reads.
+    #[sqlx(skip)]
     pub data: serde_json::Value,
+    /// The payload as the row holds it (`data` and `payload`).
+    #[sqlx(flatten)]
+    #[serde(skip)]
+    pub stored: crate::db::payload::Stored,
     pub timestamp: DateTime<Utc>,
     pub ingested_at: DateTime<Utc>,
     pub digested_at: DateTime<Utc>,
@@ -33,6 +39,9 @@ pub struct Event {
     pub sdk_version: String,
     pub remote_addr: Option<String>,
     pub alert_type: Option<AlertType>,
+    /// The issue's event count this event brought it to, which a replay
+    /// matches rules against. NULL before it was kept.
+    pub issue_event_count: Option<i32>,
     /// "error" for error events, "transaction" for performance events
     pub event_type: String,
 }
@@ -42,7 +51,10 @@ pub struct Event {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct EventResponse {
     pub id: Uuid,
+    /// Sentry event ID: 32 hex digits, not necessarily an RFC 4122 UUID.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub event_id: Uuid,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub issue_id: Option<Uuid>,
     pub title: String,
     pub timestamp: DateTime<Utc>,
@@ -149,7 +161,10 @@ mod tests {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct EventDetailResponse {
     pub id: Uuid,
+    /// Sentry event ID: 32 hex digits, not necessarily an RFC 4122 UUID.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub event_id: Uuid,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub issue_id: Option<Uuid>,
     pub title: String,
     pub timestamp: DateTime<Utc>,
@@ -208,4 +223,19 @@ impl Event {
             data: self.data.clone(),
         }
     }
+}
+
+/// An attachment, without its bytes.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AttachmentInfo {
+    pub id: Uuid,
+    /// The event it was sent with (the stored row's id).
+    pub event_id: Uuid,
+    pub filename: String,
+    /// As the SDK declared it; the download trusts only the bytes.
+    pub content_type: String,
+    /// Size in bytes.
+    pub size: i32,
+    pub created_at: DateTime<Utc>,
 }

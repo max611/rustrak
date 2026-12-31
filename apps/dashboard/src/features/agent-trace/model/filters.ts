@@ -1,22 +1,16 @@
+import { periodHours } from '@/shared/lib/period';
+
 /**
- * The window and environment the agents dashboard is read through.
- *
- * Portable core: no React, no Next. The page parses search params through
- * here so every widget on it agrees on one window, and so an unparseable
- * param degrades to the default rather than reaching a query.
+ * The window and environment the agents dashboard is read through. The page
+ * parses search params through here so every widget on it agrees on one
+ * window, and so an unparseable param degrades to the default rather than
+ * reaching a query.
  */
 
 /** Selectable windows, as the labels a reader sees. */
 export const AGENT_PERIODS = ['1h', '24h', '7d', '30d'] as const;
 
 type AgentPeriod = (typeof AGENT_PERIODS)[number];
-
-const PERIOD_HOURS: Record<AgentPeriod, number> = {
-  '1h': 1,
-  '24h': 24,
-  '7d': 24 * 7,
-  '30d': 24 * 30,
-};
 
 /**
  * Bucket width for a window, chosen so every chart lands between roughly 24
@@ -43,17 +37,77 @@ export interface AgentDashboardFilters {
 }
 
 /**
+ * A timeseries with its empty buckets put back, from the window's start (or
+ * the first busy bucket, over all time) to now. The server sends only the
+ * buckets that held something, and a chart spaces its points evenly: without
+ * them, 09:00, 10:00 and 20:00 read as equally far apart. Buckets are aligned
+ * to the epoch, as the server's are.
+ */
+export function fillBuckets<T extends { bucket: string }>(
+  points: T[],
+  intervalHours: number,
+  periodHours: number | undefined,
+  empty: (bucket: string) => T,
+  now = Date.now(),
+): T[] {
+  const step = intervalHours * 3_600_000;
+  const align = (ms: number) => Math.floor(ms / step) * step;
+  const byBucket = new Map(points.map((p) => [align(Date.parse(p.bucket)), p]));
+  const busy = [...byBucket.keys()];
+  if (busy.length === 0 && periodHours === undefined) return points;
+  const first =
+    periodHours !== undefined
+      ? align(now - periodHours * 3_600_000)
+      : Math.min(...busy);
+  // Gaps are filled up to now and no further: a span from a clock far ahead
+  // would otherwise ask for a bucket per interval up to it. A busy bucket
+  // past now still counts -- the browser's clock may be the one behind -- so
+  // it follows as it is, unfilled.
+  const last = align(now);
+  const filled: T[] = [];
+  for (let at = first; at <= last; at += step) {
+    filled.push(byBucket.get(at) ?? empty(new Date(at).toISOString()));
+  }
+  const ahead = busy.filter((at) => at > last).sort((a, b) => a - b);
+  for (const at of ahead) {
+    const point = byBucket.get(at);
+    if (point) filled.push(point);
+  }
+  return filled;
+}
+
+/** The window with no `?period=`; all time is `?period=all`. */
+const DEFAULT_AGENT_PERIOD: AgentPeriod = '24h';
+
+/** What `?period=` may hold: a window, or all time. */
+export const AGENT_PERIOD_PARAMS = [...AGENT_PERIODS, 'all'] as const;
+
+/** `?period=` for a chosen window (`undefined` is all time): the default is no period at all. */
+export function agentPeriodParam(
+  period: AgentPeriod | undefined,
+): (typeof AGENT_PERIOD_PARAMS)[number] | undefined {
+  if (period === undefined) return 'all';
+  return period === DEFAULT_AGENT_PERIOD ? undefined : period;
+}
+
+/**
  * Resolves the dashboard's filters from raw search params.
  *
- * An unrecognized period falls back to all-time rather than throwing: a
- * hand-edited or stale URL should show the reader something, and showing more
- * data than asked for is the safe direction to fail in.
+ * All time is asked for, never the default: it reads every span the project
+ * ever sent, which on a busy project outlasts the client's timeout. An
+ * unrecognized period gets the default rather than throwing, so a stale URL
+ * still shows something.
  */
 export function resolveAgentFilters(params: {
   period?: string;
   environment?: string;
 }): AgentDashboardFilters {
-  const period = isAgentPeriod(params.period) ? params.period : undefined;
+  const period =
+    params.period === 'all'
+      ? undefined
+      : isAgentPeriod(params.period)
+        ? params.period
+        : DEFAULT_AGENT_PERIOD;
   const environment =
     params.environment != null && params.environment !== ''
       ? params.environment
@@ -61,7 +115,7 @@ export function resolveAgentFilters(params: {
 
   return {
     period,
-    periodHours: period ? PERIOD_HOURS[period] : undefined,
+    periodHours: period ? periodHours(period) : undefined,
     // All-time still needs a bucket width, and it is the widest window there
     // is, so it takes the widest interval.
     intervalHours: period ? PERIOD_INTERVAL_HOURS[period] : 24,
@@ -70,26 +124,35 @@ export function resolveAgentFilters(params: {
 }
 
 /**
- * Rebuilds the dashboard's query string with one filter changed.
- *
- * Omitting a filter rather than writing an empty value keeps the URL honest:
- * `?period=7d` and `?period=7d&environment=` mean the same thing, and only
- * one of them should exist.
+ * Whether the agents page shows its setup screen. Nothing in the window is
+ * not nothing ever: only when no AI span has ever arrived to name an
+ * environment, or all time is what came back empty.
  */
-export function agentDashboardQuery(
-  current: { period?: string; environment?: string },
-  change: { period?: string | null; environment?: string | null },
-): string {
-  const next = new URLSearchParams();
-  const period = change.period !== undefined ? change.period : current.period;
-  const environment =
-    change.environment !== undefined ? change.environment : current.environment;
+export function isNothingYet(
+  summary: { agent_runs: number; llm_calls: number; tool_calls: number },
+  filters: AgentDashboardFilters,
+  environments: string[],
+): boolean {
+  const empty =
+    summary.agent_runs + summary.llm_calls + summary.tool_calls === 0;
+  return (
+    empty &&
+    filters.environment === undefined &&
+    (filters.period === undefined || environments.length === 0)
+  );
+}
 
-  if (period) next.set('period', period);
-  if (environment) next.set('environment', environment);
-
-  const query = next.toString();
-  return query ? `?${query}` : '';
+/**
+ * A sortable instant for a span's start.
+ *
+ * A missing or unparseable timestamp sorts last rather than yielding `NaN`: a
+ * comparator that returns `NaN` leaves the order implementation-defined, which
+ * would make the default selection depend on the order rows arrived in.
+ */
+function sortableStart(value: string | null | undefined): number {
+  if (value == null) return Number.POSITIVE_INFINITY;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed;
 }
 
 /**
@@ -100,24 +163,11 @@ export function agentDashboardQuery(
  * mostly restates the header, while the first generation is where the prompt
  * and the answer are.
  */
-/**
- * A sortable instant for a span's start.
- *
- * A missing or unparseable timestamp sorts last rather than yielding `NaN`: a
- * comparator that returns `NaN` leaves the order implementation-defined, which
- * would make the default selection depend on the order rows arrived in.
- */
-function sortableStart(value: string | null): number {
-  if (value == null) return Number.POSITIVE_INFINITY;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed;
-}
-
 export function defaultSelectedSpanId(
   spans: {
     id: string;
-    gen_ai_operation_type: string | null;
-    start_timestamp: string | null;
+    gen_ai_operation_type?: string | null;
+    start_timestamp?: string | null;
   }[],
 ): string | undefined {
   if (spans.length === 0) return undefined;

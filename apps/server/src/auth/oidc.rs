@@ -1,15 +1,109 @@
-use openidconnect::core::{CoreClient, CoreJsonWebKeySet, CoreProviderMetadata, CoreResponseType};
-use openidconnect::{
-    AsyncHttpClient, AuthenticationFlow, AuthorizationCode, ClientId, ClientSecret, CsrfToken,
-    HttpRequest, HttpResponse, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl,
-    Scope,
+use openidconnect::core::{
+    CoreAuthDisplay, CoreAuthPrompt, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKey,
+    CoreJsonWebKeySet, CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm,
+    CoreProviderMetadata, CoreResponseType, CoreRevocableToken, CoreRevocationErrorResponse,
+    CoreTokenIntrospectionResponse, CoreTokenType,
 };
+use openidconnect::{
+    AdditionalClaims, AsyncHttpClient, AuthenticationFlow, AuthorizationCode,
+    ClaimsVerificationError, Client, ClientId, ClientSecret, CsrfToken, EmptyExtraTokenFields,
+    EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpRequest, HttpResponse, IdTokenFields,
+    IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
+    StandardErrorResponse, StandardTokenResponse,
+};
+use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use crate::config::OidcConfig;
 use crate::error::{AppError, AppResult};
+use crate::models::user::OidcIdentity;
 use crate::services::OidcLinkPolicy;
+
+/// The claims this server keeps beyond the registered set.
+///
+/// It is a map rather than a fixed field because the claim that carries groups
+/// is operator-configurable (`OIDC_GROUPS_CLAIM`): providers call it `groups`,
+/// `roles`, `memberOf` and more. Only the names the operator asks about are
+/// read; everything else stays untyped, as the provider sent it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct SsoClaims {
+    #[serde(flatten)]
+    claims: serde_json::Map<String, serde_json::Value>,
+}
+
+impl AdditionalClaims for SsoClaims {}
+
+impl SsoClaims {
+    /// Values of a claim that is expected to be a group list.
+    ///
+    /// A JSON array is taken entry by entry: a group called `staff,admins` is
+    /// one group, and no entry is ever split. A single string is the one form
+    /// that has to be separated, because that is what a comma-separated claim
+    /// looks like on the wire. Anything else is no groups.
+    pub fn groups(&self, claim: &str) -> Vec<String> {
+        match self.claims.get(claim) {
+            Some(serde_json::Value::Array(values)) => values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|group| !group.is_empty())
+                .map(str::to_string)
+                .collect(),
+            Some(serde_json::Value::String(value)) => value
+                .split(',')
+                .map(str::trim)
+                .filter(|group| !group.is_empty())
+                .map(str::to_string)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Insert a claim. Used by the tests' fake provider to sign a group list.
+    pub fn insert(&mut self, name: &str, value: serde_json::Value) {
+        self.claims.insert(name.to_string(), value);
+    }
+}
+
+/// Token response whose ID token keeps the provider's extra claims, so the
+/// configured groups claim survives validation.
+type SsoTokenResponse = StandardTokenResponse<
+    IdTokenFields<
+        SsoClaims,
+        EmptyExtraTokenFields,
+        CoreGenderClaim,
+        CoreJweContentEncryptionAlgorithm,
+        CoreJwsSigningAlgorithm,
+    >,
+    CoreTokenType,
+>;
+
+/// The core client with extra claims: identical to [`CoreClient`] except for
+/// the claim type, which is what makes `groups` readable after verification.
+type SsoClient = Client<
+    SsoClaims,
+    CoreAuthDisplay,
+    CoreGenderClaim,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJsonWebKey,
+    CoreAuthPrompt,
+    StandardErrorResponse<CoreErrorResponseType>,
+    SsoTokenResponse,
+    CoreTokenIntrospectionResponse,
+    CoreRevocableToken,
+    CoreRevocationErrorResponse,
+    // The state `from_provider_metadata` returns: discovery found the
+    // authorization endpoint, and the token endpoint may or may not be there.
+    EndpointSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointMaybeSet,
+    EndpointMaybeSet,
+>;
 
 /// Values that must be retained in the encrypted browser session while the
 /// user authenticates with the identity provider.
@@ -20,14 +114,6 @@ pub struct OidcAuthorization {
     pub pkce_verifier: String,
 }
 
-/// Validated identity claims used to resolve a local account.
-pub struct OidcIdentity {
-    pub issuer: String,
-    pub subject: String,
-    pub email: String,
-    pub email_verified: bool,
-}
-
 /// OIDC provider metadata and the client used for authorization and token exchange.
 #[derive(Clone)]
 pub struct OidcService {
@@ -36,6 +122,187 @@ pub struct OidcService {
     config: OidcConfig,
 }
 
+/// The SSO settings and this process's discovery result.
+///
+/// `config` is what the operator asked for and never changes; `service` is the
+/// provider this process has discovered so far, empty until discovery
+/// succeeds. Startup no longer refuses to run when the provider is briefly
+/// unreachable: error ingest has nothing to do with login, so a provider
+/// outage at boot must not stop it (a restart, or an identity provider
+/// starting after the server, would otherwise be a self-inflicted outage).
+#[derive(Clone)]
+pub struct OidcState {
+    config: Option<OidcConfig>,
+    service: Arc<RwLock<Option<OidcService>>>,
+}
+
+impl OidcState {
+    /// Nothing configured: SSO is off and no discovery is attempted.
+    pub fn disabled() -> Self {
+        Self {
+            config: None,
+            service: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// The configured provider, before (or without) a successful discovery.
+    pub fn configured(config: OidcConfig) -> Self {
+        Self {
+            config: Some(config),
+            service: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// The configured provider with discovery already done, which is the
+    /// state a caller that just discovered it can hand over in one step.
+    pub fn discovered(self, service: OidcService) -> Self {
+        self.install(service);
+        self
+    }
+
+    /// The operator's settings, if SSO is configured at all.
+    pub fn config(&self) -> Option<&OidcConfig> {
+        self.config.as_ref()
+    }
+
+    /// The provider, if this process has discovered it.
+    ///
+    /// Handlers call this per request: discovery finishes in the background,
+    /// so a server that started while the provider was down gets SSO without a
+    /// restart, and `None` here only means "not reachable, try again later".
+    pub fn service(&self) -> Option<OidcService> {
+        self.service.read().ok().and_then(|slot| slot.clone())
+    }
+
+    /// Record a discovery result. The last writer wins: a retry that succeeds
+    /// replaces nothing but the empty slot, and a later retry never runs once
+    /// the slot is filled by the worker.
+    pub fn install(&self, service: OidcService) {
+        if let Ok(mut slot) = self.service.write() {
+            slot.replace(service);
+        }
+    }
+
+    /// Whether password sign-in is turned off. Read from the config rather
+    /// than the service, so the answer is the same before discovery succeeds:
+    /// a provider outage must not quietly re-enable the password path the
+    /// operator turned off.
+    pub fn password_login_disabled(&self) -> bool {
+        self.config
+            .as_ref()
+            .is_some_and(|config| config.disable_password_login)
+    }
+
+    /// The administrator-defined provider label, shown even before discovery
+    /// so the login page can name the provider it is waiting for.
+    pub fn provider_name(&self) -> Option<&str> {
+        self.config
+            .as_ref()
+            .map(|config| config.provider_name.as_str())
+    }
+}
+
+/// How long to wait before the first retry of a failed discovery, and the
+/// ceiling it backs off to. Retries are capped rather than unbounded so a
+/// provider that stays down costs one request every few minutes, while a
+/// provider that comes back is picked up within that window.
+pub const DISCOVERY_RETRY_START: Duration = Duration::from_secs(30);
+pub const DISCOVERY_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// How long one discovery attempt may take, across the metadata fetch and
+/// both endpoint checks. The provider is a local or nearby endpoint in
+/// practice; ten seconds covers it, and bounding the attempt is what keeps a
+/// stalled connection from parking the retry loop forever.
+pub const DISCOVERY_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Start discovery on the runtime without waiting for it.
+///
+/// `tokio::spawn` rather than [`crate::workers::supervise`]: discovery returns
+/// once it succeeds, so there is nothing to restart, and a failure is already
+/// retried inside [`discover_with_retry`].
+pub fn spawn_discovery(state: OidcState) {
+    tokio::spawn(discover_with_retry(state));
+}
+
+/// Try again later, or never: the difference one failed discovery makes.
+#[derive(Debug, thiserror::Error)]
+pub enum DiscoveryError {
+    /// The provider is unreachable, its connection failed or it answered an
+    /// error a later attempt can get past.
+    #[error("{0}")]
+    Retryable(String),
+    /// The settings or the discovery document are wrong in a way a retry
+    /// cannot change, so retrying would only repeat the same log line.
+    #[error("{0}")]
+    Permanent(String),
+}
+
+/// Discover the provider, retrying with backoff until it answers.
+///
+/// The first attempt is made straight away, so the common case (provider
+/// reachable) enables SSO before the first request needs it. A failure is
+/// logged and retried rather than returned: the server keeps serving ingest
+/// and password login, `/auth/sso/config` reports SSO as unavailable, and the
+/// provider coming back needs no restart. A failure no retry can fix stops the
+/// loop after one attempt. Returns once discovery has succeeded, on a
+/// permanent failure, or never (the process is shutting down).
+pub async fn discover_with_retry(state: OidcState) {
+    discover_with_policy(state, DISCOVERY_RETRY_START, DISCOVERY_ATTEMPT_TIMEOUT).await
+}
+
+/// The retry loop, with the two delays supplied so a test can run it fast.
+///
+/// Same behaviour as [`discover_with_retry`]; the parameters exist because a
+/// test of the recovery path would otherwise wait out the production backoff.
+pub async fn discover_with_policy(
+    state: OidcState,
+    retry_start: Duration,
+    attempt_timeout: Duration,
+) {
+    let Some(config) = state.config().cloned() else {
+        return;
+    };
+
+    let mut delay = retry_start;
+    loop {
+        // A provider that sends response headers and then stalls would hold
+        // this await forever, and the retry delay below would never be
+        // reached. The attempt gets its own deadline; expiry is just another
+        // failure to retry, since the next attempt builds a fresh client.
+        let attempt =
+            tokio::time::timeout(attempt_timeout, OidcService::discover(config.clone())).await;
+        let outcome = match attempt {
+            Ok(result) => result,
+            Err(_) => Err(DiscoveryError::Retryable(format!(
+                "OIDC discovery attempt timed out after {}s",
+                attempt_timeout.as_secs()
+            ))),
+        };
+
+        match outcome {
+            Ok(service) => {
+                log::info!("OpenID Connect SSO enabled ({})", service.provider_name());
+                state.install(service);
+                return;
+            }
+            Err(DiscoveryError::Permanent(err)) => {
+                log::error!(
+                    "OIDC SSO is off: {err}. This needs a configuration change; not retrying"
+                );
+                return;
+            }
+            Err(DiscoveryError::Retryable(err)) => {
+                log::warn!(
+                    "OIDC discovery failed, retrying in {}s; ingest and password login are unaffected: {err}",
+                    delay.as_secs()
+                );
+            }
+        }
+
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(DISCOVERY_RETRY_MAX);
+    }
+}
 /// HTTP client that rejects cleartext requests (loopback aside) before any
 /// OIDC data is sent. It wraps the server's own `reqwest` rather than the one
 /// `openidconnect` would bring, so the binary carries one HTTP stack.
@@ -106,30 +373,54 @@ fn require_https(url: &openidconnect::url::Url, endpoint: &str) -> AppResult<()>
 }
 
 impl OidcService {
-    /// Discover the provider once during startup. Startup fails when SSO is
-    /// explicitly configured but its discovery document is unavailable or
-    /// invalid, avoiding a login button that can never work.
-    pub async fn discover(config: OidcConfig) -> AppResult<Self> {
+    /// The settings this provider was discovered with.
+    pub fn config(&self) -> &OidcConfig {
+        &self.config
+    }
+
+    /// Check the settings that can be checked without the network.
+    ///
+    /// A malformed issuer URL or a cleartext one is an operator mistake, not
+    /// an outage: retrying it would never succeed, so the caller can refuse to
+    /// start rather than log the same line every backoff interval.
+    pub fn validate_config(config: &OidcConfig) -> AppResult<()> {
         let issuer = IssuerUrl::new(config.issuer_url.clone())
             .map_err(|e| AppError::Internal(format!("Invalid OIDC issuer URL: {e}")))?;
-        require_https(issuer.url(), "issuer URL")?;
+        require_https(issuer.url(), "issuer URL")
+    }
+
+    /// Discover the provider. Startup no longer calls this on the request
+    /// path: [`discover_with_retry`] runs it in the background, and a failure
+    /// is a retry rather than a refusal to serve.
+    ///
+    /// The error says whether another attempt could ever succeed. A malformed
+    /// issuer, a cleartext endpoint the provider advertises, or a discovery
+    /// document that does not parse is the provider's configuration and stays
+    /// what it is until someone changes it; an unreachable provider, a TLS
+    /// error or a 5xx may clear up on its own.
+    pub async fn discover(config: OidcConfig) -> Result<Self, DiscoveryError> {
+        Self::validate_config(&config).map_err(|e| DiscoveryError::Permanent(e.to_string()))?;
+        let issuer = IssuerUrl::new(config.issuer_url.clone())
+            .map_err(|e| DiscoveryError::Permanent(format!("Invalid OIDC issuer URL: {e}")))?;
         let http_client = HttpsClient(
             reqwest::ClientBuilder::new()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| {
-                    AppError::Internal(format!("Failed to create OIDC HTTP client: {e}"))
+                    DiscoveryError::Permanent(format!("Failed to create OIDC HTTP client: {e}"))
                 })?,
         );
         let metadata = CoreProviderMetadata::discover_async(issuer, &http_client)
             .await
-            .map_err(|e| AppError::Internal(format!("OIDC discovery failed: {e}")))?;
+            .map_err(|e| DiscoveryError::Retryable(format!("OIDC discovery failed: {e}")))?;
         require_https(
             metadata.authorization_endpoint().url(),
             "authorization endpoint",
-        )?;
+        )
+        .map_err(|e| DiscoveryError::Permanent(e.to_string()))?;
         if let Some(token_endpoint) = metadata.token_endpoint() {
-            require_https(token_endpoint.url(), "token endpoint")?;
+            require_https(token_endpoint.url(), "token endpoint")
+                .map_err(|e| DiscoveryError::Permanent(e.to_string()))?;
         }
 
         Ok(Self {
@@ -149,12 +440,19 @@ impl OidcService {
         OidcLinkPolicy {
             auto_provision: self.config.auto_provision,
             link_existing_accounts: self.config.link_existing_accounts,
+            admin_groups: self.config.admin_groups.clone(),
+            group_roles: self.config.group_roles.clone(),
         }
+    }
+
+    /// Whether the operator turned password sign-in off.
+    pub fn password_login_disabled(&self) -> bool {
+        self.config.disable_password_login
     }
 
     /// Build an authorization URL and fresh state, nonce, and PKCE protections.
     pub fn authorization_url(&self) -> AppResult<OidcAuthorization> {
-        let client = CoreClient::from_provider_metadata(
+        let client = SsoClient::from_provider_metadata(
             self.metadata.clone(),
             ClientId::new(self.config.client_id.clone()),
             Some(ClientSecret::new(self.config.client_secret.clone())),
@@ -187,20 +485,22 @@ impl OidcService {
         })
     }
 
-    /// Exchange an authorization code and return identity claims after validation.
+    /// Exchange an authorization code and return identity claims after
+    /// validation, and whether the provider's own second factor counts as
+    /// Rustrak's (`OIDC_TRUST_PROVIDER_MFA` and an `amr` holding `mfa`).
     pub async fn exchange_code(
         &self,
         code: String,
         pkce_verifier: String,
         nonce: String,
-    ) -> AppResult<OidcIdentity> {
+    ) -> AppResult<(OidcIdentity, bool)> {
         // Keys are fetched per login, not kept from discovery: providers rotate
         // them, and a set cached at startup would reject every token signed
         // after the rotation until a restart.
         let jwks = CoreJsonWebKeySet::fetch_async(self.metadata.jwks_uri(), &self.http_client)
             .await
             .map_err(|e| AppError::Internal(format!("Failed to fetch OIDC signing keys: {e}")))?;
-        let client = CoreClient::from_provider_metadata(
+        let client = SsoClient::from_provider_metadata(
             self.metadata.clone().set_jwks(jwks),
             ClientId::new(self.config.client_id.clone()),
             Some(ClientSecret::new(self.config.client_secret.clone())),
@@ -223,12 +523,41 @@ impl OidcService {
         let id_token = token.extra_fields().id_token().ok_or_else(|| {
             AppError::Unauthorized("OIDC provider did not return an ID token".to_string())
         })?;
+        // `openidconnect` requires the client ID in `aud`. This callback
+        // decides which other audiences it accepts.
+        let trusted = &self.config.additional_trusted_audiences;
+        let verifier = client
+            .id_token_verifier()
+            .set_other_audience_verifier_fn(|aud| trusted.iter().any(|t| t == aud.as_str()));
         let claims = id_token
-            .claims(&client.id_token_verifier(), &Nonce::new(nonce))
+            .claims(&verifier, &Nonce::new(nonce))
             .map_err(|e| {
-                log::warn!("OIDC ID token validation failed: {e}");
+                if matches!(e, ClaimsVerificationError::InvalidAudience(_)) {
+                    log::warn!(
+                        "OIDC ID token validation failed: {e}. If your provider adds this \
+                         audience on purpose, list it in OIDC_ADDITIONAL_TRUSTED_AUDIENCES"
+                    );
+                } else {
+                    log::warn!("OIDC ID token validation failed: {e}");
+                }
                 AppError::Unauthorized("SSO identity token is invalid".to_string())
             })?;
+
+        // `openidconnect` leaves `azp` unchecked. With several audiences it is
+        // what tells a token issued to this client from one issued to another
+        // client that also lists this one, so it must name this client.
+        if claims.audiences().len() > 1
+            && claims.authorized_party().map(|azp| azp.as_str())
+                != Some(self.config.client_id.as_str())
+        {
+            log::warn!(
+                "OIDC ID token validation failed: the token has several audiences, \
+                 so its azp claim must be the client ID"
+            );
+            return Err(AppError::Unauthorized(
+                "SSO identity token is invalid".to_string(),
+            ));
+        }
 
         let email = claims
             .email()
@@ -262,19 +591,57 @@ impl OidcService {
             }
         }
 
-        Ok(OidcIdentity {
+        let trusted_mfa = self.config.trust_provider_mfa
+            && claims
+                .auth_method_refs()
+                .is_some_and(|amr| amr.iter().any(|method| method.as_str() == "mfa"));
+        let identity = OidcIdentity {
             issuer: claims.issuer().as_str().to_string(),
             subject: claims.subject().as_str().to_string(),
             email,
             email_verified,
-        })
+            // From the validated ID token only: the groups decide a role, so
+            // they must come from the same signed, audience-checked document
+            // as the subject.
+            groups: claims.additional_claims().groups(&self.config.groups_claim),
+        };
+        Ok((identity, trusted_mfa))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{require_https, HttpsClient, OidcHttpError};
-    use openidconnect::{http, url::Url, AsyncHttpClient};
+    use super::{HttpsClient, OidcHttpError, SsoClaims, require_https};
+    use openidconnect::{AsyncHttpClient, http, url::Url};
+
+    /// A group name that contains a comma is one group. Splitting entries would
+    /// invent memberships the provider never asserted.
+    #[test]
+    fn groups_from_an_array_are_never_split() {
+        let mut claims = SsoClaims::default();
+        claims.insert("groups", serde_json::json!(["staff,admins", " ops "]));
+
+        assert_eq!(claims.groups("groups"), ["staff,admins", "ops"]);
+    }
+
+    /// Some providers send one comma-separated string instead of an array, and
+    /// that form does have to be split.
+    #[test]
+    fn groups_from_a_string_are_split_on_commas() {
+        let mut claims = SsoClaims::default();
+        claims.insert("groups", serde_json::json!("admins, ops ,,"));
+
+        assert_eq!(claims.groups("groups"), ["admins", "ops"]);
+    }
+
+    #[test]
+    fn groups_ignore_claims_that_are_not_group_lists() {
+        let mut claims = SsoClaims::default();
+        claims.insert("groups", serde_json::json!({"admins": true}));
+
+        assert!(claims.groups("groups").is_empty());
+        assert!(claims.groups("missing").is_empty());
+    }
 
     #[test]
     fn oidc_endpoints_require_https() {

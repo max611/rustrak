@@ -13,7 +13,12 @@ use crate::error::AppResult;
 pub struct ActivityEntry {
     pub id: Uuid,
     pub issue_id: Uuid,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub user_id: Option<i32>,
+    /// The plugin the change was made through, beside `user_id` when
+    /// someone asked for it there.
+    #[cfg_attr(feature = "openapi", schema(required))]
+    pub plugin_id: Option<String>,
     #[sqlx(rename = "type")]
     #[serde(rename = "type")]
     pub activity_type: String,
@@ -27,7 +32,9 @@ pub struct ActivityEntry {
 pub struct UserReport {
     pub id: Uuid,
     pub project_id: i32,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub issue_id: Option<Uuid>,
+    #[cfg_attr(feature = "openapi", schema(required))]
     pub event_id: Option<Uuid>,
     pub name: String,
     pub email: String,
@@ -37,10 +44,44 @@ pub struct UserReport {
 
 pub struct IssueSocialService;
 
+#[derive(Clone)]
+pub struct ActingPlugin {
+    pub name: std::sync::Arc<str>,
+    pub gitlab: bool,
+}
+
+tokio::task_local! {
+    /// The plugin whose call is running (`ctx.issues()`): every activity
+    /// entry its change records names it, however deep in the services.
+    pub static ACTING_PLUGIN: ActingPlugin;
+}
+
+/// The plugin whose call this runs in, if any.
+pub fn acting_plugin() -> Option<String> {
+    ACTING_PLUGIN.try_with(|p| p.name.to_string()).ok()
+}
+
 impl IssueSocialService {
     /// Records an activity entry. `data` is a serialized JSON string.
     pub async fn add_activity(
         pool: &DbPool,
+        issue_id: Uuid,
+        user_id: Option<i32>,
+        activity_type: &str,
+        data: &str,
+    ) -> AppResult<ActivityEntry> {
+        Self::insert_activity(
+            &mut *pool.acquire().await?,
+            issue_id,
+            user_id,
+            activity_type,
+            data,
+        )
+        .await
+    }
+
+    async fn insert_activity(
+        conn: &mut <crate::db::Db as sqlx::Database>::Connection,
         issue_id: Uuid,
         user_id: Option<i32>,
         activity_type: &str,
@@ -52,18 +93,19 @@ impl IssueSocialService {
         // only second-granular and would tie entries created in the same second).
         let entry = sqlx::query_as::<_, ActivityEntry>(
             r#"
-            INSERT INTO issue_activity (id, issue_id, user_id, type, data, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6)
-            RETURNING id, issue_id, user_id, type, data, created_at
+            INSERT INTO issue_activity (id, issue_id, user_id, plugin_id, type, data, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            RETURNING id, issue_id, user_id, plugin_id, type, data, created_at
             "#,
         )
         .bind(id)
         .bind(issue_id)
         .bind(user_id)
+        .bind(acting_plugin())
         .bind(activity_type)
         .bind(data)
         .bind(Utc::now())
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
         Ok(entry)
     }
@@ -79,13 +121,14 @@ impl IssueSocialService {
     ) -> AppResult<()> {
         sqlx::query(
             r#"
-            INSERT INTO issue_activity (id, issue_id, user_id, type, data, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO issue_activity (id, issue_id, user_id, plugin_id, type, data, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             "#,
         )
         .bind(Uuid::new_v4())
         .bind(issue_id)
         .bind(user_id)
+        .bind(acting_plugin())
         .bind(activity_type)
         .bind(data)
         .bind(Utc::now())
@@ -94,19 +137,27 @@ impl IssueSocialService {
         Ok(())
     }
 
-    /// Convenience: record a status-change activity entry.
     pub async fn record_status_change(
         pool: &DbPool,
         issue_id: Uuid,
         user_id: Option<i32>,
         status: &str,
     ) -> AppResult<()> {
-        let data = serde_json::json!({ "status": status }).to_string();
-        Self::add_activity(pool, issue_id, user_id, "set_status", &data).await?;
-        Ok(())
+        Self::record_status_change_on(&mut *pool.acquire().await?, issue_id, user_id, status).await
     }
 
-    /// Adds a comment (note) to an issue.
+    /// [`Self::record_status_change`] on the caller's connection.
+    pub async fn record_status_change_on(
+        executor: &mut <crate::db::Db as sqlx::Database>::Connection,
+        issue_id: Uuid,
+        user_id: Option<i32>,
+        status: &str,
+    ) -> AppResult<()> {
+        let data = serde_json::json!({ "status": status }).to_string();
+        Self::add_activity_on(executor, issue_id, user_id, "set_status", &data).await
+    }
+
+    /// Adds a comment (note) to an issue, and queues it for GitLab.
     pub async fn add_comment(
         pool: &DbPool,
         issue_id: Uuid,
@@ -114,14 +165,18 @@ impl IssueSocialService {
         text: &str,
     ) -> AppResult<ActivityEntry> {
         let data = serde_json::json!({ "text": text }).to_string();
-        Self::add_activity(pool, issue_id, user_id, "note", &data).await
+        let mut tx = pool.begin().await?;
+        let entry = Self::insert_activity(&mut tx, issue_id, user_id, "note", &data).await?;
+        super::gitlab::outbox::comment(&mut tx, issue_id, user_id, text).await?;
+        tx.commit().await?;
+        Ok(entry)
     }
 
     /// Lists an issue's activity, newest first.
     pub async fn list_activity(pool: &DbPool, issue_id: Uuid) -> AppResult<Vec<ActivityEntry>> {
         let rows = sqlx::query_as::<_, ActivityEntry>(
             r#"
-            SELECT id, issue_id, user_id, type, data, created_at
+            SELECT id, issue_id, user_id, plugin_id, type, data, created_at
             FROM issue_activity
             WHERE issue_id = $1
             ORDER BY created_at DESC, id DESC
@@ -287,6 +342,30 @@ impl IssueSocialService {
             "#,
         )
         .bind(issue_id)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// One page of an issue's user reports, newest first.
+    pub async fn list_user_reports_page(
+        pool: &DbPool,
+        issue_id: Uuid,
+        page: i64,
+        per_page: i64,
+    ) -> AppResult<Vec<UserReport>> {
+        let rows = sqlx::query_as::<_, UserReport>(
+            r#"
+            SELECT id, project_id, issue_id, event_id, name, email, comments, created_at
+            FROM user_reports
+            WHERE issue_id = $1
+            ORDER BY created_at DESC, id
+            LIMIT $2 OFFSET $3
+            "#,
+        )
+        .bind(issue_id)
+        .bind(per_page)
+        .bind(crate::pagination::offset(page, per_page))
         .fetch_all(pool)
         .await?;
         Ok(rows)

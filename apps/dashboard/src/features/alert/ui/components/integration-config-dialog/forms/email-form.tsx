@@ -1,8 +1,5 @@
-import { zodResolver } from '@hookform/resolvers/zod';
-import { Play } from 'lucide-react';
+import { SettingSection } from '@rustrak/ui';
 import { useMemo, useState } from 'react';
-import { useForm } from 'react-hook-form';
-import { useTranslations } from 'use-intl';
 import { filledCredentials } from '@/features/alert/lib/credentials';
 import {
   EMAIL_FIELD_MAP,
@@ -11,27 +8,14 @@ import {
   emailFormSchema,
 } from '@/features/alert/model/integration-forms';
 import { useIntegrationSubmit } from '@/features/alert/ui/hooks/use-integration-submit';
-import { Button } from '@/shared/ui/components/shadcn/button';
-import {
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/shared/ui/components/shadcn/dialog';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-  FormRootError,
-} from '@/shared/ui/components/shadcn/form';
-import { Input } from '@/shared/ui/components/shadcn/input';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { revalidateLogic, useAppForm } from '@/shared/ui/components/app-form';
 import { ConfigFooter } from '../fields/config-footer';
 import { EnabledField } from '../fields/enabled-field';
+import { DeleteSection, TestRow } from '../fields/form-chrome';
 import { NameField } from '../fields/name-field';
 import { TextInputField } from '../fields/text-input-field';
-import type { ConfigFormProps } from '../integration-config-dialog';
+import type { ConfigFormProps } from '../provider-form';
 
 export function EmailForm({
   onOpenChange,
@@ -58,9 +42,11 @@ export function EmailForm({
   );
 
   const schema = useMemo(() => emailFormSchema(t), [t]);
-  const form = useForm<EmailFormData>({
-    resolver: zodResolver(schema),
+  const form = useAppForm({
     defaultValues: emailDefaults(existingIntegration),
+    validationLogic: revalidateLogic(),
+    validators: { onDynamic: schema },
+    onSubmit: ({ value }) => submit(value),
   });
 
   const { submit, isPending } = useIntegrationSubmit<EmailFormData>({
@@ -96,179 +82,117 @@ export function EmailForm({
   const isLoading = isPending || parentPending;
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>
-          {t(existingIntegration ? 'email.titleEdit' : 'email.titleNew')}
-        </DialogTitle>
-        <DialogDescription>{t('email.description')}</DialogDescription>
-      </DialogHeader>
-
-      <Form {...form}>
-        <form onSubmit={form.handleSubmit(submit)} className="space-y-4">
-          <NameField<EmailFormData>
-            placeholder={t('email.namePlaceholder')}
-            disabled={isLoading}
-          />
-
-          <div className="grid grid-cols-2 gap-4">
-            <FormField
-              control={form.control}
-              name="smtp_host"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                    {t('email.hostLabel')}
-                  </FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={t('email.hostPlaceholder')}
-                      disabled={isLoading}
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name="smtp_port"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                    {t('email.portLabel')}
-                  </FormLabel>
-                  <FormControl>
-                    <Input
-                      type="number"
-                      placeholder={t('email.portPlaceholder')}
-                      disabled={isLoading}
-                      {...field}
-                      onChange={(e) =>
-                        field.onChange(parseInt(e.target.value, 10) || 587)
-                      }
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <FormField
-              control={form.control}
-              name="smtp_username"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                    {t('email.usernameLabel')}
-                  </FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder={t('email.usernamePlaceholder')}
-                      autoComplete="off"
-                      disabled={isLoading}
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name="smtp_password"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                    {t('email.passwordLabel')}
-                  </FormLabel>
-                  <FormControl>
-                    <Input
-                      type="password"
-                      placeholder={t('email.passwordPlaceholder')}
-                      autoComplete="new-password"
-                      disabled={isLoading}
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          </div>
-
-          <TextInputField<EmailFormData>
-            name="from_address"
-            label={t('email.fromLabel')}
-            placeholder={t('email.fromPlaceholder')}
-            type="email"
-            disabled={isLoading}
-          />
-
-          <EnabledField<EmailFormData> disabled={isLoading} />
-
-          {/* Shown while creating too, disabled — the test endpoint needs a
-                persisted integration id, so it only becomes usable on save. */}
-          <div className="rounded-lg border p-3 space-y-2">
-            <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-              {t('email.sendTestTitle')}
-            </p>
-            <div className="flex gap-2">
-              <Input
-                aria-label={t('email.testRecipientsAria')}
-                placeholder={t('email.testRecipientsPlaceholder')}
-                value={testRecipients}
-                onChange={(e) => setTestRecipients(e.target.value)}
-                className="h-8 text-xs"
-                disabled={isLoading || !existingIntegration}
+    <form.AppForm>
+      <form.Form>
+        <SettingSection title={t('page.general')}>
+          <form.AppField name="name">
+            {() => (
+              <NameField
+                placeholder={t('email.namePlaceholder')}
+                disabled={isLoading}
               />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  if (!existingIntegration || parsedRecipients.length === 0) {
-                    return;
-                  }
-                  onTest(existingIntegration, {
-                    recipients: parsedRecipients,
-                  });
-                }}
-                disabled={
-                  isLoading ||
-                  !existingIntegration ||
-                  parsedRecipients.length === 0
-                }
-              >
-                <Play className="size-3.5 mr-1" />
-                {t('common.test')}
-              </Button>
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              {existingIntegration
-                ? t('email.testHintExisting')
-                : t('email.testHintNew')}
-            </p>
-          </div>
+            )}
+          </form.AppField>
+          <form.AppField name="is_enabled">
+            {() => <EnabledField disabled={isLoading} />}
+          </form.AppField>
+        </SettingSection>
 
-          <ConfigFooter
-            existingIntegration={existingIntegration}
-            submitLabel={
-              existingIntegration ? t('common.saveChanges') : t('email.create')
-            }
-            isLoading={isLoading}
+        <SettingSection
+          title={t('page.server')}
+          description={t('email.description')}
+        >
+          <form.AppField name="smtp_host">
+            {() => (
+              <TextInputField
+                label={t('email.hostLabel')}
+                placeholder={t('email.hostPlaceholder')}
+                disabled={isLoading}
+              />
+            )}
+          </form.AppField>
+          <form.AppField name="smtp_port">
+            {() => (
+              <TextInputField
+                label={t('email.portLabel')}
+                placeholder={t('email.portPlaceholder')}
+                description={t('page.portDescription')}
+                numeric
+                disabled={isLoading}
+              />
+            )}
+          </form.AppField>
+          <form.AppField name="from_address">
+            {() => (
+              <TextInputField
+                label={t('email.fromLabel')}
+                placeholder={t('email.fromPlaceholder')}
+                description={t('page.fromDescription')}
+                type="email"
+                disabled={isLoading}
+              />
+            )}
+          </form.AppField>
+          {existingIntegration ? (
+            <TestRow
+              hint={t('email.testHintExisting')}
+              placeholder={t('email.testRecipientsPlaceholder')}
+              value={testRecipients}
+              onValueChange={setTestRecipients}
+              disabled={isLoading || parsedRecipients.length === 0}
+              onTest={() =>
+                onTest(existingIntegration, { recipients: parsedRecipients })
+              }
+            />
+          ) : null}
+        </SettingSection>
+
+        <SettingSection
+          title={t('page.authentication')}
+          description={t('page.authenticationDescription')}
+        >
+          <form.AppField name="smtp_username">
+            {() => (
+              <TextInputField
+                label={t('email.usernameLabel')}
+                placeholder={t('email.usernamePlaceholder')}
+                disabled={isLoading}
+              />
+            )}
+          </form.AppField>
+          <form.AppField name="smtp_password">
+            {() => (
+              <TextInputField
+                label={
+                  existingIntegration
+                    ? `${t('email.passwordLabel')} ${t('slack.tokenLabelSuffix')}`
+                    : t('email.passwordLabel')
+                }
+                placeholder={t('email.passwordPlaceholder')}
+                type="password"
+                disabled={isLoading}
+              />
+            )}
+          </form.AppField>
+        </SettingSection>
+
+        {existingIntegration ? (
+          <DeleteSection
+            integration={existingIntegration}
+            disabled={isLoading}
             onDelete={onDelete}
-            onCancel={() => onOpenChange(false)}
           />
-          {/* Where a failure that named no field of this dialog lands. */}
-          <FormRootError />
-        </form>
-      </Form>
-    </>
+        ) : null}
+
+        <ConfigFooter
+          submitLabel={
+            existingIntegration ? t('common.saveChanges') : t('email.create')
+          }
+          isLoading={isLoading}
+          onCancel={() => onOpenChange(false)}
+          error={<form.RootError />}
+        />
+      </form.Form>
+    </form.AppForm>
   );
 }

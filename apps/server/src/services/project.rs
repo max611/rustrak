@@ -1,18 +1,44 @@
 use slug::slugify;
 
 use crate::db::DbPool;
+use crate::db::dialect::like_pattern;
 use crate::error::{AppError, AppResult, FieldErrorCode};
-use crate::models::{CreateProject, Project, UpdateProject, SELECTABLE_PLATFORMS, VALID_PLATFORMS};
-use crate::pagination::SortOrder;
+use crate::models::{
+    CreateProject, MAX_RESOLVE_AGE_HOURS, Product, Project, QuotaWindows, SELECTABLE_PLATFORMS,
+    UpdateProject, VALID_PLATFORMS,
+};
+use crate::pagination::{ProjectSort, SortOrder};
+
+/// Whether a project had an issue seen inside a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectActivity {
+    /// An issue was seen inside the window
+    Active,
+    /// No issue was seen inside the window, never-seen projects included
+    Inactive,
+}
+
+/// What narrows the projects list, beyond the caller's own access.
+#[derive(Debug, Default)]
+pub struct ProjectFilters<'a> {
+    /// Matches the name or slug, case-insensitively
+    pub query: Option<&'a str>,
+    /// Kept or dropped by whether an issue was seen since the instant
+    pub activity: Option<(ProjectActivity, chrono::DateTime<chrono::Utc>)>,
+    /// Keeps the projects on one of these platforms; empty keeps them all
+    pub platforms: Vec<&'a str>,
+}
 
 /// Whether [`ProjectService::update_inner`] runs the slug availability
 /// pre-check before the UPDATE.
 ///
-/// `Skip` is only ever constructed by the debug-only test seam
+/// `Skip` is only ever constructed by the test seam
 /// [`ProjectService::update_with_raced_slug`], so a release build has no way
 /// to reach it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
+#[cfg_attr(not(feature = "test-seams"), allow(dead_code))]
 enum SlugPrecheck {
     Run,
     Skip,
@@ -20,8 +46,14 @@ enum SlugPrecheck {
 
 pub struct ProjectService;
 
+/// A project's new name and slug, for [`ProjectService::rename_many`].
+pub struct ProjectRename {
+    pub id: i32,
+    pub name: String,
+    pub slug: String,
+}
+
 impl ProjectService {
-    /// Lists all projects
     pub async fn list(pool: &DbPool) -> AppResult<Vec<Project>> {
         let projects = sqlx::query_as::<_, Project>(
             r#"
@@ -29,8 +61,12 @@ impl ProjectService {
                    digested_event_count, created_at, updated_at, platform,
                    quota_exceeded_until, quota_exceeded_reason, next_quota_check,
                    quota_minute_window, quota_minute_count, quota_hour_window, quota_hour_count,
-                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour
+                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour,
+                   disabled_products, product_order, resolve_age, forward_dsn, forward_enabled, scrub_ip_addresses,
+                   replay_rage_click_issues, replay_hydration_error_issues,
+                   scrub_data, scrub_defaults, sensitive_fields, safe_fields, relay_pii_config
             FROM projects
+            WHERE deleted_at IS NULL
             ORDER BY created_at DESC
             "#,
         )
@@ -40,111 +76,133 @@ impl ProjectService {
         Ok(projects)
     }
 
-    /// Lists projects with offset-based pagination
-    pub async fn list_offset(
-        pool: &DbPool,
-        order: SortOrder,
-        page: i64,
-        per_page: i64,
-    ) -> AppResult<(Vec<Project>, i64)> {
-        let offset = (page - 1) * per_page;
-
-        // Get total count
-        let total_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM projects")
-            .fetch_one(pool)
-            .await?;
-
-        // Build ORDER BY clause
-        let order_clause = match order {
-            SortOrder::Asc => "ORDER BY created_at ASC",
-            SortOrder::Desc => "ORDER BY created_at DESC",
-        };
-
-        let query = format!(
-            r#"
-            SELECT id, name, slug, sentry_key, stored_event_count,
-                   digested_event_count, created_at, updated_at, platform,
-                   quota_exceeded_until, quota_exceeded_reason, next_quota_check,
-                   quota_minute_window, quota_minute_count, quota_hour_window, quota_hour_count,
-                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour
-            FROM projects
-            {}
-            LIMIT $1 OFFSET $2
-            "#,
-            order_clause
-        );
-
-        let projects = sqlx::query_as::<_, Project>(sqlx::AssertSqlSafe(&*query))
-            .bind(per_page)
-            .bind(offset)
-            .fetch_all(pool)
-            .await?;
-
-        Ok((projects, total_count.0))
+    /// Every project's slug by id, for a list across projects to name each
+    /// row's project.
+    pub async fn slugs(pool: &DbPool) -> AppResult<std::collections::HashMap<i32, String>> {
+        let rows: Vec<(i32, String)> =
+            sqlx::query_as("SELECT id, slug FROM projects WHERE deleted_at IS NULL")
+                .fetch_all(pool)
+                .await?;
+        Ok(rows.into_iter().collect())
     }
 
-    /// Lists projects with offset-based pagination, restricted to the given ids.
+    /// Lists projects with offset-based pagination.
     ///
-    /// Used to scope the project list for non-admin members to only the projects
-    /// they belong to. If `ids` is empty, returns `(vec![], 0)` without issuing a
-    /// query (avoids an invalid `IN ()` clause).
-    pub async fn list_offset_for_ids(
+    /// `ids` restricts the list to those projects (a member's); `None` is
+    /// every project. `query` matches the name or slug, case-insensitively.
+    pub async fn list_offset(
         pool: &DbPool,
-        ids: &[i32],
+        ids: Option<&[i32]>,
+        sort: ProjectSort,
         order: SortOrder,
+        filters: &ProjectFilters<'_>,
         page: i64,
         per_page: i64,
     ) -> AppResult<(Vec<Project>, i64)> {
-        if ids.is_empty() {
+        if ids.is_some_and(|ids| ids.is_empty()) {
             return Ok((Vec::new(), 0));
         }
+        let offset = crate::pagination::offset(page, per_page);
+        let ids = ids.unwrap_or_default();
+        let pattern = like_pattern(filters.query);
 
-        let offset = (page - 1) * per_page;
+        // Binds: the ids ($1..$n), the pattern, the activity instant, the
+        // platforms, then LIMIT and OFFSET.
+        let mut filter = String::from("deleted_at IS NULL");
+        if !ids.is_empty() {
+            let list: Vec<String> = (1..=ids.len()).map(|i| format!("${i}")).collect();
+            filter += &format!(" AND id IN ({})", list.join(", "));
+        }
+        let mut n = ids.len();
+        if pattern.is_some() {
+            n += 1;
+            filter += &format!(
+                " AND (LOWER(name) LIKE ${n} ESCAPE '\\' OR LOWER(slug) LIKE ${n} ESCAPE '\\')"
+            );
+        }
+        if let Some((activity, _)) = filters.activity {
+            n += 1;
+            let not = match activity {
+                ProjectActivity::Active => "",
+                ProjectActivity::Inactive => "NOT ",
+            };
+            filter += &format!(
+                " AND {not}EXISTS (SELECT 1 FROM issues i \
+                 WHERE i.project_id = projects.id AND i.last_seen >= ${n})"
+            );
+        }
+        let since = filters.activity.map(|(_, since)| since);
+        if !filters.platforms.is_empty() {
+            let list: Vec<String> = (n + 1..=n + filters.platforms.len())
+                .map(|i| format!("${i}"))
+                .collect();
+            n += filters.platforms.len();
+            filter += &format!(" AND platform IN ({})", list.join(", "));
+        }
 
-        // Build a parameterized IN list ($1, $2, ...). Bind params start at $1
-        // for the ids; LIMIT/OFFSET come after.
-        let placeholders: Vec<String> = (1..=ids.len()).map(|i| format!("${}", i)).collect();
-        let in_clause = placeholders.join(", ");
-        let limit_param = ids.len() + 1;
-        let offset_param = ids.len() + 2;
-
-        let order_clause = match order {
-            SortOrder::Asc => "ORDER BY created_at ASC",
-            SortOrder::Desc => "ORDER BY created_at DESC",
+        let dir = order.as_str();
+        // A project with no issue has nothing to be recent about: last either way.
+        let order_clause = match sort {
+            ProjectSort::Created => format!("created_at {dir}, id {dir}"),
+            ProjectSort::Name => format!("LOWER(name) {dir}, id {dir}"),
+            ProjectSort::LastSeen => format!(
+                "(SELECT MAX(i.last_seen) FROM issues i WHERE i.project_id = projects.id) \
+                 {dir} NULLS LAST, id {dir}"
+            ),
         };
 
-        let count_query = format!("SELECT COUNT(*) FROM projects WHERE id IN ({})", in_clause);
-        let mut count_q = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(&*count_query));
+        let count_sql = format!("SELECT COUNT(*) FROM projects WHERE {filter}");
+        let mut count_q = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(&*count_sql));
         for id in ids {
             count_q = count_q.bind(id);
         }
-        let total_count: (i64,) = count_q.fetch_one(pool).await?;
+        if let Some(pattern) = &pattern {
+            count_q = count_q.bind(pattern);
+        }
+        if let Some(since) = since {
+            count_q = count_q.bind(since);
+        }
+        for platform in &filters.platforms {
+            count_q = count_q.bind(platform);
+        }
+        let total_count = count_q.fetch_one(pool).await?.0;
 
-        let query = format!(
+        let sql = format!(
             r#"
             SELECT id, name, slug, sentry_key, stored_event_count,
                    digested_event_count, created_at, updated_at, platform,
                    quota_exceeded_until, quota_exceeded_reason, next_quota_check,
                    quota_minute_window, quota_minute_count, quota_hour_window, quota_hour_count,
-                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour
+                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour,
+                   disabled_products, product_order, resolve_age, forward_dsn, forward_enabled, scrub_ip_addresses,
+                   replay_rage_click_issues, replay_hydration_error_issues,
+                   scrub_data, scrub_defaults, sensitive_fields, safe_fields, relay_pii_config
             FROM projects
-            WHERE id IN ({})
-            {}
+            WHERE {filter}
+            ORDER BY {order_clause}
             LIMIT ${} OFFSET ${}
             "#,
-            in_clause, order_clause, limit_param, offset_param
+            n + 1,
+            n + 2
         );
-
-        let mut q = sqlx::query_as::<_, Project>(sqlx::AssertSqlSafe(&*query));
+        let mut q = sqlx::query_as::<_, Project>(sqlx::AssertSqlSafe(&*sql));
         for id in ids {
             q = q.bind(id);
         }
+        if let Some(pattern) = &pattern {
+            q = q.bind(pattern);
+        }
+        if let Some(since) = since {
+            q = q.bind(since);
+        }
+        for platform in &filters.platforms {
+            q = q.bind(platform);
+        }
         let projects = q.bind(per_page).bind(offset).fetch_all(pool).await?;
 
-        Ok((projects, total_count.0))
+        Ok((projects, total_count))
     }
 
-    /// Gets a project by ID
     pub async fn get_by_id(pool: &DbPool, id: i32) -> AppResult<Project> {
         let project = sqlx::query_as::<_, Project>(
             r#"
@@ -152,9 +210,12 @@ impl ProjectService {
                    digested_event_count, created_at, updated_at, platform,
                    quota_exceeded_until, quota_exceeded_reason, next_quota_check,
                    quota_minute_window, quota_minute_count, quota_hour_window, quota_hour_count,
-                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour
+                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour,
+                   disabled_products, product_order, resolve_age, forward_dsn, forward_enabled, scrub_ip_addresses,
+                   replay_rage_click_issues, replay_hydration_error_issues,
+                   scrub_data, scrub_defaults, sensitive_fields, safe_fields, relay_pii_config
             FROM projects
-            WHERE id = $1
+            WHERE id = $1 AND deleted_at IS NULL
             "#,
         )
         .bind(id)
@@ -165,33 +226,104 @@ impl ProjectService {
         Ok(project)
     }
 
-    /// Gets a project by sentry_key (for authentication)
-    ///
-    /// NOTE: Currently unused but kept for future API token scoping feature
-    /// where tokens can be restricted to specific projects via sentry_key lookup.
-    #[allow(dead_code)]
-    pub async fn get_by_sentry_key(pool: &DbPool, sentry_key: &uuid::Uuid) -> AppResult<Project> {
-        let project = sqlx::query_as::<_, Project>(
+    /// [`Self::get_by_id`] together with the installation's quota windows, in
+    /// one round trip: what ingest and the digest read before an event's
+    /// quota check.
+    pub async fn get_with_installation_quota(
+        pool: &DbPool,
+        id: i32,
+    ) -> AppResult<(Project, QuotaWindows)> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            #[sqlx(flatten)]
+            project: Project,
+            installation_minute_window: i64,
+            installation_minute_count: i64,
+            installation_hour_window: i64,
+            installation_hour_count: i64,
+        }
+        let row = sqlx::query_as::<_, Row>(
             r#"
-            SELECT id, name, slug, sentry_key, stored_event_count,
-                   digested_event_count, created_at, updated_at, platform,
-                   quota_exceeded_until, quota_exceeded_reason, next_quota_check,
-                   quota_minute_window, quota_minute_count, quota_hour_window, quota_hour_count,
-                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour
-            FROM projects
-            WHERE sentry_key = $1
+            SELECT p.id, p.name, p.slug, p.sentry_key, p.stored_event_count,
+                   p.digested_event_count, p.created_at, p.updated_at, p.platform,
+                   p.quota_exceeded_until, p.quota_exceeded_reason, p.next_quota_check,
+                   p.quota_minute_window, p.quota_minute_count, p.quota_hour_window, p.quota_hour_count,
+                   p.rate_limited_event_count, p.rate_limit_per_minute, p.rate_limit_per_hour,
+                   p.disabled_products, p.product_order, p.resolve_age, p.forward_dsn, p.forward_enabled, p.scrub_ip_addresses,
+                   p.replay_rage_click_issues, p.replay_hydration_error_issues,
+                   p.scrub_data, p.scrub_defaults, p.sensitive_fields, p.safe_fields, p.relay_pii_config,
+                   i.quota_minute_window AS installation_minute_window,
+                   i.quota_minute_count AS installation_minute_count,
+                   i.quota_hour_window AS installation_hour_window,
+                   i.quota_hour_count AS installation_hour_count
+            FROM projects p CROSS JOIN installation i
+            WHERE p.id = $1 AND p.deleted_at IS NULL AND i.id = 1
             "#,
         )
-        .bind(sentry_key)
+        .bind(id)
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| AppError::NotFound("Project not found".to_string()))?;
+        .ok_or_else(|| AppError::NotFound(format!("Project with id {} not found", id)))?;
 
-        Ok(project)
+        Ok((
+            row.project,
+            QuotaWindows {
+                quota_minute_window: row.installation_minute_window,
+                quota_minute_count: row.installation_minute_count,
+                quota_hour_window: row.installation_hour_window,
+                quota_hour_count: row.installation_hour_count,
+            },
+        ))
     }
 
-    /// Creates a new project
+    /// The id of the project a sentry-cli style path names: by slug first,
+    /// then by numeric id (sentry-cli may send either).
+    pub async fn id_by_slug_or_id(pool: &DbPool, project_ref: &str) -> AppResult<Option<i32>> {
+        let by_slug: Option<i32> = sqlx::query_scalar("SELECT id FROM projects WHERE slug = $1")
+            .bind(project_ref)
+            .fetch_optional(pool)
+            .await?;
+        if by_slug.is_some() {
+            return Ok(by_slug);
+        }
+        let Ok(numeric_id) = project_ref.parse::<i32>() else {
+            return Ok(None);
+        };
+        Ok(
+            sqlx::query_scalar("SELECT id FROM projects WHERE id = $1 AND deleted_at IS NULL")
+                .bind(numeric_id)
+                .fetch_optional(pool)
+                .await?,
+        )
+    }
+
     pub async fn create(pool: &DbPool, input: CreateProject) -> AppResult<Project> {
+        // Generate sentry_key in application (for cross-DB compatibility)
+        Self::create_inner(pool, input, None, uuid::Uuid::new_v4()).await
+    }
+
+    /// [`Self::create`] with the id and the sentry key chosen by the caller,
+    /// which together fix the DSN: what `rustrak.toml` declares. The caller
+    /// checks that neither is taken; a collision is still refused, never
+    /// renumbered.
+    ///
+    /// The id sequence is not moved: call [`Self::sync_id_sequence`] before
+    /// anything creates a project without an id.
+    pub async fn create_with_identity(
+        pool: &DbPool,
+        input: CreateProject,
+        id: i32,
+        sentry_key: uuid::Uuid,
+    ) -> AppResult<Project> {
+        Self::create_inner(pool, input, Some(id), sentry_key).await
+    }
+
+    async fn create_inner(
+        pool: &DbPool,
+        input: CreateProject,
+        id: Option<i32>,
+        sentry_key: uuid::Uuid,
+    ) -> AppResult<Project> {
         // Validate name
         let name = input.name.trim();
         if name.is_empty() {
@@ -218,6 +350,7 @@ impl ProjectService {
                         "Cannot generate valid slug from input".to_string(),
                     ));
                 }
+                check_slug_len(&slugified)?;
                 // Pre-check so the ordinary case is a clean Conflict. The
                 // insert below still has to handle the TOCTOU race.
                 let taken: Option<i32> =
@@ -237,11 +370,9 @@ impl ProjectService {
             _ => (Self::generate_unique_slug(pool, name).await?, false),
         };
 
-        // Generate sentry_key in application (for cross-DB compatibility)
-        let sentry_key = uuid::Uuid::new_v4();
-
         let project = Self::try_insert_with_retry(
             pool,
+            id,
             name,
             &slug,
             sentry_key,
@@ -275,7 +406,6 @@ impl ProjectService {
         }
     }
 
-    /// Updates an existing project
     pub async fn update(pool: &DbPool, id: i32, input: UpdateProject) -> AppResult<Project> {
         Self::update_inner(pool, id, input, SlugPrecheck::Run).await
     }
@@ -290,13 +420,9 @@ impl ProjectService {
     /// legitimate variant of `update` while silently skipping the slug
     /// pre-check. It does not exist in the shipped binary.
     ///
-    /// The gate is `debug_assertions` **or** the `test-seams` feature, not
-    /// `debug_assertions` alone. Integration tests are separate crates that
-    /// call this unconditionally, so gating on `debug_assertions` only made
-    /// `cargo test --release` fail to compile. `Cargo.toml` enables the
-    /// feature through a self dev-dependency, which reaches test targets and
-    /// never `cargo build --release`.
-    #[cfg(any(debug_assertions, feature = "test-seams"))]
+    /// `Cargo.toml` enables `test-seams` through a self dev-dependency, which
+    /// reaches test targets and never `cargo build --release`.
+    #[cfg(feature = "test-seams")]
     #[doc(hidden)]
     pub async fn update_with_raced_slug(
         pool: &DbPool,
@@ -312,8 +438,19 @@ impl ProjectService {
         input: UpdateProject,
         slug_precheck: SlugPrecheck,
     ) -> AppResult<Project> {
-        // Verify it exists
         Self::get_by_id(pool, id).await?;
+
+        if input
+            .disabled_products
+            .as_ref()
+            .is_some_and(|off| off.contains(&Product::Issues))
+        {
+            return Err(AppError::Validation(
+                "issues cannot be disabled: a project always keeps its errors".to_string(),
+            ));
+        }
+
+        let relay_pii_config = validate_scrubbing(&input)?;
 
         let name = match input.name {
             Some(ref name) => {
@@ -341,6 +478,24 @@ impl ProjectService {
                     .with_field(field, FieldErrorCode::Invalid));
             }
         }
+        if matches!(input.resolve_age, Some(Some(hours)) if !(1..=MAX_RESOLVE_AGE_HOURS).contains(&hours))
+        {
+            return Err(AppError::Validation(format!(
+                "resolve_age must be between 1 and {MAX_RESOLVE_AGE_HOURS} hours"
+            ))
+            .with_field("resolve_age", FieldErrorCode::Invalid));
+        }
+        let forward_dsn = input
+            .forward_dsn
+            .map(|dsn| dsn.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()));
+        if matches!(&forward_dsn, Some(Some(dsn)) if crate::ingest::forward::parse_dsn(dsn).is_none())
+        {
+            return Err(AppError::Validation(
+                "forward_dsn must be a Sentry DSN, like https://<key>@sentry.io/<project_id>"
+                    .to_string(),
+            )
+            .with_field("forward_dsn", FieldErrorCode::Invalid));
+        }
 
         let slug = match input.slug {
             Some(ref slug) => {
@@ -350,6 +505,7 @@ impl ProjectService {
                         "Cannot generate valid slug from input".to_string(),
                     ));
                 }
+                check_slug_len(&slugified)?;
                 // Explicit availability check so the normal path returns a
                 // clear Conflict rather than a raw unique violation. This is
                 // TOCTOU-racy on its own, so the unique-violation mapping
@@ -381,6 +537,19 @@ impl ProjectService {
             && slug.is_none()
             && input.rate_limit_per_minute.is_none()
             && input.rate_limit_per_hour.is_none()
+            && input.disabled_products.is_none()
+            && input.product_order.is_none()
+            && input.resolve_age.is_none()
+            && forward_dsn.is_none()
+            && input.forward_enabled.is_none()
+            && input.scrub_ip_addresses.is_none()
+            && input.replay_rage_click_issues.is_none()
+            && input.replay_hydration_error_issues.is_none()
+            && input.scrub_data.is_none()
+            && input.scrub_defaults.is_none()
+            && input.sensitive_fields.is_none()
+            && input.safe_fields.is_none()
+            && input.relay_pii_config.is_none()
         {
             // If no fields to update, return project unchanged
             return Self::get_by_id(pool, id).await;
@@ -396,13 +565,30 @@ impl ProjectService {
                 slug = COALESCE($3, slug),
                 rate_limit_per_minute = CASE WHEN $5 THEN $6 ELSE rate_limit_per_minute END,
                 rate_limit_per_hour = CASE WHEN $7 THEN $8 ELSE rate_limit_per_hour END,
+                disabled_products = CASE WHEN $9 THEN $10 ELSE disabled_products END,
+                product_order = CASE WHEN $11 THEN $12 ELSE product_order END,
+                resolve_age = CASE WHEN $13 THEN $14 ELSE resolve_age END,
+                forward_dsn = CASE WHEN $15 THEN $16 ELSE forward_dsn END,
+                forward_enabled = COALESCE($17, forward_enabled),
+                scrub_ip_addresses = COALESCE($18, scrub_ip_addresses),
+                replay_rage_click_issues = COALESCE($19, replay_rage_click_issues),
+                replay_hydration_error_issues =
+                    COALESCE($20, replay_hydration_error_issues),
+                scrub_data = COALESCE($21, scrub_data),
+                scrub_defaults = COALESCE($22, scrub_defaults),
+                sensitive_fields = CASE WHEN $23 THEN $24 ELSE sensitive_fields END,
+                safe_fields = CASE WHEN $25 THEN $26 ELSE safe_fields END,
+                relay_pii_config = CASE WHEN $27 THEN $28 ELSE relay_pii_config END,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = $4
             RETURNING id, name, slug, sentry_key, stored_event_count,
                       digested_event_count, created_at, updated_at, platform,
                       quota_exceeded_until, quota_exceeded_reason, next_quota_check,
                    quota_minute_window, quota_minute_count, quota_hour_window, quota_hour_count,
-                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour
+                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour,
+                   disabled_products, product_order, resolve_age, forward_dsn, forward_enabled, scrub_ip_addresses,
+                   replay_rage_click_issues, replay_hydration_error_issues,
+                   scrub_data, scrub_defaults, sensitive_fields, safe_fields, relay_pii_config
             "#,
         )
         .bind(name)
@@ -413,34 +599,56 @@ impl ProjectService {
         .bind(input.rate_limit_per_minute.flatten())
         .bind(input.rate_limit_per_hour.is_some())
         .bind(input.rate_limit_per_hour.flatten())
+        .bind(input.disabled_products.is_some())
+        .bind(sqlx::types::Json(
+            input.disabled_products.unwrap_or_default(),
+        ))
+        .bind(input.product_order.is_some())
+        .bind(sqlx::types::Json(input.product_order.unwrap_or_default()))
+        .bind(input.resolve_age.is_some())
+        .bind(input.resolve_age.flatten())
+        .bind(forward_dsn.is_some())
+        .bind(forward_dsn.flatten())
+        .bind(input.forward_enabled)
+        .bind(input.scrub_ip_addresses)
+        .bind(input.replay_rage_click_issues)
+        .bind(input.replay_hydration_error_issues)
+        .bind(input.scrub_data)
+        .bind(input.scrub_defaults)
+        .bind(input.sensitive_fields.is_some())
+        .bind(sqlx::types::Json(fields(input.sensitive_fields)))
+        .bind(input.safe_fields.is_some())
+        .bind(sqlx::types::Json(fields(input.safe_fields)))
+        .bind(input.relay_pii_config.is_some())
+        .bind(relay_pii_config)
         .fetch_one(pool)
         .await
         .map_err(|e| {
-            if let sqlx::Error::Database(ref db_err) = e {
-                if db_err.is_unique_violation() {
-                    // The availability check above is TOCTOU-racy: a concurrent
-                    // update can take the slug between the SELECT and this
-                    // UPDATE. Without this arm a slug-only update loses the
-                    // race as a 500 instead of a 409. Both dialects name the
-                    // column in the message (Postgres `projects_slug_key`,
-                    // SQLite `projects.slug`), which is what distinguishes it
-                    // from the name constraint.
-                    if db_err.message().contains("slug") {
-                        if let Some(ref slug) = slug {
-                            return AppError::Conflict(format!(
-                                "Project with slug '{}' already exists",
-                                slug
-                            ))
-                            .with_field("slug", FieldErrorCode::AlreadyExists);
-                        }
-                    }
-                    if let Some(name) = name {
-                        return AppError::Conflict(format!(
-                            "Project with name '{}' already exists",
-                            name
-                        ))
-                        .with_field("name", FieldErrorCode::AlreadyExists);
-                    }
+            if let sqlx::Error::Database(ref db_err) = e
+                && db_err.is_unique_violation()
+            {
+                // The availability check above is TOCTOU-racy: a concurrent
+                // update can take the slug between the SELECT and this
+                // UPDATE. Without this arm a slug-only update loses the
+                // race as a 500 instead of a 409. Both dialects name the
+                // column in the message (Postgres `projects_slug_key`,
+                // SQLite `projects.slug`), which is what distinguishes it
+                // from the name constraint.
+                if db_err.message().contains("slug")
+                    && let Some(ref slug) = slug
+                {
+                    return AppError::Conflict(format!(
+                        "Project with slug '{}' already exists",
+                        slug
+                    ))
+                    .with_field("slug", FieldErrorCode::AlreadyExists);
+                }
+                if let Some(name) = name {
+                    return AppError::Conflict(format!(
+                        "Project with name '{}' already exists",
+                        name
+                    ))
+                    .with_field("name", FieldErrorCode::AlreadyExists);
                 }
             }
             AppError::Database(e)
@@ -472,12 +680,29 @@ impl ProjectService {
         Ok(())
     }
 
-    /// Deletes a project (hard delete)
+    /// Marks a project deleted: from here on every reader treats it as
+    /// absent, and [`ProjectDeletions`](crate::services::ProjectDeletions)
+    /// removes its rows and, last, the project itself.
+    ///
+    /// Deleting it outright ran in the request, cascading through every
+    /// table of the project: 144 s for 6M spans on a small server, with the
+    /// project still listed and a second attempt refused meanwhile. Sentry's
+    /// request does the same as this one (`PENDING_DELETION`).
+    ///
+    /// The name and slug, both unique, are given up at once, as Sentry gives
+    /// up the slug, so a project of the same name can be created right away.
+    /// `NotFound` when there is no such project, or it is already deleted.
     pub async fn delete(pool: &DbPool, id: i32) -> AppResult<()> {
-        let result = sqlx::query("DELETE FROM projects WHERE id = $1")
-            .bind(id)
-            .execute(pool)
-            .await?;
+        let released = format!("deleted-{}", uuid::Uuid::new_v4().simple());
+        let result = sqlx::query(
+            "UPDATE projects SET deleted_at = $1, name = $2, slug = $2 \
+             WHERE id = $3 AND deleted_at IS NULL",
+        )
+        .bind(chrono::Utc::now())
+        .bind(released)
+        .bind(id)
+        .execute(pool)
+        .await?;
 
         if result.rows_affected() == 0 {
             return Err(AppError::NotFound(format!(
@@ -494,7 +719,8 @@ impl ProjectService {
     /// De-duplication is only ever correct for a *derived* slug. A slug the
     /// user typed is handled in [`Self::create`] and conflicts instead.
     async fn generate_unique_slug(pool: &DbPool, name: &str) -> AppResult<String> {
-        let base_slug = slugify(name);
+        let full = slugify(name);
+        let base_slug = fit(&full, SLUG_MAX_LEN);
 
         if base_slug.is_empty() {
             return Err(AppError::Validation(
@@ -502,21 +728,23 @@ impl ProjectService {
             ));
         }
 
-        // Find similar slugs
+        // Find similar slugs, by a prefix short enough to also match the
+        // candidates below, which shorten the base to make room for `-1000`.
         let similar_slugs: Vec<String> =
             sqlx::query_scalar("SELECT slug FROM projects WHERE slug LIKE $1 || '%'")
-                .bind(&base_slug)
+                .bind(fit(base_slug, SLUG_MAX_LEN - 5))
                 .fetch_all(pool)
                 .await?;
 
-        if !similar_slugs.contains(&base_slug) {
-            return Ok(base_slug);
+        if !similar_slugs.iter().any(|s| s == base_slug) {
+            return Ok(base_slug.to_string());
         }
 
         // Find the next available number
         let mut counter = 1;
         loop {
-            let candidate = format!("{}-{}", base_slug, counter);
+            let suffix = format!("-{counter}");
+            let candidate = format!("{}{suffix}", fit(base_slug, SLUG_MAX_LEN - suffix.len()));
             if !similar_slugs.contains(&candidate) {
                 return Ok(candidate);
             }
@@ -533,8 +761,8 @@ impl ProjectService {
     /// (possibly stale) slug. Used in integration tests to simulate TOCTOU.
     ///
     /// **Test seam**, gated like [`Self::update_with_raced_slug`]: it is absent
-    /// from the shipped binary but present for tests in either profile.
-    #[cfg(any(debug_assertions, feature = "test-seams"))]
+    /// from the shipped binary.
+    #[cfg(feature = "test-seams")]
     #[doc(hidden)]
     pub async fn create_with_stale_slug(
         pool: &DbPool,
@@ -544,7 +772,7 @@ impl ProjectService {
     ) -> AppResult<Project> {
         let sentry_key = uuid::Uuid::new_v4();
         // `false`: this helper exists to exercise the derived-slug retry path.
-        Self::try_insert_with_retry(pool, name, stale_slug, sentry_key, platform, false).await
+        Self::try_insert_with_retry(pool, None, name, stale_slug, sentry_key, platform, false).await
     }
 
     /// The user-chosen half of [`Self::create_with_stale_slug`]: skips the
@@ -555,8 +783,8 @@ impl ProjectService {
     /// losing a real TOCTOU race, which no test can lose on purpose.
     ///
     /// **Test seam**, gated like [`Self::update_with_raced_slug`]: it is absent
-    /// from the shipped binary but present for tests in either profile.
-    #[cfg(any(debug_assertions, feature = "test-seams"))]
+    /// from the shipped binary.
+    #[cfg(feature = "test-seams")]
     #[doc(hidden)]
     pub async fn create_with_raced_user_slug(
         pool: &DbPool,
@@ -565,34 +793,52 @@ impl ProjectService {
         platform: Option<&str>,
     ) -> AppResult<Project> {
         let sentry_key = uuid::Uuid::new_v4();
-        Self::try_insert_with_retry(pool, name, slug, sentry_key, platform, true).await
+        Self::try_insert_with_retry(pool, None, name, slug, sentry_key, platform, true).await
     }
 
     async fn try_insert_with_retry(
         pool: &DbPool,
+        id: Option<i32>,
         name: &str,
         slug: &str,
         sentry_key: uuid::Uuid,
         platform: Option<&str>,
         slug_is_user_chosen: bool,
     ) -> AppResult<Project> {
-        const INSERT_SQL: &str = r#"
-            INSERT INTO projects (name, slug, sentry_key, platform)
-            VALUES ($1, $2, $3, $4)
+        const RETURNING: &str = r#"
             RETURNING id, name, slug, sentry_key, stored_event_count,
                       digested_event_count, created_at, updated_at, platform,
                       quota_exceeded_until, quota_exceeded_reason, next_quota_check,
                    quota_minute_window, quota_minute_count, quota_hour_window, quota_hour_count,
-                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour
+                   rate_limited_event_count, rate_limit_per_minute, rate_limit_per_hour,
+                   disabled_products, product_order, resolve_age, forward_dsn, forward_enabled, scrub_ip_addresses,
+                   replay_rage_click_issues, replay_hydration_error_issues,
+                   scrub_data, scrub_defaults, sensitive_fields, safe_fields, relay_pii_config
         "#;
+        // An id the caller chose goes in as `$5`; otherwise the database picks one.
+        let insert_sql = match id {
+            Some(_) => format!(
+                "INSERT INTO projects (name, slug, sentry_key, platform, id) \
+                 VALUES ($1, $2, $3, $4, $5) {RETURNING}"
+            ),
+            None => format!(
+                "INSERT INTO projects (name, slug, sentry_key, platform) \
+                 VALUES ($1, $2, $3, $4) {RETURNING}"
+            ),
+        };
+        let insert = |slug: &str| {
+            let mut q = sqlx::query_as::<_, Project>(sqlx::AssertSqlSafe(insert_sql.clone()))
+                .bind(name)
+                .bind(slug.to_string())
+                .bind(sentry_key)
+                .bind(platform);
+            if let Some(id) = id {
+                q = q.bind(id);
+            }
+            q.fetch_one(pool)
+        };
 
-        let result = sqlx::query_as::<_, Project>(INSERT_SQL)
-            .bind(name)
-            .bind(slug)
-            .bind(sentry_key)
-            .bind(platform)
-            .fetch_one(pool)
-            .await;
+        let result = insert(slug).await;
 
         match result {
             Ok(p) => Ok(p),
@@ -629,27 +875,154 @@ impl ProjectService {
                     ))
                     .with_field("name", FieldErrorCode::AlreadyExists));
                 }
-                sqlx::query_as::<_, Project>(INSERT_SQL)
-                    .bind(name)
-                    .bind(&new_slug)
-                    .bind(sentry_key)
-                    .bind(platform)
-                    .fetch_one(pool)
-                    .await
-                    .map_err(|e| {
-                        if let sqlx::Error::Database(ref db_err) = e {
-                            if db_err.is_unique_violation() {
-                                return AppError::Conflict(format!(
-                                    "Project with name '{}' already exists",
-                                    name
-                                ))
-                                .with_field("name", FieldErrorCode::AlreadyExists);
-                            }
-                        }
-                        AppError::Database(e)
-                    })
+                insert(&new_slug).await.map_err(|e| {
+                    if let sqlx::Error::Database(ref db_err) = e
+                        && db_err.is_unique_violation()
+                    {
+                        return AppError::Conflict(format!(
+                            "Project with name '{}' already exists",
+                            name
+                        ))
+                        .with_field("name", FieldErrorCode::AlreadyExists);
+                    }
+                    AppError::Database(e)
+                })
             }
             Err(e) => Err(AppError::Database(e)),
         }
     }
+
+    /// Gives each project its new name and slug, in one transaction. Every
+    /// one is first parked on a placeholder, so projects may exchange names
+    /// and slugs; a final value another project holds refuses the lot and
+    /// changes nothing. `slug` is stored as given: slugify it first.
+    pub async fn rename_many(pool: &DbPool, renames: &[ProjectRename]) -> AppResult<()> {
+        if renames.is_empty() {
+            return Ok(());
+        }
+        let mut tx = pool.begin().await?;
+        for r in renames {
+            let parked = format!("renaming-{}", uuid::Uuid::new_v4().simple());
+            sqlx::query("UPDATE projects SET name = $1, slug = $1 WHERE id = $2")
+                .bind(parked)
+                .bind(r.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        for r in renames {
+            let result = sqlx::query(
+                "UPDATE projects SET name = $1, slug = $2, updated_at = CURRENT_TIMESTAMP \
+                 WHERE id = $3",
+            )
+            .bind(&r.name)
+            .bind(&r.slug)
+            .bind(r.id)
+            .execute(&mut *tx)
+            .await;
+            match result {
+                Ok(_) => {}
+                Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+                    return Err(AppError::Conflict(format!(
+                        "project {}: name {:?} or slug {:?} is already another project's",
+                        r.id, r.name, r.slug
+                    )));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Moves PostgreSQL's id sequence past every id in use, so a project
+    /// created without an id never collides with one created by
+    /// [`Self::create_with_identity`], which does not move it. Idempotent;
+    /// SQLite's AUTOINCREMENT already follows the largest id.
+    pub async fn sync_id_sequence(pool: &DbPool) -> AppResult<()> {
+        #[cfg(feature = "postgres")]
+        sqlx::query(
+            "SELECT setval(pg_get_serial_sequence('projects', 'id'), \
+             (SELECT COALESCE(MAX(id), 1) FROM projects))",
+        )
+        .execute(pool)
+        .await?;
+        #[cfg(not(feature = "postgres"))]
+        let _ = pool;
+        Ok(())
+    }
+}
+
+/// `projects.slug` is `VARCHAR(100)` on PostgreSQL.
+pub const SLUG_MAX_LEN: usize = 100;
+
+/// A slug the user typed that the column cannot hold.
+fn check_slug_len(slug: &str) -> AppResult<()> {
+    if slug.len() > SLUG_MAX_LEN {
+        return Err(
+            AppError::Validation(format!("Slug cannot exceed {SLUG_MAX_LEN} characters"))
+                .with_field("slug", FieldErrorCode::Invalid),
+        );
+    }
+    Ok(())
+}
+
+/// At most `max` bytes of a slug, without a trailing dash. `slugify` only
+/// produces ASCII, so any byte offset is a char boundary.
+fn fit(slug: &str, max: usize) -> &str {
+    slug[..slug.len().min(max)].trim_end_matches('-')
+}
+
+/// Field names as a person typed them, without blanks.
+fn fields(fields: Option<Vec<String>>) -> Vec<String> {
+    fields
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| f.trim().to_string())
+        .filter(|f| !f.is_empty())
+        .collect()
+}
+
+/// Longest a project's sensitive fields may be, all together, as in Sentry.
+const MAX_SENSITIVE_FIELD_CHARS: usize = 4000;
+
+/// Refuses what Sentry refuses: advanced rules Relay could not run, safe
+/// fields that are not selectors, too long a list of sensitive fields.
+/// The advanced rules to store, `None` for none.
+fn validate_scrubbing(input: &UpdateProject) -> AppResult<Option<String>> {
+    let invalid = |field: &str, message: String| {
+        AppError::Validation(message).with_field(field, FieldErrorCode::Invalid)
+    };
+    if let Some(fields) = &input.sensitive_fields
+        && fields.iter().map(|f| f.chars().count()).sum::<usize>() > MAX_SENSITIVE_FIELD_CHARS
+    {
+        return Err(
+            AppError::Validation("List of sensitive fields is too long.".into())
+                .with_field("sensitive_fields", FieldErrorCode::TooLong),
+        );
+    }
+    if let Some(fields) = &input.safe_fields {
+        let errors: Vec<String> = fields
+            .iter()
+            .map(|field| field.trim())
+            .enumerate()
+            .filter(|(_, field)| !field.is_empty())
+            .filter_map(|(line, field)| {
+                crate::pii::validate_selector(field)
+                    .err()
+                    .map(|e| format!("{e} (line {})", line + 1))
+            })
+            .collect();
+        if !errors.is_empty() {
+            return Err(invalid("safe_fields", errors.join(",\n")));
+        }
+    }
+    let config = input
+        .relay_pii_config
+        .as_deref()
+        .map(str::trim)
+        .filter(|config| !config.is_empty());
+    if let Some(config) = config {
+        crate::pii::validate_pii_config(config).map_err(|e| invalid("relay_pii_config", e))?;
+    }
+    Ok(config.map(str::to_string))
 }

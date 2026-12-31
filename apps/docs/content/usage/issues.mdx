@@ -1,126 +1,211 @@
+---
+description: "How Rustrak groups error events into issues, and how to triage them: short IDs, stack traces, resolve, auto resolve, archive, assign, regressions, and every project's issues on one page."
+---
+
 # Issues
 
-Rustrak groups similar errors into **Issues**. This reduces noise and helps you focus on what matters.
+Every error an SDK sends is an event. Rustrak groups events caused by the same bug into one issue, so a crash that happens 500 times is one row with a count of 500, not 500 rows.
 
-<Video src="/videos/issues-overview.webm" autoPlay loop muted playsInline />
+Each issue has a short ID: the project slug in capitals and a number, such as `STOREFRONT-1`. Click it on the issue page to copy it.
 
-## What's an issue?
+## The issue list
 
-An Issue represents a unique error type. When the same error happens multiple times, each occurrence is an **Event** belonging to that Issue.
+Open a project to see its issues. The tabs split them by state: **Open**, **Resolved**, **Archived** and **All**.
 
+The bar above the table searches the error type, message, transaction and culprit, ignoring case, and filters by any column (priority, assignee, level and so on), by environment or by release. Start typing and it suggests the keys and their values. Save a filter you come back to as a [view](/usage/saved-views).
+
+<InteractiveDemo src="/demos/issues.openshowcase" />
+
+The list shows errors. Two other kinds of issue have a filter of their own: `category:performance` lists the [N+1 queries](/usage/n-plus-one-queries), and `category:frontend` what Rustrak found in [session replays](/usage/session-replay).
+
+Select rows with the checkboxes to resolve, archive, assign or delete several issues at once. Deleting removes the issue and all its events, and cannot be undone.
+
+### Issues from session replays
+
+Rustrak opens an issue for two problems it finds in a replay, as Sentry does:
+
+- **Rage Click**: someone clicked the same link, button or input five times or more and the page did not change for seven seconds. There is one issue per CSS selector, so two elements with the same selector on different pages share one: check each event's page. It shows the element, its selector and, when the SDK sends it, its React component.
+- **Hydration Error**: React found that the HTML the server rendered does not match the page. All of a project's are one issue.
+
+Each event plays the replay from just before it happened. These issues fire your [alert rules](/usage/alerts) like an error, and their events count against the project's [rate limits](/configuration/environment#rate-limiting). To stop either kind, turn it off under **Replay issues** in the project's **Data** settings.
+
+## Every project at once
+
+**Issues** in the sidebar, above your projects, lists the issues of every project in one table. It is the page to check when one product is split across several projects (a web app, its API, a mobile app) and you want to know what broke today without opening each one.
+
+Two tabs split the page:
+
+- **Errors**: the issues, newest activity first. Beside the search, choose **Open**, **Resolved**, **Archived** or **All**.
+- **Feedback**: the [user feedback](/usage/user-feedback), with the same reading pane as a project's **User Feedback**. Above the list, choose **Inbox**, **Resolved** or **Spam**.
+
+Both open on what is still waiting, and each shows how many that is. The project picker at the top right narrows both tabs to the projects you tick, and keeps them when you switch tab. With nothing ticked, the page covers **All projects**: every project you can read issues on. The picker offers your first 100 projects.
+
+<InteractiveDemo src="/demos/issues-all.openshowcase" />
+
+The table is the project issue list with one more column, **Project**, which shows each issue's project and its platform logo. The search bar and the column filters work the same, except that environment and release suggest no values: type `environment:production` and press Enter. Click a row to open the issue in its project.
+
+Ticked rows can come from different projects: resolving, archiving, setting the priority or deleting them sends one request to each project. Assigning across projects only offers **Assign to me** and **Unassign**, since each project has its own members.
+
+You only see the projects where you can read issues. A project you have no access to is left out, with no error, so the page never tells you it exists.
+
+### From the API
+
+The same lists are two endpoints. `project` takes comma-separated project IDs. Without it you get every project the token can read:
+
+```bash
+curl -H "Authorization: Bearer $RUSTRAK_TOKEN" \
+  "$RUSTRAK_URL/api/issues?project=1,2&filter=open"
+curl -H "Authorization: Bearer $RUSTRAK_TOKEN" \
+  "$RUSTRAK_URL/api/feedback?project=3"
 ```
-Issue: TypeError in checkout.js
-├── Event #1 - Jan 15, 10:30 AM
-├── Event #2 - Jan 15, 10:45 AM
-├── Event #3 - Jan 15, 11:02 AM
-└── Event #4 - Jan 15, 11:15 AM
+
+Each issue in the response carries its `project_id`. The other parameters are the project list's (`filter`, `q`, `sort`, `page` and so on), listed in the [API reference](/api-reference).
+
+Tools built for Sentry can use Sentry's organization endpoint, `GET /api/0/organizations/{org}/issues/`. It takes `project` repeated, Sentry's way (`?project=1&project=2`), and `project=-1` or no `project` means every project. Rustrak has one organization, so `{org}` can be anything.
+
+## The issue page
+
+Click an issue to open it. The page shows one event at a time, the latest first, and the arrows next to **Event N of M** move through the rest. For each event you get:
+
+- **Highlights**: level, handled or not, transaction, URL, environment, release
+- **Stack Trace**, with the source lines when the SDK sends them or a [source map](/usage/source-maps) or [debug file](/usage/debug-files) supplies them
+- **Breadcrumbs**: what the app did before the error
+- **Tags** and **Context**: user, browser, OS and whatever your code added
+- **Event Details** and the **Raw JSON** as the SDK sent it
+
+The sidebar holds what belongs to the issue rather than to one event: status, priority, assignee, event and user counts, the release where it was first and last seen, tag breakdowns, the linked [GitHub](/configuration/github) or [GitLab](/configuration/gitlab-repositories) issue, and an **Activity** feed where your team can leave comments.
+
+<InteractiveDemo src="/demos/issues-triage.openshowcase" />
+
+### Copy an event for an LLM
+
+**Copy as Markdown** (`M`), next to the bookmark and subscribe buttons, puts the event on screen on your clipboard as Markdown, to paste into a chat with a language model or a coding agent. It carries the title, release, environment and SDK, the stack trace with the source lines of your own frames, the request, tags, runtime contexts and the last 10 breadcrumbs. The trace keeps the 16 newest frames, and frames the SDK marks as not yours are listed without their source. Who the user was, such as their email or IP address, is left out.
+
+The copy ends with a link to the event and the `get_event` call for the [MCP server](/sdks/mcp), so an agent connected to Rustrak can fetch the full event.
+
+For one section only, the **Copy as** menus on **Stack Trace** and **Breadcrumbs** also offer Markdown.
+
+## Resolve, archive, reopen
+
+| Action | Shortcut | What happens |
+|---|---|---|
+| **Resolve** | `R` | The issue moves to **Resolved**. A new event reopens it as **Regressed**. |
+| **Resolve in next release** | | Resolved until a newer release sends the error. Events from the release that is current now, or from an older one, leave it resolved. |
+| **Resolve in current release** | | Resolved in the newest release. Events from older releases leave it resolved; one from that release or a later one reopens it. |
+| **Resolve in another release…** | | The same, in a release you pick from the list. |
+| **Archive** | `E` | The issue moves to **Archived** until it escalates. It keeps counting events but sends no alerts. **Unarchive** brings it back. |
+
+The release options are under the arrow next to **Resolve**. The sidebar shows which release the issue was resolved in, and the activity feed says which release reopened it.
+
+### Ways to archive
+
+**Archive** archives until escalating. The arrow next to it has the rest, the same as Sentry's:
+
+| Option | The issue reopens |
+|---|---|
+| **Until escalating** | When it gets more events in an hour than usual |
+| **Forever** | Only when you unarchive it |
+| **For…** | After 30 minutes, 2 hours, 6 hours, a day or a week |
+| **Until this occurs again…** | After that many more events, from now or within an hour, a day or a week |
+| **Until this affects an additional…** | After that many more users, from now or within an hour, a day or a week |
+
+"More than usual" is a limit of events per hour that Rustrak works out from the issue's last week of events and renews every day. An issue with no events that week may have 10 an hour, and one with less than a week of history ten times its busiest hour. An issue less than a day old does not escalate. The activity feed says what reopened the issue, and an [**Escalating** alert rule](/usage/alerts/) tells you when it happens.
+
+From the API, send the substatus or the condition with the status. Durations and windows are in minutes, and a window is a week at most:
+
+```bash
+curl -X PUT "$RUSTRAK_URL/api/0/issues/42/" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"status": "ignored", "statusDetails": {"ignoreCount": 100, "ignoreWindow": 60}}'
 ```
 
-## Issue ID
+`statusDetails` takes `ignoreDuration`, `ignoreCount` with `ignoreWindow`, or `ignoreUserCount` with `ignoreUserWindow`. `"substatus": "archived_forever"` or `"archived_until_escalating"` picks the other two.
 
-Each issue has a human-readable ID:
+### How releases are compared
 
+This follows Sentry, so a staggered rollout, where some servers still run the old build after the fix shipped, does not reopen the issue:
+
+- A release exists from the first event that names it, or from `sentry-cli releases new`, whichever comes first.
+- Releases written as `package@version` (`my-app@1.4.2`, the format most SDKs send) are compared as versions, prereleases and build numbers included, once the project's recent releases mostly use that format. Otherwise the newer release is the one registered later.
+- **Resolve in next release** remembers the release that is current: the highest version, or with plain version strings the issue's last release. If a release after it already exists, the issue counts as resolved in that one straight away; if not, it waits, and the next release that is created takes its place. Creating that release from CI is fine: older builds still do not reopen the issue.
+- An event without a release never reopens an issue resolved in a release.
+- Plain **Resolve** has no release to compare against: any new event reopens it.
+
+The same resolutions are available from the API, as in Sentry:
+
+```bash
+curl -X PUT "$RUSTRAK_URL/api/0/issues/42/" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"status": "resolved", "statusDetails": {"inRelease": "my-app@1.4.2"}}'
 ```
-PROJECT-SLUG-NUMBER
+
+`statusDetails` takes `{"inNextRelease": true}` or `{"inRelease": "<version>"}` (`"latest"` for the newest release). The issue's own `statusDetails` then says which one it is.
+
+<InteractiveDemo src="/demos/issues-archive.openshowcase" />
+
+The issue page has more shortcuts: `B` bookmarks the issue, `I` assigns it to you, `Shift+C` copies its link, `M` copies the event as Markdown.
+
+## Resolve automatically
+
+An issue nobody fixed on purpose often just stops happening: the code around it changed, or the feature went away. Auto resolve closes those for you once they go a set time without a new event, the same as Sentry's **Auto Resolve**.
+
+Turn it on per project in **Settings → General → Auto resolve**, under **Time without events**. You can pick from 1 hour to 30 days; **Off** is the default. The choice saves as soon as you make it.
+
+<InteractiveDemo src="/demos/issues-auto-resolve.openshowcase" />
+
+Rustrak checks every 10 minutes. Each check resolves the project's unresolved issues whose last event is older than the time you picked, so the first check after you turn it on resolves every issue that is already that old. Nothing undoes it, so reopen by hand any issue you still want open.
+
+- It is a plain resolve, with no release: the next event, from any release, reopens the issue as **Regressed**.
+- The issue's activity says why: `resolved this issue after 7 days of inactivity`.
+- Archived issues and [user feedback](/usage/user-feedback) are left alone.
+- An issue someone reopened by hand gets the full time again, counted from when they reopened it.
+
+From the API, set `resolve_age` in hours (1 to 720) on the project, or `null` to turn it off:
+
+```bash
+curl -X PATCH "$RUSTRAK_URL/api/projects/1" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"resolve_age": 168}'
 ```
 
-Examples: `MY-APP-1`, `API-SERVER-42`
+## Priority
+
+A new issue takes its priority from the event's level: `fatal` and `error` are **High**, `warning` is **Medium**, `info` and `debug` are **Low**, anything else is **Medium**. Change it from the sidebar; your choice sticks.
 
 ## How grouping works
 
-Events are grouped by a key calculated from:
+Two events land in the same issue when they get the same grouping key. Rustrak builds it the way Sentry does:
 
-1. **Custom fingerprint** (if you set one)
-2. **Exception type + message + transaction**
-3. **Log message + transaction**
-4. **Fallback**
+- **An exception with a stack trace** is grouped by its type and its frames. The message does not take part, so a database error that quotes a different value each time is still one issue. Every exception of a chained error counts.
+- **Only the in-app frames** count when there are any. Upgrading a framework that adds or moves its own frames keeps your issues.
+- **A frame** counts by its module (or file name, without the path), its function and, for JavaScript, Node, Python, PHP and Ruby, the line of source that ran. Line numbers do not count, so editing the file above it keeps the issue. Recursion counts once, and names that change from build to build (bundle hashes, generated Java classes, anonymous functions) are left out.
+- **An exception without a stack trace** is grouped by its type and message.
+- **An event without an exception** is grouped by the stack trace it carries (the crashed thread, or the one the SDK attached), and failing that by its message.
 
-This means:
-- Same error = one issue (multiple events)
-- Different code path = different issue
-- Different transaction = different issue
+The transaction does not take part: the same error under two routes is one issue.
 
-## Issue states
+Before comparing messages, Rustrak replaces the parts that change from one occurrence to the next (numbers, dates, hex values, UUIDs and similar) with placeholders. `Order 1234 not found` and `Order 5678 not found` are one issue. The issue title keeps the real text.
 
-| State | Description |
-|-------|-------------|
-| **Open** | Needs attention |
-| **Resolved** | Fixed (reopens if error recurs) |
-| **Muted** | Ignored (won't reopen) |
+Issues created before an upgrade that changed how keys are built keep receiving their events: the next event finds its issue under the old key and moves it to the new one.
 
-### Resolving issues
+## Custom fingerprints
 
-<Video src="/videos/resolve-issue.webm" autoPlay loop muted playsInline />
-
-1. Click on an issue
-2. Click **Resolve**
-
-If the same error happens again, Rustrak reopens it automatically.
-
-### Muting issues
-
-For known issues you don't want to track:
-
-1. Click on an issue
-2. Click **Mute**
-
-Muted issues won't reopen even if the error recurs.
-
-## Issue detail
-
-<Video src="/videos/issue-detail.webm" autoPlay loop muted playsInline />
-
-Click an issue to see:
-
-- **Stack trace** – Where the error happened
-- **Breadcrumbs** – What happened before the error
-- **Tags** – Environment, browser, custom tags
-- **Context** – User info, custom data
-- **Events** – All occurrences
-
-## Custom grouping
-
-Control how errors are grouped with fingerprints:
+To group differently, set a fingerprint in the SDK. Events with the same fingerprint share an issue, whatever their message:
 
 ```javascript
-// Group all network errors together
 Sentry.captureException(error, {
-  fingerprint: ['network-error', endpoint],
-});
-
-// Include default grouping plus user ID
-Sentry.captureException(error, {
-  fingerprint: ['{{ default }}', userId],
+  fingerprint: ['payment-gateway-timeout'],
 });
 ```
 
-### Special values
+`{{ default }}` stands for the default grouping key, so you can split an issue further instead of replacing the key:
 
-- `{{ default }}` – Default grouping key
-- `{{ transaction }}` – Transaction name
-- `{{ type }}` – Exception type
-- `{{ value }}` – Exception message
-
-### Common patterns
-
-**Group by endpoint:**
 ```javascript
-fingerprint: ['api-error', '/api/users']
+Sentry.captureException(error, {
+  fingerprint: ['{{ default }}', region],
+});
 ```
 
-**Separate by environment:**
-```javascript
-fingerprint: ['{{ default }}', process.env.NODE_ENV]
-```
+`{{ default }}` is the only variable Rustrak understands. Sentry's `{{ transaction }}`, `{{ type }}` and the rest are taken as literal text, so pass the value yourself instead. An empty fingerprint falls back to default grouping.
 
-## Tips
-
-### Too many issues?
-
-- Use custom fingerprints for similar errors
-- Group by endpoint instead of full message
-
-### Unrelated errors grouped together?
-
-- Add transaction to fingerprint
-- Use more specific fingerprints
+Fingerprints only affect events sent after you add them. Issues that already exist keep their events.

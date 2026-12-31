@@ -2,7 +2,7 @@
 //! counters, the report shape and the PostHog adapter.
 
 use rustrak::config::TelemetryConfig;
-use rustrak::telemetry::{decide, Disabled};
+use rustrak::telemetry::{Disabled, decide};
 
 fn config(enabled: bool, do_not_track: bool) -> TelemetryConfig {
     TelemetryConfig {
@@ -10,10 +10,6 @@ fn config(enabled: bool, do_not_track: bool) -> TelemetryConfig {
         do_not_track,
     }
 }
-
-// =============================================================================
-// The on/off decision
-// =============================================================================
 
 #[test]
 fn telemetry_runs_when_switched_on_and_a_key_was_compiled_in() {
@@ -56,16 +52,14 @@ fn a_binary_without_a_compiled_in_key_stays_quiet() {
 
 #[test]
 fn each_reason_names_itself_for_the_startup_log() {
-    assert!(Disabled::SwitchedOff
-        .to_string()
-        .contains("RUSTRAK_TELEMETRY"));
+    assert!(
+        Disabled::SwitchedOff
+            .to_string()
+            .contains("RUSTRAK_TELEMETRY")
+    );
     assert!(Disabled::DoNotTrack.to_string().contains("DO_NOT_TRACK"));
     assert!(Disabled::NoKeyCompiledIn.to_string().contains("key"));
 }
-
-// =============================================================================
-// Counts are blurred to two significant digits
-// =============================================================================
 
 /// Qdrant's rule: big numbers lose their trailing digits so an exact count
 /// cannot fingerprint an instance. Small numbers are left alone because
@@ -87,10 +81,6 @@ fn counts_keep_two_significant_digits_and_lose_the_rest() {
         assert_eq!(blur_count(input), expected, "blur_count({input})");
     }
 }
-
-// =============================================================================
-// Health counters
-// =============================================================================
 
 mod counters {
     use rustrak::telemetry::{Counters, Rejection};
@@ -204,6 +194,43 @@ mod counters {
         assert_eq!(counters.snapshot_and_reset(), peeked);
     }
 
+    /// A plugin's calls by its key (its id from the registry, `upload`
+    /// otherwise), with how they ended and how long they took.
+    #[test]
+    fn plugin_calls_are_counted_by_key_with_their_outcome() {
+        use rustrak::telemetry::PluginOutcome;
+        let counters = Counters::new();
+        counters.plugin_call("web-traffic", Duration::from_millis(4), PluginOutcome::Ok);
+        counters.plugin_call(
+            "web-traffic",
+            Duration::from_millis(400),
+            PluginOutcome::Timeout,
+        );
+        counters.plugin_call("upload", Duration::from_millis(1), PluginOutcome::Trap);
+        counters.plugin_busy();
+        counters.plugin_missing_settings();
+        counters.plugin_boot_failed();
+
+        let p = counters.snapshot_and_reset().plugins;
+        assert_eq!(p.calls["web-traffic"], 2);
+        assert_eq!(p.calls["upload"], 1);
+        assert_eq!(p.timeouts["web-traffic"], 1);
+        assert!(!p.timeouts.contains_key("upload"));
+        assert_eq!(p.traps["upload"], 1);
+        assert!(!p.traps.contains_key("web-traffic"));
+        assert_eq!((p.busy, p.missing_settings, p.boot_failures), (1, 1, 1));
+        assert_eq!(p.latency_ms.p50, Some(5));
+        assert_eq!(p.latency_ms.p99, Some(500));
+
+        let next = counters.snapshot_and_reset().plugins;
+        assert!(next.calls.is_empty());
+        assert_eq!(
+            (next.busy, next.missing_settings, next.boot_failures),
+            (0, 0, 0)
+        );
+        assert_eq!(next.latency_ms.p50, None);
+    }
+
     /// Every hook in the request path bumps the same process-wide set.
     #[test]
     fn the_global_set_is_one_instance() {
@@ -211,12 +238,8 @@ mod counters {
     }
 }
 
-// =============================================================================
-// Panic hook
-// =============================================================================
-
 mod panics {
-    use rustrak::telemetry::{install_panic_hook, own_location, Counters};
+    use rustrak::telemetry::{Counters, install_panic_hook, own_location};
 
     /// The hook records where our code panicked and nothing about why: the
     /// message may carry a path, a query or a DSN.
@@ -250,12 +273,8 @@ mod panics {
     }
 }
 
-// =============================================================================
-// Resource sampler
-// =============================================================================
-
 mod resources {
-    use rustrak::telemetry::{probe, Sampler};
+    use rustrak::telemetry::{Sampler, probe};
 
     #[test]
     fn nothing_sampled_reads_as_absent() {
@@ -315,10 +334,6 @@ mod resources {
     }
 }
 
-// =============================================================================
-// The report and the PostHog adapter
-// =============================================================================
-
 mod posthog {
     use crate::common::telemetry::sample_report;
     use rustrak::telemetry::posthog::PostHogSink;
@@ -374,24 +389,16 @@ mod posthog {
     }
 }
 
-// =============================================================================
-// Engine version
-// =============================================================================
-
 /// Only the first two components travel: enough to spot an engine that
 /// misbehaves, not enough to fingerprint a build.
 #[test]
 fn the_engine_version_is_cut_to_major_and_minor() {
-    use rustrak::telemetry::major_minor;
+    use rustrak::db::major_minor;
     assert_eq!(major_minor("3.46.1"), "3.46");
     assert_eq!(major_minor("16.4 (Debian 16.4-1.pgdg120+1)"), "16.4");
     assert_eq!(major_minor("17"), "17");
     assert_eq!(major_minor(""), "");
 }
-
-// =============================================================================
-// The SQLite file behind DATABASE_URL
-// =============================================================================
 
 #[test]
 fn the_sqlite_file_is_read_from_the_database_url() {

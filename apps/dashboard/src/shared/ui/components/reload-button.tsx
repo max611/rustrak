@@ -1,21 +1,19 @@
-import { RefreshCw } from 'lucide-react';
-import { useTranslations } from 'use-intl';
-import { Button } from '@/shared/ui/components/shadcn/button';
+import { Button, RefreshIcon } from '@rustrak/ui';
+import { useTranslations } from '@/shared/i18n/use-translations';
 
 /**
- * A reload button for a screen rendered by a Server Component.
- *
- * `router.refresh()` is deliberately not used: the surfaces this appears on
- * failed because the API could not be reached, and a soft refresh re-runs the
- * same RSC request through the same client. A full document load also drops
- * whatever stale module state the failed render left behind.
+ * A full document reload, for a screen shown because the API could not be
+ * reached: it also drops whatever stale module state the failed load left.
  */
-export function ReloadButton({ children }: { children?: string }) {
+export function ReloadButton() {
   const t = useTranslations('common');
   return (
-    <Button onClick={() => window.location.reload()}>
-      <RefreshCw className="mr-2 size-4" />
-      {children ?? t('reload')}
+    <Button
+      variant="primary"
+      icon={RefreshIcon}
+      onClick={() => window.location.reload()}
+    >
+      {t('reload')}
     </Button>
   );
 }

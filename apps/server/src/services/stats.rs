@@ -10,10 +10,14 @@ use std::collections::HashMap;
 use chrono::{DateTime, Duration, Utc};
 
 use crate::db::DbPool;
+use crate::db::dialect::{
+    bucket, bucket_time, compare_time, compare_utc, epoch, in_list, since_utc,
+};
 use crate::error::AppResult;
 use crate::models::stats::{
     EventTimeseriesPoint, MetricDelta, ProjectListStats, ProjectStatsSummary,
 };
+use crate::services::scope::{Scope, scope_clause};
 
 /// Levels the timeseries breaks out by name. Anything else (`debug`, or a
 /// level an SDK invented) folds into the `info` bucket so the four series
@@ -36,30 +40,40 @@ impl StatsService {
     ///
     /// Buckets are zero-filled across the whole window, so a quiet hour renders
     /// as a bar of height zero rather than a gap the chart would interpolate
-    /// across. All-time requests (`period_hours` is `None`) are returned sparse:
-    /// there is no lower bound to fill from.
+    /// across. All-time requests (`period_hours` is `None`) fill from the
+    /// first event's bucket.
     pub async fn event_timeseries(
         pool: &DbPool,
         project_id: i32,
         period_hours: Option<i64>,
         interval_hours: i64,
+        scope: Scope<'_>,
     ) -> AppResult<Vec<EventTimeseriesPoint>> {
         let interval_secs = interval_hours.max(1) * 3600;
-        let points = query_event_timeseries(pool, project_id, period_hours, interval_secs).await?;
+        let points =
+            query_event_timeseries(pool, project_id, period_hours, interval_secs, scope).await?;
 
-        let Some(hours) = period_hours else {
+        let now = Utc::now();
+        // Points come back oldest first; the first is the all-time lower bound.
+        let first = points.first().map(|p| (now - p.bucket).num_hours());
+        let Some(hours) = period_hours.or(first) else {
             return Ok(points);
         };
 
-        Ok(zero_fill(points, hours, interval_secs, Utc::now()))
+        Ok(zero_fill(points, hours, interval_secs, now))
     }
 
     /// Project-wide counters for the window, each paired with the same counter
     /// over the window immediately before it.
+    ///
+    /// In a `scope`, events count only there and issues only when they have
+    /// been seen there: an environment's from `issue_environments`, a
+    /// release's from its events.
     pub async fn project_summary(
         pool: &DbPool,
         project_id: i32,
         period_hours: Option<i64>,
+        scope: Scope<'_>,
     ) -> AppResult<ProjectStatsSummary> {
         // The comparison window is the same length, immediately before the
         // current one, so every query below scans `[previous_start, now]` once
@@ -72,9 +86,9 @@ impl StatsService {
             )
         });
 
-        let events = count_events(pool, project_id, bounds).await?;
-        let new_issues = count_new_issues(pool, project_id, bounds).await?;
-        let open_issues = count_open_issues(pool, project_id).await?;
+        let events = count_events(pool, project_id, bounds, scope).await?;
+        let new_issues = count_new_issues(pool, project_id, bounds, scope).await?;
+        let open_issues = count_open_issues(pool, project_id, scope).await?;
 
         Ok(ProjectStatsSummary {
             period_hours,
@@ -209,54 +223,28 @@ async fn query_list_volume(
     bucket_secs: i64,
 ) -> AppResult<Vec<(i32, i64, i64, i64)>> {
     let ids = id_list(project_ids);
-
-    #[cfg(feature = "postgres")]
-    {
-        let sql = format!(
-            r#"
-            SELECT
-                project_id,
-                floor((extract(epoch FROM ingested_at) - {first}) / {bucket_secs})::bigint
-                    AS bucket_idx,
-                COUNT(*)::bigint AS events,
-                COUNT(DISTINCT issue_id)::bigint AS issues
-            FROM events
-            WHERE project_id IN ({ids})
-              AND event_type = 'error'
-              AND ingested_at >= to_timestamp({first})
-            GROUP BY 1, 2
-            "#,
-        );
-
-        Ok(sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
-            .fetch_all(pool)
-            .await?)
-    }
-
-    #[cfg(not(feature = "postgres"))]
-    {
-        // The WHERE clause keeps the numerator non-negative, so SQLite's
-        // truncating integer division agrees with Postgres' `floor`.
-        let sql = format!(
-            r#"
-            SELECT
-                project_id,
-                (CAST(strftime('%s', ingested_at) AS INTEGER) - {first}) / {bucket_secs}
-                    AS bucket_idx,
-                COUNT(*) AS events,
-                COUNT(DISTINCT issue_id) AS issues
-            FROM events
-            WHERE project_id IN ({ids})
-              AND event_type = 'error'
-              AND CAST(strftime('%s', ingested_at) AS INTEGER) >= {first}
-            GROUP BY 1, 2
-            "#,
-        );
-
-        Ok(sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
-            .fetch_all(pool)
-            .await?)
-    }
+    // The WHERE clause keeps the numerator non-negative, so integer division
+    // is `floor`.
+    let sql = format!(
+        r#"
+        SELECT
+            project_id,
+            ({ingested} - {first}) / {bucket_secs} AS bucket_idx,
+            COUNT(*) AS events,
+            COUNT(DISTINCT issue_id) AS issues
+        FROM events
+        WHERE project_id IN ({ids})
+          AND event_type = 'error'
+          AND {since_first}
+        GROUP BY 1, 2
+        "#,
+        ingested = epoch("ingested_at"),
+        since_first = compare_utc("ingested_at", ">=", 1),
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+        .bind(bucket_time(first)?)
+        .fetch_all(pool)
+        .await?)
 }
 
 /// `(project_id, (open, fatal, new_in_current_window, new_in_previous_window))`.
@@ -278,55 +266,28 @@ async fn query_list_issue_counts(
     let ids = id_list(project_ids);
     let [fatal, _, _] = NAMED_LEVELS;
 
-    #[cfg(feature = "postgres")]
-    let rows: Vec<(i32, i64, i64, i64, i64)> = {
-        let sql = format!(
-            r#"
-            SELECT
-                project_id,
-                SUM(CASE WHEN status = 'unresolved' THEN 1 ELSE 0 END)::bigint AS open_issues,
-                SUM(CASE WHEN status = 'unresolved' AND COALESCE(level, '') = '{fatal}'
-                         THEN 1 ELSE 0 END)::bigint AS fatal_issues,
-                SUM(CASE WHEN first_seen >= to_timestamp({current_start})
-                         THEN 1 ELSE 0 END)::bigint AS new_current,
-                SUM(CASE WHEN first_seen >= to_timestamp({first})
-                          AND first_seen < to_timestamp({current_start})
-                         THEN 1 ELSE 0 END)::bigint AS new_previous
-            FROM issues
-            WHERE project_id IN ({ids})
-            GROUP BY 1
-            "#,
-        );
-
-        sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
-            .fetch_all(pool)
-            .await?
-    };
-
-    #[cfg(not(feature = "postgres"))]
-    let rows: Vec<(i32, i64, i64, i64, i64)> = {
-        let sql = format!(
-            r#"
-            SELECT
-                project_id,
-                SUM(CASE WHEN status = 'unresolved' THEN 1 ELSE 0 END) AS open_issues,
-                SUM(CASE WHEN status = 'unresolved' AND COALESCE(level, '') = '{fatal}'
-                         THEN 1 ELSE 0 END) AS fatal_issues,
-                SUM(CASE WHEN CAST(strftime('%s', first_seen) AS INTEGER) >= {current_start}
-                         THEN 1 ELSE 0 END) AS new_current,
-                SUM(CASE WHEN CAST(strftime('%s', first_seen) AS INTEGER) >= {first}
-                          AND CAST(strftime('%s', first_seen) AS INTEGER) < {current_start}
-                         THEN 1 ELSE 0 END) AS new_previous
-            FROM issues
-            WHERE project_id IN ({ids})
-            GROUP BY 1
-            "#,
-        );
-
-        sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
-            .fetch_all(pool)
-            .await?
-    };
+    let sql = format!(
+        r#"
+        SELECT
+            project_id,
+            SUM(CASE WHEN status = 'unresolved' THEN 1 ELSE 0 END) AS open_issues,
+            SUM(CASE WHEN status = 'unresolved' AND COALESCE(level, '') = '{fatal}'
+                     THEN 1 ELSE 0 END) AS fatal_issues,
+            SUM(CASE WHEN {in_current} THEN 1 ELSE 0 END) AS new_current,
+            SUM(CASE WHEN {since_first} AND {before_current} THEN 1 ELSE 0 END) AS new_previous
+        FROM issues
+        WHERE project_id IN ({ids}) AND issue_category = 'error'
+        GROUP BY 1
+        "#,
+        in_current = compare_time("first_seen", ">=", 2),
+        before_current = compare_time("first_seen", "<", 2),
+        since_first = compare_time("first_seen", ">=", 1),
+    );
+    let rows: Vec<(i32, i64, i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+        .bind(bucket_time(first)?)
+        .bind(bucket_time(current_start)?)
+        .fetch_all(pool)
+        .await?;
 
     Ok(rows
         .into_iter()
@@ -386,174 +347,117 @@ async fn query_event_timeseries(
     project_id: i32,
     period_hours: Option<i64>,
     interval_secs: i64,
+    scope: Scope<'_>,
 ) -> AppResult<Vec<EventTimeseriesPoint>> {
     let [fatal, error, warning] = NAMED_LEVELS;
-
-    #[cfg(feature = "postgres")]
-    {
-        let time_filter = match period_hours {
-            Some(hours) => format!("AND ingested_at >= NOW() - '{hours} hours'::interval"),
-            None => String::new(),
-        };
-
-        // COALESCE(level, '') keeps the four severity buckets exhaustive: on a
-        // NULL level `level NOT IN (...)` is NULL, not true, so the row would
-        // count toward `total` but toward none of the segments.
-        let sql = format!(
-            r#"
-            SELECT
-                to_timestamp(
-                    floor(extract(epoch FROM ingested_at) / {interval_secs}) * {interval_secs}
-                ) AS bucket,
-                COUNT(*)::bigint AS total,
-                SUM(CASE WHEN COALESCE(level, '') = '{fatal}'   THEN 1 ELSE 0 END)::bigint AS fatal,
-                SUM(CASE WHEN COALESCE(level, '') = '{error}'   THEN 1 ELSE 0 END)::bigint AS error,
-                SUM(CASE WHEN COALESCE(level, '') = '{warning}' THEN 1 ELSE 0 END)::bigint AS warning,
-                SUM(CASE WHEN COALESCE(level, '') NOT IN ('{fatal}', '{error}', '{warning}')
-                         THEN 1 ELSE 0 END)::bigint AS info
-            FROM events
-            WHERE project_id = $1
-              AND event_type = 'error'
-              {time_filter}
-            GROUP BY 1
-            ORDER BY 1 ASC
-            "#,
-        );
-
-        let rows: Vec<(DateTime<Utc>, i64, i64, i64, i64, i64)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
-                .bind(project_id)
-                .fetch_all(pool)
-                .await?;
-
-        Ok(rows
-            .into_iter()
-            .map(
-                |(bucket, total, fatal, error, warning, info)| EventTimeseriesPoint {
-                    bucket,
-                    total,
-                    fatal,
-                    error,
-                    warning,
-                    info,
-                },
-            )
-            .collect())
-    }
-
-    #[cfg(not(feature = "postgres"))]
-    {
-        let time_filter = match period_hours {
-            Some(hours) => format!(
-                "AND datetime(ingested_at) >= datetime('now', '-' || '{hours}' || ' hours')"
-            ),
-            None => String::new(),
-        };
-
-        let sql = format!(
-            r#"
-            SELECT
-                strftime(
-                    '%Y-%m-%dT%H:%M:%SZ',
-                    (CAST(strftime('%s', ingested_at) AS INTEGER) / {interval_secs}) * {interval_secs},
-                    'unixepoch'
-                ) AS bucket,
-                COUNT(*) AS total,
-                SUM(CASE WHEN COALESCE(level, '') = '{fatal}'   THEN 1 ELSE 0 END) AS fatal,
-                SUM(CASE WHEN COALESCE(level, '') = '{error}'   THEN 1 ELSE 0 END) AS error,
-                SUM(CASE WHEN COALESCE(level, '') = '{warning}' THEN 1 ELSE 0 END) AS warning,
-                SUM(CASE WHEN COALESCE(level, '') NOT IN ('{fatal}', '{error}', '{warning}')
-                         THEN 1 ELSE 0 END) AS info
-            FROM events
-            WHERE project_id = ?1
-              AND event_type = 'error'
-              {time_filter}
-            GROUP BY 1
-            ORDER BY 1 ASC
-            "#,
-        );
-
-        let rows: Vec<(String, i64, i64, i64, i64, i64)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
-                .bind(project_id)
-                .fetch_all(pool)
-                .await?;
-
-        Ok(rows
-            .into_iter()
-            .map(
-                |(bucket, total, fatal, error, warning, info)| EventTimeseriesPoint {
-                    bucket: crate::models::session::parse_ts(&bucket).unwrap_or_else(Utc::now),
-                    total,
-                    fatal,
-                    error,
-                    warning,
-                    info,
-                },
-            )
-            .collect())
-    }
+    // COALESCE(level, '') keeps the four severity buckets exhaustive: on a
+    // NULL level `level NOT IN (...)` is NULL, not true, so the row would
+    // count toward `total` but toward none of the segments.
+    let sql = format!(
+        r#"
+        SELECT
+            {bucket} AS bucket,
+            COUNT(*) AS total,
+            SUM(CASE WHEN COALESCE(level, '') = '{fatal}'   THEN 1 ELSE 0 END) AS fatal,
+            SUM(CASE WHEN COALESCE(level, '') = '{error}'   THEN 1 ELSE 0 END) AS error,
+            SUM(CASE WHEN COALESCE(level, '') = '{warning}' THEN 1 ELSE 0 END) AS warning,
+            SUM(CASE WHEN COALESCE(level, '') NOT IN ('{fatal}', '{error}', '{warning}')
+                     THEN 1 ELSE 0 END) AS info
+        FROM events
+        WHERE project_id = $1
+          AND event_type = 'error'
+          AND {scope_sql}
+          AND {window}
+        GROUP BY 1
+        ORDER BY 1 ASC
+        "#,
+        bucket = bucket("ingested_at", interval_secs),
+        window = since_utc("ingested_at", period_hours),
+        scope_sql = scope_clause(2, 3),
+    );
+    let rows: Vec<(i64, i64, i64, i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+        .bind(project_id)
+        .bind(scope.environments())
+        .bind(scope.releases())
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter()
+        .map(|(bucket, total, fatal, error, warning, info)| {
+            Ok(EventTimeseriesPoint {
+                bucket: bucket_time(bucket)?,
+                total,
+                fatal,
+                error,
+                warning,
+                info,
+            })
+        })
+        .collect()
 }
 
 /// Window bounds as `(previous_start, current_start)`, or `None` for all time.
 type Bounds = Option<(DateTime<Utc>, DateTime<Utc>)>;
 
-async fn count_events(pool: &DbPool, project_id: i32, bounds: Bounds) -> AppResult<MetricDelta> {
+/// Narrows `issues` to the ones seen in the scope's environment (bound as
+/// `$2`) and release (`$3`); either one `NULL` narrows nothing. With both, one
+/// event has to be in both, as `IssueService::list` reads them.
+fn issue_in_scope() -> String {
+    let environment = in_list("environment", 2);
+    format!(
+        "($2 IS NULL OR id IN (
+        SELECT issue_id FROM issue_environments WHERE project_id = $1 AND {environment}))
+    AND ($3 IS NULL OR id IN (
+        SELECT issue_id FROM events WHERE project_id = $1 AND {}
+        AND ($2 IS NULL OR {environment})))",
+        in_list("release", 3)
+    )
+}
+
+async fn count_events(
+    pool: &DbPool,
+    project_id: i32,
+    bounds: Bounds,
+    scope: Scope<'_>,
+) -> AppResult<MetricDelta> {
     let Some((previous_start, current_start)) = bounds else {
-        #[cfg(feature = "postgres")]
-        let (total,): (i64,) = sqlx::query_as(
-            "SELECT COUNT(*)::bigint FROM events WHERE project_id = $1 AND event_type = 'error'",
-        )
-        .bind(project_id)
-        .fetch_one(pool)
-        .await?;
-
-        #[cfg(not(feature = "postgres"))]
-        let (total,): (i64,) = sqlx::query_as(
-            "SELECT COUNT(*) FROM events WHERE project_id = ?1 AND event_type = 'error'",
-        )
-        .bind(project_id)
-        .fetch_one(pool)
-        .await?;
-
+        let sql = format!(
+            "SELECT COUNT(*) FROM events WHERE project_id = $1 AND event_type = 'error' \
+             AND {}",
+            scope_clause(2, 3)
+        );
+        let (total,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+            .bind(project_id)
+            .bind(scope.environments())
+            .bind(scope.releases())
+            .fetch_one(pool)
+            .await?;
         return Ok(MetricDelta::new(total, None));
     };
 
-    #[cfg(feature = "postgres")]
-    let (current, previous): (i64, i64) = sqlx::query_as(
+    let sql = format!(
         r#"
         SELECT
-            COALESCE(SUM(CASE WHEN ingested_at >= $2 THEN 1 ELSE 0 END), 0)::bigint,
-            COALESCE(SUM(CASE WHEN ingested_at <  $2 THEN 1 ELSE 0 END), 0)::bigint
+            CAST(COALESCE(SUM(CASE WHEN {current} THEN 1 ELSE 0 END), 0) AS BIGINT),
+            CAST(COALESCE(SUM(CASE WHEN {previous} THEN 1 ELSE 0 END), 0) AS BIGINT)
         FROM events
         WHERE project_id = $1
+          AND {scope_sql}
           AND event_type = 'error'
-          AND ingested_at >= $3
+          AND {window}
         "#,
-    )
-    .bind(project_id)
-    .bind(current_start)
-    .bind(previous_start)
-    .fetch_one(pool)
-    .await?;
-
-    #[cfg(not(feature = "postgres"))]
-    let (current, previous): (i64, i64) = sqlx::query_as(
-        r#"
-        SELECT
-            COALESCE(SUM(CASE WHEN datetime(ingested_at) >= datetime(?2) THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN datetime(ingested_at) <  datetime(?2) THEN 1 ELSE 0 END), 0)
-        FROM events
-        WHERE project_id = ?1
-          AND event_type = 'error'
-          AND datetime(ingested_at) >= datetime(?3)
-        "#,
-    )
-    .bind(project_id)
-    .bind(current_start.naive_utc())
-    .bind(previous_start.naive_utc())
-    .fetch_one(pool)
-    .await?;
+        current = compare_utc("ingested_at", ">=", 4),
+        previous = compare_utc("ingested_at", "<", 4),
+        window = compare_utc("ingested_at", ">=", 5),
+        scope_sql = scope_clause(2, 3),
+    );
+    let (current, previous): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+        .bind(project_id)
+        .bind(scope.environments())
+        .bind(scope.releases())
+        .bind(current_start)
+        .bind(previous_start)
+        .fetch_one(pool)
+        .await?;
 
     Ok(MetricDelta::new(current, Some(previous)))
 }
@@ -562,79 +466,65 @@ async fn count_new_issues(
     pool: &DbPool,
     project_id: i32,
     bounds: Bounds,
+    scope: Scope<'_>,
 ) -> AppResult<MetricDelta> {
+    let issue_in_scope = issue_in_scope();
     let Some((previous_start, current_start)) = bounds else {
-        #[cfg(feature = "postgres")]
-        let (total,): (i64,) =
-            sqlx::query_as("SELECT COUNT(*)::bigint FROM issues WHERE project_id = $1")
-                .bind(project_id)
-                .fetch_one(pool)
-                .await?;
-
-        #[cfg(not(feature = "postgres"))]
-        let (total,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM issues WHERE project_id = ?1")
+        let sql = format!(
+            "SELECT COUNT(*) FROM issues WHERE project_id = $1 \
+             AND issue_category = 'error' AND {issue_in_scope}"
+        );
+        let (total,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
             .bind(project_id)
+            .bind(scope.environments())
+            .bind(scope.releases())
             .fetch_one(pool)
             .await?;
-
         return Ok(MetricDelta::new(total, None));
     };
 
-    #[cfg(feature = "postgres")]
-    let (current, previous): (i64, i64) = sqlx::query_as(
+    let sql = format!(
         r#"
         SELECT
-            COALESCE(SUM(CASE WHEN first_seen >= $2 THEN 1 ELSE 0 END), 0)::bigint,
-            COALESCE(SUM(CASE WHEN first_seen <  $2 THEN 1 ELSE 0 END), 0)::bigint
+            CAST(COALESCE(SUM(CASE WHEN {current} THEN 1 ELSE 0 END), 0) AS BIGINT),
+            CAST(COALESCE(SUM(CASE WHEN {previous} THEN 1 ELSE 0 END), 0) AS BIGINT)
         FROM issues
         WHERE project_id = $1
-          AND first_seen >= $3
+          AND issue_category = 'error'
+          AND {window}
+          AND {issue_in_scope}
         "#,
-    )
-    .bind(project_id)
-    .bind(current_start)
-    .bind(previous_start)
-    .fetch_one(pool)
-    .await?;
-
-    #[cfg(not(feature = "postgres"))]
-    let (current, previous): (i64, i64) = sqlx::query_as(
-        r#"
-        SELECT
-            COALESCE(SUM(CASE WHEN datetime(first_seen) >= datetime(?2) THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN datetime(first_seen) <  datetime(?2) THEN 1 ELSE 0 END), 0)
-        FROM issues
-        WHERE project_id = ?1
-          AND datetime(first_seen) >= datetime(?3)
-        "#,
-    )
-    .bind(project_id)
-    .bind(current_start.naive_utc())
-    .bind(previous_start.naive_utc())
-    .fetch_one(pool)
-    .await?;
+        current = compare_time("first_seen", ">=", 4),
+        previous = compare_time("first_seen", "<", 4),
+        window = compare_time("first_seen", ">=", 5),
+    );
+    let (current, previous): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+        .bind(project_id)
+        .bind(scope.environments())
+        .bind(scope.releases())
+        .bind(current_start)
+        .bind(previous_start)
+        .fetch_one(pool)
+        .await?;
 
     Ok(MetricDelta::new(current, Some(previous)))
 }
 
 /// Issues currently unresolved. A backlog size, not a windowed rate, so it has
 /// no previous-period counterpart.
-async fn count_open_issues(pool: &DbPool, project_id: i32) -> AppResult<i64> {
-    #[cfg(feature = "postgres")]
-    let (total,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*)::bigint FROM issues WHERE project_id = $1 AND status = 'unresolved'",
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await?;
+async fn count_open_issues(pool: &DbPool, project_id: i32, scope: Scope<'_>) -> AppResult<i64> {
+    let issue_in_scope = issue_in_scope();
+    let sql = format!(
+        "SELECT COUNT(*) FROM issues WHERE project_id = $1 AND status = 'unresolved' \
+         AND issue_category = 'error' AND {issue_in_scope}"
+    );
 
-    #[cfg(not(feature = "postgres"))]
-    let (total,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM issues WHERE project_id = ?1 AND status = 'unresolved'",
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await?;
+    let (total,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+        .bind(project_id)
+        .bind(scope.environments())
+        .bind(scope.releases())
+        .fetch_one(pool)
+        .await?;
 
     Ok(total)
 }

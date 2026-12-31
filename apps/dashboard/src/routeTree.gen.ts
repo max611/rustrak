@@ -15,6 +15,8 @@ import { Route as LinkAccountRouteImport } from './routes/link-account';
 import { Route as LoginRouteImport } from './routes/login';
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings';
 import { Route as InviteTokenRouteImport } from './routes/invite/$token';
+import { Route as OauthAuthorizeRouteImport } from './routes/oauth/authorize';
+import { Route as AuthenticatedIssuesIndexRouteImport } from './routes/_authenticated/issues/index';
 import { Route as AuthenticatedProjectsIndexRouteImport } from './routes/_authenticated/projects/index';
 import { Route as AuthenticatedProjectsIdRouteImport } from './routes/_authenticated/projects/$id';
 import { Route as AuthenticatedProjectsNewRouteImport } from './routes/_authenticated/projects/new';
@@ -22,32 +24,71 @@ import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authen
 import { Route as AuthenticatedSettingsAboutRouteImport } from './routes/_authenticated/settings/about';
 import { Route as AuthenticatedSettingsAccountRouteImport } from './routes/_authenticated/settings/account';
 import { Route as AuthenticatedSettingsAppearanceRouteImport } from './routes/_authenticated/settings/appearance';
-import { Route as AuthenticatedSettingsIntegrationsRouteImport } from './routes/_authenticated/settings/integrations';
+import { Route as AuthenticatedSettingsInstanceRouteImport } from './routes/_authenticated/settings/instance';
+import { Route as AuthenticatedSettingsMcpRouteImport } from './routes/_authenticated/settings/mcp';
+import { Route as AuthenticatedSettingsPreferencesRouteImport } from './routes/_authenticated/settings/preferences';
+import { Route as AuthenticatedSettingsProfileRouteImport } from './routes/_authenticated/settings/profile';
 import { Route as AuthenticatedSettingsStorageRouteImport } from './routes/_authenticated/settings/storage';
-import { Route as AuthenticatedSettingsTeamRouteImport } from './routes/_authenticated/settings/team';
 import { Route as AuthenticatedSettingsTokensRouteImport } from './routes/_authenticated/settings/tokens';
+import { Route as AuthenticatedPluginsPluginSplatRouteImport } from './routes/_authenticated/plugins/$plugin/$';
 import { Route as AuthenticatedProjectsIdIndexRouteImport } from './routes/_authenticated/projects/$id/index';
 import { Route as AuthenticatedProjectsIdLogsRouteImport } from './routes/_authenticated/projects/$id/logs';
-import { Route as AuthenticatedProjectsIdMonitorsRouteImport } from './routes/_authenticated/projects/$id/monitors';
 import { Route as AuthenticatedProjectsIdSettingsRouteImport } from './routes/_authenticated/projects/$id/settings';
-import { Route as AuthenticatedProjectsIdUptimeMonitorsRouteImport } from './routes/_authenticated/projects/$id/uptime-monitors';
+import { Route as AuthenticatedSettingsIntegrationsIndexRouteImport } from './routes/_authenticated/settings/integrations/index';
+import { Route as AuthenticatedSettingsIntegrationsProviderRouteImport } from './routes/_authenticated/settings/integrations/$provider';
+import { Route as AuthenticatedSettingsIntegrationsGithubRouteImport } from './routes/_authenticated/settings/integrations/github';
+import { Route as AuthenticatedSettingsIntegrationsGitlabRouteImport } from './routes/_authenticated/settings/integrations/gitlab';
+import { Route as AuthenticatedSettingsPluginsIndexRouteImport } from './routes/_authenticated/settings/plugins/index';
+import { Route as AuthenticatedSettingsPluginsPluginIdRouteImport } from './routes/_authenticated/settings/plugins/$pluginId';
+import { Route as AuthenticatedSettingsRolesIndexRouteImport } from './routes/_authenticated/settings/roles/index';
+import { Route as AuthenticatedSettingsRolesRoleIdRouteImport } from './routes/_authenticated/settings/roles/$roleId';
+import { Route as AuthenticatedSettingsTeamIndexRouteImport } from './routes/_authenticated/settings/team/index';
+import { Route as AuthenticatedSettingsTeamUserIdRouteImport } from './routes/_authenticated/settings/team/$userId';
 import { Route as AuthenticatedProjectsIdAgentsIndexRouteImport } from './routes/_authenticated/projects/$id/agents/index';
 import { Route as AuthenticatedProjectsIdAgentsTraceIdRouteImport } from './routes/_authenticated/projects/$id/agents/$traceId';
+import { Route as AuthenticatedProjectsIdAlertsIndexRouteImport } from './routes/_authenticated/projects/$id/alerts/index';
+import { Route as AuthenticatedProjectsIdAlertsNewRouteImport } from './routes/_authenticated/projects/$id/alerts/new';
+import { Route as AuthenticatedProjectsIdCronsIndexRouteImport } from './routes/_authenticated/projects/$id/crons/index';
+import { Route as AuthenticatedProjectsIdCronsNewRouteImport } from './routes/_authenticated/projects/$id/crons/new';
+import { Route as AuthenticatedProjectsIdFeedbackIndexRouteImport } from './routes/_authenticated/projects/$id/feedback/index';
 import { Route as AuthenticatedProjectsIdIssuesIndexRouteImport } from './routes/_authenticated/projects/$id/issues/index';
+import { Route as AuthenticatedProjectsIdMetricsIndexRouteImport } from './routes/_authenticated/projects/$id/metrics/index';
+import { Route as AuthenticatedProjectsIdMetricsSummaryRouteImport } from './routes/_authenticated/projects/$id/metrics/summary';
 import { Route as AuthenticatedProjectsIdPerformanceIndexRouteImport } from './routes/_authenticated/projects/$id/performance/index';
 import { Route as AuthenticatedProjectsIdPerformanceTxnIdRouteImport } from './routes/_authenticated/projects/$id/performance/$txnId';
 import { Route as AuthenticatedProjectsIdPerformanceSummaryRouteImport } from './routes/_authenticated/projects/$id/performance/summary';
 import { Route as AuthenticatedProjectsIdReleasesIndexRouteImport } from './routes/_authenticated/projects/$id/releases/index';
 import { Route as AuthenticatedProjectsIdReleasesReleaseRouteImport } from './routes/_authenticated/projects/$id/releases/$release';
+import { Route as AuthenticatedProjectsIdReplaysIndexRouteImport } from './routes/_authenticated/projects/$id/replays/index';
+import { Route as AuthenticatedProjectsIdReplaysReplayIdRouteImport } from './routes/_authenticated/projects/$id/replays/$replayId';
 import { Route as AuthenticatedProjectsIdSettingsIndexRouteImport } from './routes/_authenticated/projects/$id/settings/index';
 import { Route as AuthenticatedProjectsIdSettingsAlertsRouteImport } from './routes/_authenticated/projects/$id/settings/alerts';
-import { Route as AuthenticatedProjectsIdSettingsApiKeysRouteImport } from './routes/_authenticated/projects/$id/settings/api-keys';
 import { Route as AuthenticatedProjectsIdSettingsClientKeysRouteImport } from './routes/_authenticated/projects/$id/settings/client-keys';
+import { Route as AuthenticatedProjectsIdSettingsDataRouteImport } from './routes/_authenticated/projects/$id/settings/data';
 import { Route as AuthenticatedProjectsIdSettingsGeneralRouteImport } from './routes/_authenticated/projects/$id/settings/general';
+import { Route as AuthenticatedProjectsIdSettingsGithubRouteImport } from './routes/_authenticated/projects/$id/settings/github';
 import { Route as AuthenticatedProjectsIdSettingsMembersRouteImport } from './routes/_authenticated/projects/$id/settings/members';
+import { Route as AuthenticatedProjectsIdSettingsProductsRouteImport } from './routes/_authenticated/projects/$id/settings/products';
+import { Route as AuthenticatedProjectsIdUptimeIndexRouteImport } from './routes/_authenticated/projects/$id/uptime/index';
+import { Route as AuthenticatedProjectsIdUptimeNewRouteImport } from './routes/_authenticated/projects/$id/uptime/new';
+import { Route as AuthenticatedProjectsIdWebVitalsIndexRouteImport } from './routes/_authenticated/projects/$id/web-vitals/index';
+import { Route as AuthenticatedProjectsIdWebVitalsVitalRouteImport } from './routes/_authenticated/projects/$id/web-vitals/$vital';
+import { Route as AuthenticatedProjectsIdWebVitalsSummaryRouteImport } from './routes/_authenticated/projects/$id/web-vitals/summary';
+import { Route as AuthenticatedProjectsIdAgentsConversationsConversationIdRouteImport } from './routes/_authenticated/projects/$id/agents/conversations/$conversationId';
+import { Route as AuthenticatedProjectsIdAlertsRuleIdIndexRouteImport } from './routes/_authenticated/projects/$id/alerts/$ruleId/index';
+import { Route as AuthenticatedProjectsIdAlertsRuleIdEditRouteImport } from './routes/_authenticated/projects/$id/alerts/$ruleId/edit';
+import { Route as AuthenticatedProjectsIdEventsSentryEventIdRouteImport } from './routes/_authenticated/projects/$id/events/sentry/$eventId';
 import { Route as AuthenticatedProjectsIdIssuesIssueIdIndexRouteImport } from './routes/_authenticated/projects/$id/issues/$issueId/index';
+import { Route as AuthenticatedProjectsIdPerformanceQueriesGroupRouteImport } from './routes/_authenticated/projects/$id/performance/queries/$group';
+import { Route as AuthenticatedProjectsIdPluginsPluginSplatRouteImport } from './routes/_authenticated/projects/$id/plugins/$plugin/$';
+import { Route as AuthenticatedSettingsPluginsPluginIdProjectsProjectIdRouteImport } from './routes/_authenticated/settings/plugins/$pluginId_/projects/$projectId';
+import { Route as AuthenticatedProjectsIdAlertsMonitorsMonitorIdEditRouteImport } from './routes/_authenticated/projects/$id/alerts/monitors/$monitorId/edit';
+import { Route as AuthenticatedProjectsIdCronsMSlugIndexRouteImport } from './routes/_authenticated/projects/$id/crons/m/$slug/index';
+import { Route as AuthenticatedProjectsIdCronsMSlugEditRouteImport } from './routes/_authenticated/projects/$id/crons/m/$slug/edit';
 import { Route as AuthenticatedProjectsIdIssuesIssueIdEventsEventIdRouteImport } from './routes/_authenticated/projects/$id/issues/$issueId/events/$eventId';
 import { Route as AuthenticatedProjectsIdIssuesIssueIdEventsEmptyRouteImport } from './routes/_authenticated/projects/$id/issues/$issueId/events/empty';
+import { Route as AuthenticatedProjectsIdUptimeMMonitorIdIndexRouteImport } from './routes/_authenticated/projects/$id/uptime/m/$monitorId/index';
+import { Route as AuthenticatedProjectsIdUptimeMMonitorIdEditRouteImport } from './routes/_authenticated/projects/$id/uptime/m/$monitorId/edit';
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -78,6 +119,17 @@ const InviteTokenRoute = InviteTokenRouteImport.update({
   path: '/invite/$token',
   getParentRoute: () => rootRouteImport,
 } as any);
+const OauthAuthorizeRoute = OauthAuthorizeRouteImport.update({
+  id: '/oauth/authorize',
+  path: '/oauth/authorize',
+  getParentRoute: () => rootRouteImport,
+} as any);
+const AuthenticatedIssuesIndexRoute =
+  AuthenticatedIssuesIndexRouteImport.update({
+    id: '/issues/',
+    path: '/issues/',
+    getParentRoute: () => AuthenticatedRoute,
+  } as any);
 const AuthenticatedProjectsIndexRoute =
   AuthenticatedProjectsIndexRouteImport.update({
     id: '/projects/',
@@ -119,10 +171,28 @@ const AuthenticatedSettingsAppearanceRoute =
     path: '/appearance',
     getParentRoute: () => AuthenticatedSettingsRoute,
   } as any);
-const AuthenticatedSettingsIntegrationsRoute =
-  AuthenticatedSettingsIntegrationsRouteImport.update({
-    id: '/integrations',
-    path: '/integrations',
+const AuthenticatedSettingsInstanceRoute =
+  AuthenticatedSettingsInstanceRouteImport.update({
+    id: '/instance',
+    path: '/instance',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsMcpRoute =
+  AuthenticatedSettingsMcpRouteImport.update({
+    id: '/mcp',
+    path: '/mcp',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsPreferencesRoute =
+  AuthenticatedSettingsPreferencesRouteImport.update({
+    id: '/preferences',
+    path: '/preferences',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsProfileRoute =
+  AuthenticatedSettingsProfileRouteImport.update({
+    id: '/profile',
+    path: '/profile',
     getParentRoute: () => AuthenticatedSettingsRoute,
   } as any);
 const AuthenticatedSettingsStorageRoute =
@@ -131,17 +201,17 @@ const AuthenticatedSettingsStorageRoute =
     path: '/storage',
     getParentRoute: () => AuthenticatedSettingsRoute,
   } as any);
-const AuthenticatedSettingsTeamRoute =
-  AuthenticatedSettingsTeamRouteImport.update({
-    id: '/team',
-    path: '/team',
-    getParentRoute: () => AuthenticatedSettingsRoute,
-  } as any);
 const AuthenticatedSettingsTokensRoute =
   AuthenticatedSettingsTokensRouteImport.update({
     id: '/tokens',
     path: '/tokens',
     getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedPluginsPluginSplatRoute =
+  AuthenticatedPluginsPluginSplatRouteImport.update({
+    id: '/plugins/$plugin/$',
+    path: '/plugins/$plugin/$',
+    getParentRoute: () => AuthenticatedRoute,
   } as any);
 const AuthenticatedProjectsIdIndexRoute =
   AuthenticatedProjectsIdIndexRouteImport.update({
@@ -155,23 +225,71 @@ const AuthenticatedProjectsIdLogsRoute =
     path: '/logs',
     getParentRoute: () => AuthenticatedProjectsIdRoute,
   } as any);
-const AuthenticatedProjectsIdMonitorsRoute =
-  AuthenticatedProjectsIdMonitorsRouteImport.update({
-    id: '/monitors',
-    path: '/monitors',
-    getParentRoute: () => AuthenticatedProjectsIdRoute,
-  } as any);
 const AuthenticatedProjectsIdSettingsRoute =
   AuthenticatedProjectsIdSettingsRouteImport.update({
     id: '/settings',
     path: '/settings',
     getParentRoute: () => AuthenticatedProjectsIdRoute,
   } as any);
-const AuthenticatedProjectsIdUptimeMonitorsRoute =
-  AuthenticatedProjectsIdUptimeMonitorsRouteImport.update({
-    id: '/uptime-monitors',
-    path: '/uptime-monitors',
-    getParentRoute: () => AuthenticatedProjectsIdRoute,
+const AuthenticatedSettingsIntegrationsIndexRoute =
+  AuthenticatedSettingsIntegrationsIndexRouteImport.update({
+    id: '/integrations/',
+    path: '/integrations/',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsIntegrationsProviderRoute =
+  AuthenticatedSettingsIntegrationsProviderRouteImport.update({
+    id: '/integrations/$provider',
+    path: '/integrations/$provider',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsIntegrationsGithubRoute =
+  AuthenticatedSettingsIntegrationsGithubRouteImport.update({
+    id: '/integrations/github',
+    path: '/integrations/github',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsIntegrationsGitlabRoute =
+  AuthenticatedSettingsIntegrationsGitlabRouteImport.update({
+    id: '/integrations/gitlab',
+    path: '/integrations/gitlab',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsPluginsIndexRoute =
+  AuthenticatedSettingsPluginsIndexRouteImport.update({
+    id: '/plugins/',
+    path: '/plugins/',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsPluginsPluginIdRoute =
+  AuthenticatedSettingsPluginsPluginIdRouteImport.update({
+    id: '/plugins/$pluginId',
+    path: '/plugins/$pluginId',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsRolesIndexRoute =
+  AuthenticatedSettingsRolesIndexRouteImport.update({
+    id: '/roles/',
+    path: '/roles/',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsRolesRoleIdRoute =
+  AuthenticatedSettingsRolesRoleIdRouteImport.update({
+    id: '/roles/$roleId',
+    path: '/roles/$roleId',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsTeamIndexRoute =
+  AuthenticatedSettingsTeamIndexRouteImport.update({
+    id: '/team/',
+    path: '/team/',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedSettingsTeamUserIdRoute =
+  AuthenticatedSettingsTeamUserIdRouteImport.update({
+    id: '/team/$userId',
+    path: '/team/$userId',
+    getParentRoute: () => AuthenticatedSettingsRoute,
   } as any);
 const AuthenticatedProjectsIdAgentsIndexRoute =
   AuthenticatedProjectsIdAgentsIndexRouteImport.update({
@@ -185,10 +303,52 @@ const AuthenticatedProjectsIdAgentsTraceIdRoute =
     path: '/agents/$traceId',
     getParentRoute: () => AuthenticatedProjectsIdRoute,
   } as any);
+const AuthenticatedProjectsIdAlertsIndexRoute =
+  AuthenticatedProjectsIdAlertsIndexRouteImport.update({
+    id: '/alerts/',
+    path: '/alerts/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdAlertsNewRoute =
+  AuthenticatedProjectsIdAlertsNewRouteImport.update({
+    id: '/alerts/new',
+    path: '/alerts/new',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdCronsIndexRoute =
+  AuthenticatedProjectsIdCronsIndexRouteImport.update({
+    id: '/crons/',
+    path: '/crons/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdCronsNewRoute =
+  AuthenticatedProjectsIdCronsNewRouteImport.update({
+    id: '/crons/new',
+    path: '/crons/new',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdFeedbackIndexRoute =
+  AuthenticatedProjectsIdFeedbackIndexRouteImport.update({
+    id: '/feedback/',
+    path: '/feedback/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
 const AuthenticatedProjectsIdIssuesIndexRoute =
   AuthenticatedProjectsIdIssuesIndexRouteImport.update({
     id: '/issues/',
     path: '/issues/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdMetricsIndexRoute =
+  AuthenticatedProjectsIdMetricsIndexRouteImport.update({
+    id: '/metrics/',
+    path: '/metrics/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdMetricsSummaryRoute =
+  AuthenticatedProjectsIdMetricsSummaryRouteImport.update({
+    id: '/metrics/summary',
+    path: '/metrics/summary',
     getParentRoute: () => AuthenticatedProjectsIdRoute,
   } as any);
 const AuthenticatedProjectsIdPerformanceIndexRoute =
@@ -221,6 +381,18 @@ const AuthenticatedProjectsIdReleasesReleaseRoute =
     path: '/releases/$release',
     getParentRoute: () => AuthenticatedProjectsIdRoute,
   } as any);
+const AuthenticatedProjectsIdReplaysIndexRoute =
+  AuthenticatedProjectsIdReplaysIndexRouteImport.update({
+    id: '/replays/',
+    path: '/replays/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdReplaysReplayIdRoute =
+  AuthenticatedProjectsIdReplaysReplayIdRouteImport.update({
+    id: '/replays/$replayId',
+    path: '/replays/$replayId',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
 const AuthenticatedProjectsIdSettingsIndexRoute =
   AuthenticatedProjectsIdSettingsIndexRouteImport.update({
     id: '/',
@@ -233,16 +405,16 @@ const AuthenticatedProjectsIdSettingsAlertsRoute =
     path: '/alerts',
     getParentRoute: () => AuthenticatedProjectsIdSettingsRoute,
   } as any);
-const AuthenticatedProjectsIdSettingsApiKeysRoute =
-  AuthenticatedProjectsIdSettingsApiKeysRouteImport.update({
-    id: '/api-keys',
-    path: '/api-keys',
-    getParentRoute: () => AuthenticatedProjectsIdSettingsRoute,
-  } as any);
 const AuthenticatedProjectsIdSettingsClientKeysRoute =
   AuthenticatedProjectsIdSettingsClientKeysRouteImport.update({
     id: '/client-keys',
     path: '/client-keys',
+    getParentRoute: () => AuthenticatedProjectsIdSettingsRoute,
+  } as any);
+const AuthenticatedProjectsIdSettingsDataRoute =
+  AuthenticatedProjectsIdSettingsDataRouteImport.update({
+    id: '/data',
+    path: '/data',
     getParentRoute: () => AuthenticatedProjectsIdSettingsRoute,
   } as any);
 const AuthenticatedProjectsIdSettingsGeneralRoute =
@@ -251,16 +423,118 @@ const AuthenticatedProjectsIdSettingsGeneralRoute =
     path: '/general',
     getParentRoute: () => AuthenticatedProjectsIdSettingsRoute,
   } as any);
+const AuthenticatedProjectsIdSettingsGithubRoute =
+  AuthenticatedProjectsIdSettingsGithubRouteImport.update({
+    id: '/github',
+    path: '/github',
+    getParentRoute: () => AuthenticatedProjectsIdSettingsRoute,
+  } as any);
 const AuthenticatedProjectsIdSettingsMembersRoute =
   AuthenticatedProjectsIdSettingsMembersRouteImport.update({
     id: '/members',
     path: '/members',
     getParentRoute: () => AuthenticatedProjectsIdSettingsRoute,
   } as any);
+const AuthenticatedProjectsIdSettingsProductsRoute =
+  AuthenticatedProjectsIdSettingsProductsRouteImport.update({
+    id: '/products',
+    path: '/products',
+    getParentRoute: () => AuthenticatedProjectsIdSettingsRoute,
+  } as any);
+const AuthenticatedProjectsIdUptimeIndexRoute =
+  AuthenticatedProjectsIdUptimeIndexRouteImport.update({
+    id: '/uptime/',
+    path: '/uptime/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdUptimeNewRoute =
+  AuthenticatedProjectsIdUptimeNewRouteImport.update({
+    id: '/uptime/new',
+    path: '/uptime/new',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdWebVitalsIndexRoute =
+  AuthenticatedProjectsIdWebVitalsIndexRouteImport.update({
+    id: '/web-vitals/',
+    path: '/web-vitals/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdWebVitalsVitalRoute =
+  AuthenticatedProjectsIdWebVitalsVitalRouteImport.update({
+    id: '/web-vitals/$vital',
+    path: '/web-vitals/$vital',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdWebVitalsSummaryRoute =
+  AuthenticatedProjectsIdWebVitalsSummaryRouteImport.update({
+    id: '/web-vitals/summary',
+    path: '/web-vitals/summary',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdAgentsConversationsConversationIdRoute =
+  AuthenticatedProjectsIdAgentsConversationsConversationIdRouteImport.update({
+    id: '/agents/conversations/$conversationId',
+    path: '/agents/conversations/$conversationId',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdAlertsRuleIdIndexRoute =
+  AuthenticatedProjectsIdAlertsRuleIdIndexRouteImport.update({
+    id: '/alerts/$ruleId/',
+    path: '/alerts/$ruleId/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdAlertsRuleIdEditRoute =
+  AuthenticatedProjectsIdAlertsRuleIdEditRouteImport.update({
+    id: '/alerts/$ruleId/edit',
+    path: '/alerts/$ruleId/edit',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdEventsSentryEventIdRoute =
+  AuthenticatedProjectsIdEventsSentryEventIdRouteImport.update({
+    id: '/events/sentry/$eventId',
+    path: '/events/sentry/$eventId',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
 const AuthenticatedProjectsIdIssuesIssueIdIndexRoute =
   AuthenticatedProjectsIdIssuesIssueIdIndexRouteImport.update({
     id: '/issues/$issueId/',
     path: '/issues/$issueId/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdPerformanceQueriesGroupRoute =
+  AuthenticatedProjectsIdPerformanceQueriesGroupRouteImport.update({
+    id: '/performance/queries/$group',
+    path: '/performance/queries/$group',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdPluginsPluginSplatRoute =
+  AuthenticatedProjectsIdPluginsPluginSplatRouteImport.update({
+    id: '/plugins/$plugin/$',
+    path: '/plugins/$plugin/$',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedSettingsPluginsPluginIdProjectsProjectIdRoute =
+  AuthenticatedSettingsPluginsPluginIdProjectsProjectIdRouteImport.update({
+    id: '/plugins/$pluginId_/projects/$projectId',
+    path: '/plugins/$pluginId/projects/$projectId',
+    getParentRoute: () => AuthenticatedSettingsRoute,
+  } as any);
+const AuthenticatedProjectsIdAlertsMonitorsMonitorIdEditRoute =
+  AuthenticatedProjectsIdAlertsMonitorsMonitorIdEditRouteImport.update({
+    id: '/alerts/monitors/$monitorId/edit',
+    path: '/alerts/monitors/$monitorId/edit',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdCronsMSlugIndexRoute =
+  AuthenticatedProjectsIdCronsMSlugIndexRouteImport.update({
+    id: '/crons/m/$slug/',
+    path: '/crons/m/$slug/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdCronsMSlugEditRoute =
+  AuthenticatedProjectsIdCronsMSlugEditRouteImport.update({
+    id: '/crons/m/$slug/edit',
+    path: '/crons/m/$slug/edit',
     getParentRoute: () => AuthenticatedProjectsIdRoute,
   } as any);
 const AuthenticatedProjectsIdIssuesIssueIdEventsEventIdRoute =
@@ -275,6 +549,18 @@ const AuthenticatedProjectsIdIssuesIssueIdEventsEmptyRoute =
     path: '/issues/$issueId/events/empty',
     getParentRoute: () => AuthenticatedProjectsIdRoute,
   } as any);
+const AuthenticatedProjectsIdUptimeMMonitorIdIndexRoute =
+  AuthenticatedProjectsIdUptimeMMonitorIdIndexRouteImport.update({
+    id: '/uptime/m/$monitorId/',
+    path: '/uptime/m/$monitorId/',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
+const AuthenticatedProjectsIdUptimeMMonitorIdEditRoute =
+  AuthenticatedProjectsIdUptimeMMonitorIdEditRouteImport.update({
+    id: '/uptime/m/$monitorId/edit',
+    path: '/uptime/m/$monitorId/edit',
+    getParentRoute: () => AuthenticatedProjectsIdRoute,
+  } as any);
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute;
@@ -282,76 +568,158 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute;
   '/settings': typeof AuthenticatedSettingsRouteWithChildren;
   '/invite/$token': typeof InviteTokenRoute;
+  '/oauth/authorize': typeof OauthAuthorizeRoute;
   '/projects/$id': typeof AuthenticatedProjectsIdRouteWithChildren;
   '/projects/new': typeof AuthenticatedProjectsNewRoute;
   '/settings/about': typeof AuthenticatedSettingsAboutRoute;
   '/settings/account': typeof AuthenticatedSettingsAccountRoute;
   '/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute;
-  '/settings/integrations': typeof AuthenticatedSettingsIntegrationsRoute;
+  '/settings/instance': typeof AuthenticatedSettingsInstanceRoute;
+  '/settings/mcp': typeof AuthenticatedSettingsMcpRoute;
+  '/settings/preferences': typeof AuthenticatedSettingsPreferencesRoute;
+  '/settings/profile': typeof AuthenticatedSettingsProfileRoute;
   '/settings/storage': typeof AuthenticatedSettingsStorageRoute;
-  '/settings/team': typeof AuthenticatedSettingsTeamRoute;
   '/settings/tokens': typeof AuthenticatedSettingsTokensRoute;
+  '/issues/': typeof AuthenticatedIssuesIndexRoute;
   '/projects/': typeof AuthenticatedProjectsIndexRoute;
   '/settings/': typeof AuthenticatedSettingsIndexRoute;
+  '/plugins/$plugin/$': typeof AuthenticatedPluginsPluginSplatRoute;
   '/projects/$id/logs': typeof AuthenticatedProjectsIdLogsRoute;
-  '/projects/$id/monitors': typeof AuthenticatedProjectsIdMonitorsRoute;
   '/projects/$id/settings': typeof AuthenticatedProjectsIdSettingsRouteWithChildren;
-  '/projects/$id/uptime-monitors': typeof AuthenticatedProjectsIdUptimeMonitorsRoute;
+  '/settings/integrations/$provider': typeof AuthenticatedSettingsIntegrationsProviderRoute;
+  '/settings/integrations/github': typeof AuthenticatedSettingsIntegrationsGithubRoute;
+  '/settings/integrations/gitlab': typeof AuthenticatedSettingsIntegrationsGitlabRoute;
+  '/settings/plugins/$pluginId': typeof AuthenticatedSettingsPluginsPluginIdRoute;
+  '/settings/roles/$roleId': typeof AuthenticatedSettingsRolesRoleIdRoute;
+  '/settings/team/$userId': typeof AuthenticatedSettingsTeamUserIdRoute;
   '/projects/$id/': typeof AuthenticatedProjectsIdIndexRoute;
+  '/settings/integrations/': typeof AuthenticatedSettingsIntegrationsIndexRoute;
+  '/settings/plugins/': typeof AuthenticatedSettingsPluginsIndexRoute;
+  '/settings/roles/': typeof AuthenticatedSettingsRolesIndexRoute;
+  '/settings/team/': typeof AuthenticatedSettingsTeamIndexRoute;
   '/projects/$id/agents/$traceId': typeof AuthenticatedProjectsIdAgentsTraceIdRoute;
+  '/projects/$id/alerts/new': typeof AuthenticatedProjectsIdAlertsNewRoute;
+  '/projects/$id/crons/new': typeof AuthenticatedProjectsIdCronsNewRoute;
+  '/projects/$id/metrics/summary': typeof AuthenticatedProjectsIdMetricsSummaryRoute;
   '/projects/$id/performance/$txnId': typeof AuthenticatedProjectsIdPerformanceTxnIdRoute;
   '/projects/$id/performance/summary': typeof AuthenticatedProjectsIdPerformanceSummaryRoute;
   '/projects/$id/releases/$release': typeof AuthenticatedProjectsIdReleasesReleaseRoute;
+  '/projects/$id/replays/$replayId': typeof AuthenticatedProjectsIdReplaysReplayIdRoute;
   '/projects/$id/settings/alerts': typeof AuthenticatedProjectsIdSettingsAlertsRoute;
-  '/projects/$id/settings/api-keys': typeof AuthenticatedProjectsIdSettingsApiKeysRoute;
   '/projects/$id/settings/client-keys': typeof AuthenticatedProjectsIdSettingsClientKeysRoute;
+  '/projects/$id/settings/data': typeof AuthenticatedProjectsIdSettingsDataRoute;
   '/projects/$id/settings/general': typeof AuthenticatedProjectsIdSettingsGeneralRoute;
+  '/projects/$id/settings/github': typeof AuthenticatedProjectsIdSettingsGithubRoute;
   '/projects/$id/settings/members': typeof AuthenticatedProjectsIdSettingsMembersRoute;
+  '/projects/$id/settings/products': typeof AuthenticatedProjectsIdSettingsProductsRoute;
+  '/projects/$id/uptime/new': typeof AuthenticatedProjectsIdUptimeNewRoute;
+  '/projects/$id/web-vitals/$vital': typeof AuthenticatedProjectsIdWebVitalsVitalRoute;
+  '/projects/$id/web-vitals/summary': typeof AuthenticatedProjectsIdWebVitalsSummaryRoute;
   '/projects/$id/agents/': typeof AuthenticatedProjectsIdAgentsIndexRoute;
+  '/projects/$id/alerts/': typeof AuthenticatedProjectsIdAlertsIndexRoute;
+  '/projects/$id/crons/': typeof AuthenticatedProjectsIdCronsIndexRoute;
+  '/projects/$id/feedback/': typeof AuthenticatedProjectsIdFeedbackIndexRoute;
   '/projects/$id/issues/': typeof AuthenticatedProjectsIdIssuesIndexRoute;
+  '/projects/$id/metrics/': typeof AuthenticatedProjectsIdMetricsIndexRoute;
   '/projects/$id/performance/': typeof AuthenticatedProjectsIdPerformanceIndexRoute;
   '/projects/$id/releases/': typeof AuthenticatedProjectsIdReleasesIndexRoute;
+  '/projects/$id/replays/': typeof AuthenticatedProjectsIdReplaysIndexRoute;
   '/projects/$id/settings/': typeof AuthenticatedProjectsIdSettingsIndexRoute;
+  '/projects/$id/uptime/': typeof AuthenticatedProjectsIdUptimeIndexRoute;
+  '/projects/$id/web-vitals/': typeof AuthenticatedProjectsIdWebVitalsIndexRoute;
+  '/projects/$id/agents/conversations/$conversationId': typeof AuthenticatedProjectsIdAgentsConversationsConversationIdRoute;
+  '/projects/$id/alerts/$ruleId/edit': typeof AuthenticatedProjectsIdAlertsRuleIdEditRoute;
+  '/projects/$id/events/sentry/$eventId': typeof AuthenticatedProjectsIdEventsSentryEventIdRoute;
+  '/projects/$id/performance/queries/$group': typeof AuthenticatedProjectsIdPerformanceQueriesGroupRoute;
+  '/projects/$id/plugins/$plugin/$': typeof AuthenticatedProjectsIdPluginsPluginSplatRoute;
+  '/settings/plugins/$pluginId/projects/$projectId': typeof AuthenticatedSettingsPluginsPluginIdProjectsProjectIdRoute;
+  '/projects/$id/alerts/$ruleId/': typeof AuthenticatedProjectsIdAlertsRuleIdIndexRoute;
   '/projects/$id/issues/$issueId/': typeof AuthenticatedProjectsIdIssuesIssueIdIndexRoute;
+  '/projects/$id/alerts/monitors/$monitorId/edit': typeof AuthenticatedProjectsIdAlertsMonitorsMonitorIdEditRoute;
+  '/projects/$id/crons/m/$slug/edit': typeof AuthenticatedProjectsIdCronsMSlugEditRoute;
   '/projects/$id/issues/$issueId/events/$eventId': typeof AuthenticatedProjectsIdIssuesIssueIdEventsEventIdRoute;
   '/projects/$id/issues/$issueId/events/empty': typeof AuthenticatedProjectsIdIssuesIssueIdEventsEmptyRoute;
+  '/projects/$id/uptime/m/$monitorId/edit': typeof AuthenticatedProjectsIdUptimeMMonitorIdEditRoute;
+  '/projects/$id/crons/m/$slug/': typeof AuthenticatedProjectsIdCronsMSlugIndexRoute;
+  '/projects/$id/uptime/m/$monitorId/': typeof AuthenticatedProjectsIdUptimeMMonitorIdIndexRoute;
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute;
   '/link-account': typeof LinkAccountRoute;
   '/login': typeof LoginRoute;
   '/invite/$token': typeof InviteTokenRoute;
+  '/oauth/authorize': typeof OauthAuthorizeRoute;
   '/projects/new': typeof AuthenticatedProjectsNewRoute;
   '/settings/about': typeof AuthenticatedSettingsAboutRoute;
   '/settings/account': typeof AuthenticatedSettingsAccountRoute;
   '/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute;
-  '/settings/integrations': typeof AuthenticatedSettingsIntegrationsRoute;
+  '/settings/instance': typeof AuthenticatedSettingsInstanceRoute;
+  '/settings/mcp': typeof AuthenticatedSettingsMcpRoute;
+  '/settings/preferences': typeof AuthenticatedSettingsPreferencesRoute;
+  '/settings/profile': typeof AuthenticatedSettingsProfileRoute;
   '/settings/storage': typeof AuthenticatedSettingsStorageRoute;
-  '/settings/team': typeof AuthenticatedSettingsTeamRoute;
   '/settings/tokens': typeof AuthenticatedSettingsTokensRoute;
+  '/issues': typeof AuthenticatedIssuesIndexRoute;
   '/projects': typeof AuthenticatedProjectsIndexRoute;
   '/settings': typeof AuthenticatedSettingsIndexRoute;
+  '/plugins/$plugin/$': typeof AuthenticatedPluginsPluginSplatRoute;
   '/projects/$id/logs': typeof AuthenticatedProjectsIdLogsRoute;
-  '/projects/$id/monitors': typeof AuthenticatedProjectsIdMonitorsRoute;
-  '/projects/$id/uptime-monitors': typeof AuthenticatedProjectsIdUptimeMonitorsRoute;
+  '/settings/integrations/$provider': typeof AuthenticatedSettingsIntegrationsProviderRoute;
+  '/settings/integrations/github': typeof AuthenticatedSettingsIntegrationsGithubRoute;
+  '/settings/integrations/gitlab': typeof AuthenticatedSettingsIntegrationsGitlabRoute;
+  '/settings/plugins/$pluginId': typeof AuthenticatedSettingsPluginsPluginIdRoute;
+  '/settings/roles/$roleId': typeof AuthenticatedSettingsRolesRoleIdRoute;
+  '/settings/team/$userId': typeof AuthenticatedSettingsTeamUserIdRoute;
   '/projects/$id': typeof AuthenticatedProjectsIdIndexRoute;
+  '/settings/integrations': typeof AuthenticatedSettingsIntegrationsIndexRoute;
+  '/settings/plugins': typeof AuthenticatedSettingsPluginsIndexRoute;
+  '/settings/roles': typeof AuthenticatedSettingsRolesIndexRoute;
+  '/settings/team': typeof AuthenticatedSettingsTeamIndexRoute;
   '/projects/$id/agents/$traceId': typeof AuthenticatedProjectsIdAgentsTraceIdRoute;
+  '/projects/$id/alerts/new': typeof AuthenticatedProjectsIdAlertsNewRoute;
+  '/projects/$id/crons/new': typeof AuthenticatedProjectsIdCronsNewRoute;
+  '/projects/$id/metrics/summary': typeof AuthenticatedProjectsIdMetricsSummaryRoute;
   '/projects/$id/performance/$txnId': typeof AuthenticatedProjectsIdPerformanceTxnIdRoute;
   '/projects/$id/performance/summary': typeof AuthenticatedProjectsIdPerformanceSummaryRoute;
   '/projects/$id/releases/$release': typeof AuthenticatedProjectsIdReleasesReleaseRoute;
+  '/projects/$id/replays/$replayId': typeof AuthenticatedProjectsIdReplaysReplayIdRoute;
   '/projects/$id/settings/alerts': typeof AuthenticatedProjectsIdSettingsAlertsRoute;
-  '/projects/$id/settings/api-keys': typeof AuthenticatedProjectsIdSettingsApiKeysRoute;
   '/projects/$id/settings/client-keys': typeof AuthenticatedProjectsIdSettingsClientKeysRoute;
+  '/projects/$id/settings/data': typeof AuthenticatedProjectsIdSettingsDataRoute;
   '/projects/$id/settings/general': typeof AuthenticatedProjectsIdSettingsGeneralRoute;
+  '/projects/$id/settings/github': typeof AuthenticatedProjectsIdSettingsGithubRoute;
   '/projects/$id/settings/members': typeof AuthenticatedProjectsIdSettingsMembersRoute;
+  '/projects/$id/settings/products': typeof AuthenticatedProjectsIdSettingsProductsRoute;
+  '/projects/$id/uptime/new': typeof AuthenticatedProjectsIdUptimeNewRoute;
+  '/projects/$id/web-vitals/$vital': typeof AuthenticatedProjectsIdWebVitalsVitalRoute;
+  '/projects/$id/web-vitals/summary': typeof AuthenticatedProjectsIdWebVitalsSummaryRoute;
   '/projects/$id/agents': typeof AuthenticatedProjectsIdAgentsIndexRoute;
+  '/projects/$id/alerts': typeof AuthenticatedProjectsIdAlertsIndexRoute;
+  '/projects/$id/crons': typeof AuthenticatedProjectsIdCronsIndexRoute;
+  '/projects/$id/feedback': typeof AuthenticatedProjectsIdFeedbackIndexRoute;
   '/projects/$id/issues': typeof AuthenticatedProjectsIdIssuesIndexRoute;
+  '/projects/$id/metrics': typeof AuthenticatedProjectsIdMetricsIndexRoute;
   '/projects/$id/performance': typeof AuthenticatedProjectsIdPerformanceIndexRoute;
   '/projects/$id/releases': typeof AuthenticatedProjectsIdReleasesIndexRoute;
+  '/projects/$id/replays': typeof AuthenticatedProjectsIdReplaysIndexRoute;
   '/projects/$id/settings': typeof AuthenticatedProjectsIdSettingsIndexRoute;
+  '/projects/$id/uptime': typeof AuthenticatedProjectsIdUptimeIndexRoute;
+  '/projects/$id/web-vitals': typeof AuthenticatedProjectsIdWebVitalsIndexRoute;
+  '/projects/$id/agents/conversations/$conversationId': typeof AuthenticatedProjectsIdAgentsConversationsConversationIdRoute;
+  '/projects/$id/alerts/$ruleId/edit': typeof AuthenticatedProjectsIdAlertsRuleIdEditRoute;
+  '/projects/$id/events/sentry/$eventId': typeof AuthenticatedProjectsIdEventsSentryEventIdRoute;
+  '/projects/$id/performance/queries/$group': typeof AuthenticatedProjectsIdPerformanceQueriesGroupRoute;
+  '/projects/$id/plugins/$plugin/$': typeof AuthenticatedProjectsIdPluginsPluginSplatRoute;
+  '/settings/plugins/$pluginId/projects/$projectId': typeof AuthenticatedSettingsPluginsPluginIdProjectsProjectIdRoute;
+  '/projects/$id/alerts/$ruleId': typeof AuthenticatedProjectsIdAlertsRuleIdIndexRoute;
   '/projects/$id/issues/$issueId': typeof AuthenticatedProjectsIdIssuesIssueIdIndexRoute;
+  '/projects/$id/alerts/monitors/$monitorId/edit': typeof AuthenticatedProjectsIdAlertsMonitorsMonitorIdEditRoute;
+  '/projects/$id/crons/m/$slug/edit': typeof AuthenticatedProjectsIdCronsMSlugEditRoute;
   '/projects/$id/issues/$issueId/events/$eventId': typeof AuthenticatedProjectsIdIssuesIssueIdEventsEventIdRoute;
   '/projects/$id/issues/$issueId/events/empty': typeof AuthenticatedProjectsIdIssuesIssueIdEventsEmptyRoute;
+  '/projects/$id/uptime/m/$monitorId/edit': typeof AuthenticatedProjectsIdUptimeMMonitorIdEditRoute;
+  '/projects/$id/crons/m/$slug': typeof AuthenticatedProjectsIdCronsMSlugIndexRoute;
+  '/projects/$id/uptime/m/$monitorId': typeof AuthenticatedProjectsIdUptimeMMonitorIdIndexRoute;
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport;
@@ -361,39 +729,80 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute;
   '/_authenticated/settings': typeof AuthenticatedSettingsRouteWithChildren;
   '/invite/$token': typeof InviteTokenRoute;
+  '/oauth/authorize': typeof OauthAuthorizeRoute;
   '/_authenticated/projects/$id': typeof AuthenticatedProjectsIdRouteWithChildren;
   '/_authenticated/projects/new': typeof AuthenticatedProjectsNewRoute;
   '/_authenticated/settings/about': typeof AuthenticatedSettingsAboutRoute;
   '/_authenticated/settings/account': typeof AuthenticatedSettingsAccountRoute;
   '/_authenticated/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute;
-  '/_authenticated/settings/integrations': typeof AuthenticatedSettingsIntegrationsRoute;
+  '/_authenticated/settings/instance': typeof AuthenticatedSettingsInstanceRoute;
+  '/_authenticated/settings/mcp': typeof AuthenticatedSettingsMcpRoute;
+  '/_authenticated/settings/preferences': typeof AuthenticatedSettingsPreferencesRoute;
+  '/_authenticated/settings/profile': typeof AuthenticatedSettingsProfileRoute;
   '/_authenticated/settings/storage': typeof AuthenticatedSettingsStorageRoute;
-  '/_authenticated/settings/team': typeof AuthenticatedSettingsTeamRoute;
   '/_authenticated/settings/tokens': typeof AuthenticatedSettingsTokensRoute;
+  '/_authenticated/issues/': typeof AuthenticatedIssuesIndexRoute;
   '/_authenticated/projects/': typeof AuthenticatedProjectsIndexRoute;
   '/_authenticated/settings/': typeof AuthenticatedSettingsIndexRoute;
+  '/_authenticated/plugins/$plugin/$': typeof AuthenticatedPluginsPluginSplatRoute;
   '/_authenticated/projects/$id/logs': typeof AuthenticatedProjectsIdLogsRoute;
-  '/_authenticated/projects/$id/monitors': typeof AuthenticatedProjectsIdMonitorsRoute;
   '/_authenticated/projects/$id/settings': typeof AuthenticatedProjectsIdSettingsRouteWithChildren;
-  '/_authenticated/projects/$id/uptime-monitors': typeof AuthenticatedProjectsIdUptimeMonitorsRoute;
+  '/_authenticated/settings/integrations/$provider': typeof AuthenticatedSettingsIntegrationsProviderRoute;
+  '/_authenticated/settings/integrations/github': typeof AuthenticatedSettingsIntegrationsGithubRoute;
+  '/_authenticated/settings/integrations/gitlab': typeof AuthenticatedSettingsIntegrationsGitlabRoute;
+  '/_authenticated/settings/plugins/$pluginId': typeof AuthenticatedSettingsPluginsPluginIdRoute;
+  '/_authenticated/settings/roles/$roleId': typeof AuthenticatedSettingsRolesRoleIdRoute;
+  '/_authenticated/settings/team/$userId': typeof AuthenticatedSettingsTeamUserIdRoute;
   '/_authenticated/projects/$id/': typeof AuthenticatedProjectsIdIndexRoute;
+  '/_authenticated/settings/integrations/': typeof AuthenticatedSettingsIntegrationsIndexRoute;
+  '/_authenticated/settings/plugins/': typeof AuthenticatedSettingsPluginsIndexRoute;
+  '/_authenticated/settings/roles/': typeof AuthenticatedSettingsRolesIndexRoute;
+  '/_authenticated/settings/team/': typeof AuthenticatedSettingsTeamIndexRoute;
   '/_authenticated/projects/$id/agents/$traceId': typeof AuthenticatedProjectsIdAgentsTraceIdRoute;
+  '/_authenticated/projects/$id/alerts/new': typeof AuthenticatedProjectsIdAlertsNewRoute;
+  '/_authenticated/projects/$id/crons/new': typeof AuthenticatedProjectsIdCronsNewRoute;
+  '/_authenticated/projects/$id/metrics/summary': typeof AuthenticatedProjectsIdMetricsSummaryRoute;
   '/_authenticated/projects/$id/performance/$txnId': typeof AuthenticatedProjectsIdPerformanceTxnIdRoute;
   '/_authenticated/projects/$id/performance/summary': typeof AuthenticatedProjectsIdPerformanceSummaryRoute;
   '/_authenticated/projects/$id/releases/$release': typeof AuthenticatedProjectsIdReleasesReleaseRoute;
+  '/_authenticated/projects/$id/replays/$replayId': typeof AuthenticatedProjectsIdReplaysReplayIdRoute;
   '/_authenticated/projects/$id/settings/alerts': typeof AuthenticatedProjectsIdSettingsAlertsRoute;
-  '/_authenticated/projects/$id/settings/api-keys': typeof AuthenticatedProjectsIdSettingsApiKeysRoute;
   '/_authenticated/projects/$id/settings/client-keys': typeof AuthenticatedProjectsIdSettingsClientKeysRoute;
+  '/_authenticated/projects/$id/settings/data': typeof AuthenticatedProjectsIdSettingsDataRoute;
   '/_authenticated/projects/$id/settings/general': typeof AuthenticatedProjectsIdSettingsGeneralRoute;
+  '/_authenticated/projects/$id/settings/github': typeof AuthenticatedProjectsIdSettingsGithubRoute;
   '/_authenticated/projects/$id/settings/members': typeof AuthenticatedProjectsIdSettingsMembersRoute;
+  '/_authenticated/projects/$id/settings/products': typeof AuthenticatedProjectsIdSettingsProductsRoute;
+  '/_authenticated/projects/$id/uptime/new': typeof AuthenticatedProjectsIdUptimeNewRoute;
+  '/_authenticated/projects/$id/web-vitals/$vital': typeof AuthenticatedProjectsIdWebVitalsVitalRoute;
+  '/_authenticated/projects/$id/web-vitals/summary': typeof AuthenticatedProjectsIdWebVitalsSummaryRoute;
   '/_authenticated/projects/$id/agents/': typeof AuthenticatedProjectsIdAgentsIndexRoute;
+  '/_authenticated/projects/$id/alerts/': typeof AuthenticatedProjectsIdAlertsIndexRoute;
+  '/_authenticated/projects/$id/crons/': typeof AuthenticatedProjectsIdCronsIndexRoute;
+  '/_authenticated/projects/$id/feedback/': typeof AuthenticatedProjectsIdFeedbackIndexRoute;
   '/_authenticated/projects/$id/issues/': typeof AuthenticatedProjectsIdIssuesIndexRoute;
+  '/_authenticated/projects/$id/metrics/': typeof AuthenticatedProjectsIdMetricsIndexRoute;
   '/_authenticated/projects/$id/performance/': typeof AuthenticatedProjectsIdPerformanceIndexRoute;
   '/_authenticated/projects/$id/releases/': typeof AuthenticatedProjectsIdReleasesIndexRoute;
+  '/_authenticated/projects/$id/replays/': typeof AuthenticatedProjectsIdReplaysIndexRoute;
   '/_authenticated/projects/$id/settings/': typeof AuthenticatedProjectsIdSettingsIndexRoute;
+  '/_authenticated/projects/$id/uptime/': typeof AuthenticatedProjectsIdUptimeIndexRoute;
+  '/_authenticated/projects/$id/web-vitals/': typeof AuthenticatedProjectsIdWebVitalsIndexRoute;
+  '/_authenticated/projects/$id/agents/conversations/$conversationId': typeof AuthenticatedProjectsIdAgentsConversationsConversationIdRoute;
+  '/_authenticated/projects/$id/alerts/$ruleId/edit': typeof AuthenticatedProjectsIdAlertsRuleIdEditRoute;
+  '/_authenticated/projects/$id/events/sentry/$eventId': typeof AuthenticatedProjectsIdEventsSentryEventIdRoute;
+  '/_authenticated/projects/$id/performance/queries/$group': typeof AuthenticatedProjectsIdPerformanceQueriesGroupRoute;
+  '/_authenticated/projects/$id/plugins/$plugin/$': typeof AuthenticatedProjectsIdPluginsPluginSplatRoute;
+  '/_authenticated/settings/plugins/$pluginId_/projects/$projectId': typeof AuthenticatedSettingsPluginsPluginIdProjectsProjectIdRoute;
+  '/_authenticated/projects/$id/alerts/$ruleId/': typeof AuthenticatedProjectsIdAlertsRuleIdIndexRoute;
   '/_authenticated/projects/$id/issues/$issueId/': typeof AuthenticatedProjectsIdIssuesIssueIdIndexRoute;
+  '/_authenticated/projects/$id/alerts/monitors/$monitorId/edit': typeof AuthenticatedProjectsIdAlertsMonitorsMonitorIdEditRoute;
+  '/_authenticated/projects/$id/crons/m/$slug/edit': typeof AuthenticatedProjectsIdCronsMSlugEditRoute;
   '/_authenticated/projects/$id/issues/$issueId/events/$eventId': typeof AuthenticatedProjectsIdIssuesIssueIdEventsEventIdRoute;
   '/_authenticated/projects/$id/issues/$issueId/events/empty': typeof AuthenticatedProjectsIdIssuesIssueIdEventsEmptyRoute;
+  '/_authenticated/projects/$id/uptime/m/$monitorId/edit': typeof AuthenticatedProjectsIdUptimeMMonitorIdEditRoute;
+  '/_authenticated/projects/$id/crons/m/$slug/': typeof AuthenticatedProjectsIdCronsMSlugIndexRoute;
+  '/_authenticated/projects/$id/uptime/m/$monitorId/': typeof AuthenticatedProjectsIdUptimeMMonitorIdIndexRoute;
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath;
@@ -403,76 +812,158 @@ export interface FileRouteTypes {
     | '/login'
     | '/settings'
     | '/invite/$token'
+    | '/oauth/authorize'
     | '/projects/$id'
     | '/projects/new'
     | '/settings/about'
     | '/settings/account'
     | '/settings/appearance'
-    | '/settings/integrations'
+    | '/settings/instance'
+    | '/settings/mcp'
+    | '/settings/preferences'
+    | '/settings/profile'
     | '/settings/storage'
-    | '/settings/team'
     | '/settings/tokens'
+    | '/issues/'
     | '/projects/'
     | '/settings/'
+    | '/plugins/$plugin/$'
     | '/projects/$id/logs'
-    | '/projects/$id/monitors'
     | '/projects/$id/settings'
-    | '/projects/$id/uptime-monitors'
+    | '/settings/integrations/$provider'
+    | '/settings/integrations/github'
+    | '/settings/integrations/gitlab'
+    | '/settings/plugins/$pluginId'
+    | '/settings/roles/$roleId'
+    | '/settings/team/$userId'
     | '/projects/$id/'
+    | '/settings/integrations/'
+    | '/settings/plugins/'
+    | '/settings/roles/'
+    | '/settings/team/'
     | '/projects/$id/agents/$traceId'
+    | '/projects/$id/alerts/new'
+    | '/projects/$id/crons/new'
+    | '/projects/$id/metrics/summary'
     | '/projects/$id/performance/$txnId'
     | '/projects/$id/performance/summary'
     | '/projects/$id/releases/$release'
+    | '/projects/$id/replays/$replayId'
     | '/projects/$id/settings/alerts'
-    | '/projects/$id/settings/api-keys'
     | '/projects/$id/settings/client-keys'
+    | '/projects/$id/settings/data'
     | '/projects/$id/settings/general'
+    | '/projects/$id/settings/github'
     | '/projects/$id/settings/members'
+    | '/projects/$id/settings/products'
+    | '/projects/$id/uptime/new'
+    | '/projects/$id/web-vitals/$vital'
+    | '/projects/$id/web-vitals/summary'
     | '/projects/$id/agents/'
+    | '/projects/$id/alerts/'
+    | '/projects/$id/crons/'
+    | '/projects/$id/feedback/'
     | '/projects/$id/issues/'
+    | '/projects/$id/metrics/'
     | '/projects/$id/performance/'
     | '/projects/$id/releases/'
+    | '/projects/$id/replays/'
     | '/projects/$id/settings/'
+    | '/projects/$id/uptime/'
+    | '/projects/$id/web-vitals/'
+    | '/projects/$id/agents/conversations/$conversationId'
+    | '/projects/$id/alerts/$ruleId/edit'
+    | '/projects/$id/events/sentry/$eventId'
+    | '/projects/$id/performance/queries/$group'
+    | '/projects/$id/plugins/$plugin/$'
+    | '/settings/plugins/$pluginId/projects/$projectId'
+    | '/projects/$id/alerts/$ruleId/'
     | '/projects/$id/issues/$issueId/'
+    | '/projects/$id/alerts/monitors/$monitorId/edit'
+    | '/projects/$id/crons/m/$slug/edit'
     | '/projects/$id/issues/$issueId/events/$eventId'
-    | '/projects/$id/issues/$issueId/events/empty';
+    | '/projects/$id/issues/$issueId/events/empty'
+    | '/projects/$id/uptime/m/$monitorId/edit'
+    | '/projects/$id/crons/m/$slug/'
+    | '/projects/$id/uptime/m/$monitorId/';
   fileRoutesByTo: FileRoutesByTo;
   to:
     | '/'
     | '/link-account'
     | '/login'
     | '/invite/$token'
+    | '/oauth/authorize'
     | '/projects/new'
     | '/settings/about'
     | '/settings/account'
     | '/settings/appearance'
-    | '/settings/integrations'
+    | '/settings/instance'
+    | '/settings/mcp'
+    | '/settings/preferences'
+    | '/settings/profile'
     | '/settings/storage'
-    | '/settings/team'
     | '/settings/tokens'
+    | '/issues'
     | '/projects'
     | '/settings'
+    | '/plugins/$plugin/$'
     | '/projects/$id/logs'
-    | '/projects/$id/monitors'
-    | '/projects/$id/uptime-monitors'
+    | '/settings/integrations/$provider'
+    | '/settings/integrations/github'
+    | '/settings/integrations/gitlab'
+    | '/settings/plugins/$pluginId'
+    | '/settings/roles/$roleId'
+    | '/settings/team/$userId'
     | '/projects/$id'
+    | '/settings/integrations'
+    | '/settings/plugins'
+    | '/settings/roles'
+    | '/settings/team'
     | '/projects/$id/agents/$traceId'
+    | '/projects/$id/alerts/new'
+    | '/projects/$id/crons/new'
+    | '/projects/$id/metrics/summary'
     | '/projects/$id/performance/$txnId'
     | '/projects/$id/performance/summary'
     | '/projects/$id/releases/$release'
+    | '/projects/$id/replays/$replayId'
     | '/projects/$id/settings/alerts'
-    | '/projects/$id/settings/api-keys'
     | '/projects/$id/settings/client-keys'
+    | '/projects/$id/settings/data'
     | '/projects/$id/settings/general'
+    | '/projects/$id/settings/github'
     | '/projects/$id/settings/members'
+    | '/projects/$id/settings/products'
+    | '/projects/$id/uptime/new'
+    | '/projects/$id/web-vitals/$vital'
+    | '/projects/$id/web-vitals/summary'
     | '/projects/$id/agents'
+    | '/projects/$id/alerts'
+    | '/projects/$id/crons'
+    | '/projects/$id/feedback'
     | '/projects/$id/issues'
+    | '/projects/$id/metrics'
     | '/projects/$id/performance'
     | '/projects/$id/releases'
+    | '/projects/$id/replays'
     | '/projects/$id/settings'
+    | '/projects/$id/uptime'
+    | '/projects/$id/web-vitals'
+    | '/projects/$id/agents/conversations/$conversationId'
+    | '/projects/$id/alerts/$ruleId/edit'
+    | '/projects/$id/events/sentry/$eventId'
+    | '/projects/$id/performance/queries/$group'
+    | '/projects/$id/plugins/$plugin/$'
+    | '/settings/plugins/$pluginId/projects/$projectId'
+    | '/projects/$id/alerts/$ruleId'
     | '/projects/$id/issues/$issueId'
+    | '/projects/$id/alerts/monitors/$monitorId/edit'
+    | '/projects/$id/crons/m/$slug/edit'
     | '/projects/$id/issues/$issueId/events/$eventId'
-    | '/projects/$id/issues/$issueId/events/empty';
+    | '/projects/$id/issues/$issueId/events/empty'
+    | '/projects/$id/uptime/m/$monitorId/edit'
+    | '/projects/$id/crons/m/$slug'
+    | '/projects/$id/uptime/m/$monitorId';
   id:
     | '__root__'
     | '/'
@@ -481,39 +972,80 @@ export interface FileRouteTypes {
     | '/login'
     | '/_authenticated/settings'
     | '/invite/$token'
+    | '/oauth/authorize'
     | '/_authenticated/projects/$id'
     | '/_authenticated/projects/new'
     | '/_authenticated/settings/about'
     | '/_authenticated/settings/account'
     | '/_authenticated/settings/appearance'
-    | '/_authenticated/settings/integrations'
+    | '/_authenticated/settings/instance'
+    | '/_authenticated/settings/mcp'
+    | '/_authenticated/settings/preferences'
+    | '/_authenticated/settings/profile'
     | '/_authenticated/settings/storage'
-    | '/_authenticated/settings/team'
     | '/_authenticated/settings/tokens'
+    | '/_authenticated/issues/'
     | '/_authenticated/projects/'
     | '/_authenticated/settings/'
+    | '/_authenticated/plugins/$plugin/$'
     | '/_authenticated/projects/$id/logs'
-    | '/_authenticated/projects/$id/monitors'
     | '/_authenticated/projects/$id/settings'
-    | '/_authenticated/projects/$id/uptime-monitors'
+    | '/_authenticated/settings/integrations/$provider'
+    | '/_authenticated/settings/integrations/github'
+    | '/_authenticated/settings/integrations/gitlab'
+    | '/_authenticated/settings/plugins/$pluginId'
+    | '/_authenticated/settings/roles/$roleId'
+    | '/_authenticated/settings/team/$userId'
     | '/_authenticated/projects/$id/'
+    | '/_authenticated/settings/integrations/'
+    | '/_authenticated/settings/plugins/'
+    | '/_authenticated/settings/roles/'
+    | '/_authenticated/settings/team/'
     | '/_authenticated/projects/$id/agents/$traceId'
+    | '/_authenticated/projects/$id/alerts/new'
+    | '/_authenticated/projects/$id/crons/new'
+    | '/_authenticated/projects/$id/metrics/summary'
     | '/_authenticated/projects/$id/performance/$txnId'
     | '/_authenticated/projects/$id/performance/summary'
     | '/_authenticated/projects/$id/releases/$release'
+    | '/_authenticated/projects/$id/replays/$replayId'
     | '/_authenticated/projects/$id/settings/alerts'
-    | '/_authenticated/projects/$id/settings/api-keys'
     | '/_authenticated/projects/$id/settings/client-keys'
+    | '/_authenticated/projects/$id/settings/data'
     | '/_authenticated/projects/$id/settings/general'
+    | '/_authenticated/projects/$id/settings/github'
     | '/_authenticated/projects/$id/settings/members'
+    | '/_authenticated/projects/$id/settings/products'
+    | '/_authenticated/projects/$id/uptime/new'
+    | '/_authenticated/projects/$id/web-vitals/$vital'
+    | '/_authenticated/projects/$id/web-vitals/summary'
     | '/_authenticated/projects/$id/agents/'
+    | '/_authenticated/projects/$id/alerts/'
+    | '/_authenticated/projects/$id/crons/'
+    | '/_authenticated/projects/$id/feedback/'
     | '/_authenticated/projects/$id/issues/'
+    | '/_authenticated/projects/$id/metrics/'
     | '/_authenticated/projects/$id/performance/'
     | '/_authenticated/projects/$id/releases/'
+    | '/_authenticated/projects/$id/replays/'
     | '/_authenticated/projects/$id/settings/'
+    | '/_authenticated/projects/$id/uptime/'
+    | '/_authenticated/projects/$id/web-vitals/'
+    | '/_authenticated/projects/$id/agents/conversations/$conversationId'
+    | '/_authenticated/projects/$id/alerts/$ruleId/edit'
+    | '/_authenticated/projects/$id/events/sentry/$eventId'
+    | '/_authenticated/projects/$id/performance/queries/$group'
+    | '/_authenticated/projects/$id/plugins/$plugin/$'
+    | '/_authenticated/settings/plugins/$pluginId_/projects/$projectId'
+    | '/_authenticated/projects/$id/alerts/$ruleId/'
     | '/_authenticated/projects/$id/issues/$issueId/'
+    | '/_authenticated/projects/$id/alerts/monitors/$monitorId/edit'
+    | '/_authenticated/projects/$id/crons/m/$slug/edit'
     | '/_authenticated/projects/$id/issues/$issueId/events/$eventId'
-    | '/_authenticated/projects/$id/issues/$issueId/events/empty';
+    | '/_authenticated/projects/$id/issues/$issueId/events/empty'
+    | '/_authenticated/projects/$id/uptime/m/$monitorId/edit'
+    | '/_authenticated/projects/$id/crons/m/$slug/'
+    | '/_authenticated/projects/$id/uptime/m/$monitorId/';
   fileRoutesById: FileRoutesById;
 }
 export interface RootRouteChildren {
@@ -522,6 +1054,7 @@ export interface RootRouteChildren {
   LinkAccountRoute: typeof LinkAccountRoute;
   LoginRoute: typeof LoginRoute;
   InviteTokenRoute: typeof InviteTokenRoute;
+  OauthAuthorizeRoute: typeof OauthAuthorizeRoute;
 }
 
 declare module '@tanstack/react-router' {
@@ -567,6 +1100,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/invite/$token';
       preLoaderRoute: typeof InviteTokenRouteImport;
       parentRoute: typeof rootRouteImport;
+    };
+    '/oauth/authorize': {
+      id: '/oauth/authorize';
+      path: '/oauth/authorize';
+      fullPath: '/oauth/authorize';
+      preLoaderRoute: typeof OauthAuthorizeRouteImport;
+      parentRoute: typeof rootRouteImport;
+    };
+    '/_authenticated/issues/': {
+      id: '/_authenticated/issues/';
+      path: '/issues';
+      fullPath: '/issues/';
+      preLoaderRoute: typeof AuthenticatedIssuesIndexRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
     };
     '/_authenticated/projects/': {
       id: '/_authenticated/projects/';
@@ -617,11 +1164,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSettingsAppearanceRouteImport;
       parentRoute: typeof AuthenticatedSettingsRoute;
     };
-    '/_authenticated/settings/integrations': {
-      id: '/_authenticated/settings/integrations';
-      path: '/integrations';
-      fullPath: '/settings/integrations';
-      preLoaderRoute: typeof AuthenticatedSettingsIntegrationsRouteImport;
+    '/_authenticated/settings/instance': {
+      id: '/_authenticated/settings/instance';
+      path: '/instance';
+      fullPath: '/settings/instance';
+      preLoaderRoute: typeof AuthenticatedSettingsInstanceRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/mcp': {
+      id: '/_authenticated/settings/mcp';
+      path: '/mcp';
+      fullPath: '/settings/mcp';
+      preLoaderRoute: typeof AuthenticatedSettingsMcpRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/preferences': {
+      id: '/_authenticated/settings/preferences';
+      path: '/preferences';
+      fullPath: '/settings/preferences';
+      preLoaderRoute: typeof AuthenticatedSettingsPreferencesRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/profile': {
+      id: '/_authenticated/settings/profile';
+      path: '/profile';
+      fullPath: '/settings/profile';
+      preLoaderRoute: typeof AuthenticatedSettingsProfileRouteImport;
       parentRoute: typeof AuthenticatedSettingsRoute;
     };
     '/_authenticated/settings/storage': {
@@ -631,19 +1199,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSettingsStorageRouteImport;
       parentRoute: typeof AuthenticatedSettingsRoute;
     };
-    '/_authenticated/settings/team': {
-      id: '/_authenticated/settings/team';
-      path: '/team';
-      fullPath: '/settings/team';
-      preLoaderRoute: typeof AuthenticatedSettingsTeamRouteImport;
-      parentRoute: typeof AuthenticatedSettingsRoute;
-    };
     '/_authenticated/settings/tokens': {
       id: '/_authenticated/settings/tokens';
       path: '/tokens';
       fullPath: '/settings/tokens';
       preLoaderRoute: typeof AuthenticatedSettingsTokensRouteImport;
       parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/plugins/$plugin/$': {
+      id: '/_authenticated/plugins/$plugin/$';
+      path: '/plugins/$plugin/$';
+      fullPath: '/plugins/$plugin/$';
+      preLoaderRoute: typeof AuthenticatedPluginsPluginSplatRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
     };
     '/_authenticated/projects/$id/': {
       id: '/_authenticated/projects/$id/';
@@ -659,13 +1227,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedProjectsIdLogsRouteImport;
       parentRoute: typeof AuthenticatedProjectsIdRoute;
     };
-    '/_authenticated/projects/$id/monitors': {
-      id: '/_authenticated/projects/$id/monitors';
-      path: '/monitors';
-      fullPath: '/projects/$id/monitors';
-      preLoaderRoute: typeof AuthenticatedProjectsIdMonitorsRouteImport;
-      parentRoute: typeof AuthenticatedProjectsIdRoute;
-    };
     '/_authenticated/projects/$id/settings': {
       id: '/_authenticated/projects/$id/settings';
       path: '/settings';
@@ -673,12 +1234,75 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedProjectsIdSettingsRouteImport;
       parentRoute: typeof AuthenticatedProjectsIdRoute;
     };
-    '/_authenticated/projects/$id/uptime-monitors': {
-      id: '/_authenticated/projects/$id/uptime-monitors';
-      path: '/uptime-monitors';
-      fullPath: '/projects/$id/uptime-monitors';
-      preLoaderRoute: typeof AuthenticatedProjectsIdUptimeMonitorsRouteImport;
-      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    '/_authenticated/settings/integrations/': {
+      id: '/_authenticated/settings/integrations/';
+      path: '/integrations';
+      fullPath: '/settings/integrations/';
+      preLoaderRoute: typeof AuthenticatedSettingsIntegrationsIndexRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/integrations/$provider': {
+      id: '/_authenticated/settings/integrations/$provider';
+      path: '/integrations/$provider';
+      fullPath: '/settings/integrations/$provider';
+      preLoaderRoute: typeof AuthenticatedSettingsIntegrationsProviderRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/integrations/github': {
+      id: '/_authenticated/settings/integrations/github';
+      path: '/integrations/github';
+      fullPath: '/settings/integrations/github';
+      preLoaderRoute: typeof AuthenticatedSettingsIntegrationsGithubRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/integrations/gitlab': {
+      id: '/_authenticated/settings/integrations/gitlab';
+      path: '/integrations/gitlab';
+      fullPath: '/settings/integrations/gitlab';
+      preLoaderRoute: typeof AuthenticatedSettingsIntegrationsGitlabRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/plugins/': {
+      id: '/_authenticated/settings/plugins/';
+      path: '/plugins';
+      fullPath: '/settings/plugins/';
+      preLoaderRoute: typeof AuthenticatedSettingsPluginsIndexRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/plugins/$pluginId': {
+      id: '/_authenticated/settings/plugins/$pluginId';
+      path: '/plugins/$pluginId';
+      fullPath: '/settings/plugins/$pluginId';
+      preLoaderRoute: typeof AuthenticatedSettingsPluginsPluginIdRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/roles/': {
+      id: '/_authenticated/settings/roles/';
+      path: '/roles';
+      fullPath: '/settings/roles/';
+      preLoaderRoute: typeof AuthenticatedSettingsRolesIndexRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/roles/$roleId': {
+      id: '/_authenticated/settings/roles/$roleId';
+      path: '/roles/$roleId';
+      fullPath: '/settings/roles/$roleId';
+      preLoaderRoute: typeof AuthenticatedSettingsRolesRoleIdRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/team/': {
+      id: '/_authenticated/settings/team/';
+      path: '/team';
+      fullPath: '/settings/team/';
+      preLoaderRoute: typeof AuthenticatedSettingsTeamIndexRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/settings/team/$userId': {
+      id: '/_authenticated/settings/team/$userId';
+      path: '/team/$userId';
+      fullPath: '/settings/team/$userId';
+      preLoaderRoute: typeof AuthenticatedSettingsTeamUserIdRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
     };
     '/_authenticated/projects/$id/agents/': {
       id: '/_authenticated/projects/$id/agents/';
@@ -694,11 +1318,60 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedProjectsIdAgentsTraceIdRouteImport;
       parentRoute: typeof AuthenticatedProjectsIdRoute;
     };
+    '/_authenticated/projects/$id/alerts/': {
+      id: '/_authenticated/projects/$id/alerts/';
+      path: '/alerts';
+      fullPath: '/projects/$id/alerts/';
+      preLoaderRoute: typeof AuthenticatedProjectsIdAlertsIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/alerts/new': {
+      id: '/_authenticated/projects/$id/alerts/new';
+      path: '/alerts/new';
+      fullPath: '/projects/$id/alerts/new';
+      preLoaderRoute: typeof AuthenticatedProjectsIdAlertsNewRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/crons/': {
+      id: '/_authenticated/projects/$id/crons/';
+      path: '/crons';
+      fullPath: '/projects/$id/crons/';
+      preLoaderRoute: typeof AuthenticatedProjectsIdCronsIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/crons/new': {
+      id: '/_authenticated/projects/$id/crons/new';
+      path: '/crons/new';
+      fullPath: '/projects/$id/crons/new';
+      preLoaderRoute: typeof AuthenticatedProjectsIdCronsNewRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/feedback/': {
+      id: '/_authenticated/projects/$id/feedback/';
+      path: '/feedback';
+      fullPath: '/projects/$id/feedback/';
+      preLoaderRoute: typeof AuthenticatedProjectsIdFeedbackIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
     '/_authenticated/projects/$id/issues/': {
       id: '/_authenticated/projects/$id/issues/';
       path: '/issues';
       fullPath: '/projects/$id/issues/';
       preLoaderRoute: typeof AuthenticatedProjectsIdIssuesIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/metrics/': {
+      id: '/_authenticated/projects/$id/metrics/';
+      path: '/metrics';
+      fullPath: '/projects/$id/metrics/';
+      preLoaderRoute: typeof AuthenticatedProjectsIdMetricsIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/metrics/summary': {
+      id: '/_authenticated/projects/$id/metrics/summary';
+      path: '/metrics/summary';
+      fullPath: '/projects/$id/metrics/summary';
+      preLoaderRoute: typeof AuthenticatedProjectsIdMetricsSummaryRouteImport;
       parentRoute: typeof AuthenticatedProjectsIdRoute;
     };
     '/_authenticated/projects/$id/performance/': {
@@ -736,6 +1409,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedProjectsIdReleasesReleaseRouteImport;
       parentRoute: typeof AuthenticatedProjectsIdRoute;
     };
+    '/_authenticated/projects/$id/replays/': {
+      id: '/_authenticated/projects/$id/replays/';
+      path: '/replays';
+      fullPath: '/projects/$id/replays/';
+      preLoaderRoute: typeof AuthenticatedProjectsIdReplaysIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/replays/$replayId': {
+      id: '/_authenticated/projects/$id/replays/$replayId';
+      path: '/replays/$replayId';
+      fullPath: '/projects/$id/replays/$replayId';
+      preLoaderRoute: typeof AuthenticatedProjectsIdReplaysReplayIdRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
     '/_authenticated/projects/$id/settings/': {
       id: '/_authenticated/projects/$id/settings/';
       path: '/';
@@ -750,18 +1437,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedProjectsIdSettingsAlertsRouteImport;
       parentRoute: typeof AuthenticatedProjectsIdSettingsRoute;
     };
-    '/_authenticated/projects/$id/settings/api-keys': {
-      id: '/_authenticated/projects/$id/settings/api-keys';
-      path: '/api-keys';
-      fullPath: '/projects/$id/settings/api-keys';
-      preLoaderRoute: typeof AuthenticatedProjectsIdSettingsApiKeysRouteImport;
-      parentRoute: typeof AuthenticatedProjectsIdSettingsRoute;
-    };
     '/_authenticated/projects/$id/settings/client-keys': {
       id: '/_authenticated/projects/$id/settings/client-keys';
       path: '/client-keys';
       fullPath: '/projects/$id/settings/client-keys';
       preLoaderRoute: typeof AuthenticatedProjectsIdSettingsClientKeysRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdSettingsRoute;
+    };
+    '/_authenticated/projects/$id/settings/data': {
+      id: '/_authenticated/projects/$id/settings/data';
+      path: '/data';
+      fullPath: '/projects/$id/settings/data';
+      preLoaderRoute: typeof AuthenticatedProjectsIdSettingsDataRouteImport;
       parentRoute: typeof AuthenticatedProjectsIdSettingsRoute;
     };
     '/_authenticated/projects/$id/settings/general': {
@@ -771,6 +1458,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedProjectsIdSettingsGeneralRouteImport;
       parentRoute: typeof AuthenticatedProjectsIdSettingsRoute;
     };
+    '/_authenticated/projects/$id/settings/github': {
+      id: '/_authenticated/projects/$id/settings/github';
+      path: '/github';
+      fullPath: '/projects/$id/settings/github';
+      preLoaderRoute: typeof AuthenticatedProjectsIdSettingsGithubRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdSettingsRoute;
+    };
     '/_authenticated/projects/$id/settings/members': {
       id: '/_authenticated/projects/$id/settings/members';
       path: '/members';
@@ -778,11 +1472,123 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedProjectsIdSettingsMembersRouteImport;
       parentRoute: typeof AuthenticatedProjectsIdSettingsRoute;
     };
+    '/_authenticated/projects/$id/settings/products': {
+      id: '/_authenticated/projects/$id/settings/products';
+      path: '/products';
+      fullPath: '/projects/$id/settings/products';
+      preLoaderRoute: typeof AuthenticatedProjectsIdSettingsProductsRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdSettingsRoute;
+    };
+    '/_authenticated/projects/$id/uptime/': {
+      id: '/_authenticated/projects/$id/uptime/';
+      path: '/uptime';
+      fullPath: '/projects/$id/uptime/';
+      preLoaderRoute: typeof AuthenticatedProjectsIdUptimeIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/uptime/new': {
+      id: '/_authenticated/projects/$id/uptime/new';
+      path: '/uptime/new';
+      fullPath: '/projects/$id/uptime/new';
+      preLoaderRoute: typeof AuthenticatedProjectsIdUptimeNewRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/web-vitals/': {
+      id: '/_authenticated/projects/$id/web-vitals/';
+      path: '/web-vitals';
+      fullPath: '/projects/$id/web-vitals/';
+      preLoaderRoute: typeof AuthenticatedProjectsIdWebVitalsIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/web-vitals/$vital': {
+      id: '/_authenticated/projects/$id/web-vitals/$vital';
+      path: '/web-vitals/$vital';
+      fullPath: '/projects/$id/web-vitals/$vital';
+      preLoaderRoute: typeof AuthenticatedProjectsIdWebVitalsVitalRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/web-vitals/summary': {
+      id: '/_authenticated/projects/$id/web-vitals/summary';
+      path: '/web-vitals/summary';
+      fullPath: '/projects/$id/web-vitals/summary';
+      preLoaderRoute: typeof AuthenticatedProjectsIdWebVitalsSummaryRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/agents/conversations/$conversationId': {
+      id: '/_authenticated/projects/$id/agents/conversations/$conversationId';
+      path: '/agents/conversations/$conversationId';
+      fullPath: '/projects/$id/agents/conversations/$conversationId';
+      preLoaderRoute: typeof AuthenticatedProjectsIdAgentsConversationsConversationIdRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/alerts/$ruleId/': {
+      id: '/_authenticated/projects/$id/alerts/$ruleId/';
+      path: '/alerts/$ruleId';
+      fullPath: '/projects/$id/alerts/$ruleId/';
+      preLoaderRoute: typeof AuthenticatedProjectsIdAlertsRuleIdIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/alerts/$ruleId/edit': {
+      id: '/_authenticated/projects/$id/alerts/$ruleId/edit';
+      path: '/alerts/$ruleId/edit';
+      fullPath: '/projects/$id/alerts/$ruleId/edit';
+      preLoaderRoute: typeof AuthenticatedProjectsIdAlertsRuleIdEditRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/events/sentry/$eventId': {
+      id: '/_authenticated/projects/$id/events/sentry/$eventId';
+      path: '/events/sentry/$eventId';
+      fullPath: '/projects/$id/events/sentry/$eventId';
+      preLoaderRoute: typeof AuthenticatedProjectsIdEventsSentryEventIdRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
     '/_authenticated/projects/$id/issues/$issueId/': {
       id: '/_authenticated/projects/$id/issues/$issueId/';
       path: '/issues/$issueId';
       fullPath: '/projects/$id/issues/$issueId/';
       preLoaderRoute: typeof AuthenticatedProjectsIdIssuesIssueIdIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/performance/queries/$group': {
+      id: '/_authenticated/projects/$id/performance/queries/$group';
+      path: '/performance/queries/$group';
+      fullPath: '/projects/$id/performance/queries/$group';
+      preLoaderRoute: typeof AuthenticatedProjectsIdPerformanceQueriesGroupRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/plugins/$plugin/$': {
+      id: '/_authenticated/projects/$id/plugins/$plugin/$';
+      path: '/plugins/$plugin/$';
+      fullPath: '/projects/$id/plugins/$plugin/$';
+      preLoaderRoute: typeof AuthenticatedProjectsIdPluginsPluginSplatRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/settings/plugins/$pluginId_/projects/$projectId': {
+      id: '/_authenticated/settings/plugins/$pluginId_/projects/$projectId';
+      path: '/plugins/$pluginId/projects/$projectId';
+      fullPath: '/settings/plugins/$pluginId/projects/$projectId';
+      preLoaderRoute: typeof AuthenticatedSettingsPluginsPluginIdProjectsProjectIdRouteImport;
+      parentRoute: typeof AuthenticatedSettingsRoute;
+    };
+    '/_authenticated/projects/$id/alerts/monitors/$monitorId/edit': {
+      id: '/_authenticated/projects/$id/alerts/monitors/$monitorId/edit';
+      path: '/alerts/monitors/$monitorId/edit';
+      fullPath: '/projects/$id/alerts/monitors/$monitorId/edit';
+      preLoaderRoute: typeof AuthenticatedProjectsIdAlertsMonitorsMonitorIdEditRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/crons/m/$slug/': {
+      id: '/_authenticated/projects/$id/crons/m/$slug/';
+      path: '/crons/m/$slug';
+      fullPath: '/projects/$id/crons/m/$slug/';
+      preLoaderRoute: typeof AuthenticatedProjectsIdCronsMSlugIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/crons/m/$slug/edit': {
+      id: '/_authenticated/projects/$id/crons/m/$slug/edit';
+      path: '/crons/m/$slug/edit';
+      fullPath: '/projects/$id/crons/m/$slug/edit';
+      preLoaderRoute: typeof AuthenticatedProjectsIdCronsMSlugEditRouteImport;
       parentRoute: typeof AuthenticatedProjectsIdRoute;
     };
     '/_authenticated/projects/$id/issues/$issueId/events/$eventId': {
@@ -799,6 +1605,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedProjectsIdIssuesIssueIdEventsEmptyRouteImport;
       parentRoute: typeof AuthenticatedProjectsIdRoute;
     };
+    '/_authenticated/projects/$id/uptime/m/$monitorId/': {
+      id: '/_authenticated/projects/$id/uptime/m/$monitorId/';
+      path: '/uptime/m/$monitorId';
+      fullPath: '/projects/$id/uptime/m/$monitorId/';
+      preLoaderRoute: typeof AuthenticatedProjectsIdUptimeMMonitorIdIndexRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
+    '/_authenticated/projects/$id/uptime/m/$monitorId/edit': {
+      id: '/_authenticated/projects/$id/uptime/m/$monitorId/edit';
+      path: '/uptime/m/$monitorId/edit';
+      fullPath: '/projects/$id/uptime/m/$monitorId/edit';
+      preLoaderRoute: typeof AuthenticatedProjectsIdUptimeMMonitorIdEditRouteImport;
+      parentRoute: typeof AuthenticatedProjectsIdRoute;
+    };
   }
 }
 
@@ -806,23 +1626,55 @@ interface AuthenticatedSettingsRouteChildren {
   AuthenticatedSettingsAboutRoute: typeof AuthenticatedSettingsAboutRoute;
   AuthenticatedSettingsAccountRoute: typeof AuthenticatedSettingsAccountRoute;
   AuthenticatedSettingsAppearanceRoute: typeof AuthenticatedSettingsAppearanceRoute;
-  AuthenticatedSettingsIntegrationsRoute: typeof AuthenticatedSettingsIntegrationsRoute;
+  AuthenticatedSettingsInstanceRoute: typeof AuthenticatedSettingsInstanceRoute;
+  AuthenticatedSettingsMcpRoute: typeof AuthenticatedSettingsMcpRoute;
+  AuthenticatedSettingsPreferencesRoute: typeof AuthenticatedSettingsPreferencesRoute;
+  AuthenticatedSettingsProfileRoute: typeof AuthenticatedSettingsProfileRoute;
   AuthenticatedSettingsStorageRoute: typeof AuthenticatedSettingsStorageRoute;
-  AuthenticatedSettingsTeamRoute: typeof AuthenticatedSettingsTeamRoute;
   AuthenticatedSettingsTokensRoute: typeof AuthenticatedSettingsTokensRoute;
   AuthenticatedSettingsIndexRoute: typeof AuthenticatedSettingsIndexRoute;
+  AuthenticatedSettingsIntegrationsProviderRoute: typeof AuthenticatedSettingsIntegrationsProviderRoute;
+  AuthenticatedSettingsIntegrationsGithubRoute: typeof AuthenticatedSettingsIntegrationsGithubRoute;
+  AuthenticatedSettingsIntegrationsGitlabRoute: typeof AuthenticatedSettingsIntegrationsGitlabRoute;
+  AuthenticatedSettingsPluginsPluginIdRoute: typeof AuthenticatedSettingsPluginsPluginIdRoute;
+  AuthenticatedSettingsRolesRoleIdRoute: typeof AuthenticatedSettingsRolesRoleIdRoute;
+  AuthenticatedSettingsTeamUserIdRoute: typeof AuthenticatedSettingsTeamUserIdRoute;
+  AuthenticatedSettingsIntegrationsIndexRoute: typeof AuthenticatedSettingsIntegrationsIndexRoute;
+  AuthenticatedSettingsPluginsIndexRoute: typeof AuthenticatedSettingsPluginsIndexRoute;
+  AuthenticatedSettingsRolesIndexRoute: typeof AuthenticatedSettingsRolesIndexRoute;
+  AuthenticatedSettingsTeamIndexRoute: typeof AuthenticatedSettingsTeamIndexRoute;
+  AuthenticatedSettingsPluginsPluginIdProjectsProjectIdRoute: typeof AuthenticatedSettingsPluginsPluginIdProjectsProjectIdRoute;
 }
 
 const AuthenticatedSettingsRouteChildren: AuthenticatedSettingsRouteChildren = {
   AuthenticatedSettingsAboutRoute: AuthenticatedSettingsAboutRoute,
   AuthenticatedSettingsAccountRoute: AuthenticatedSettingsAccountRoute,
   AuthenticatedSettingsAppearanceRoute: AuthenticatedSettingsAppearanceRoute,
-  AuthenticatedSettingsIntegrationsRoute:
-    AuthenticatedSettingsIntegrationsRoute,
+  AuthenticatedSettingsInstanceRoute: AuthenticatedSettingsInstanceRoute,
+  AuthenticatedSettingsMcpRoute: AuthenticatedSettingsMcpRoute,
+  AuthenticatedSettingsPreferencesRoute: AuthenticatedSettingsPreferencesRoute,
+  AuthenticatedSettingsProfileRoute: AuthenticatedSettingsProfileRoute,
   AuthenticatedSettingsStorageRoute: AuthenticatedSettingsStorageRoute,
-  AuthenticatedSettingsTeamRoute: AuthenticatedSettingsTeamRoute,
   AuthenticatedSettingsTokensRoute: AuthenticatedSettingsTokensRoute,
   AuthenticatedSettingsIndexRoute: AuthenticatedSettingsIndexRoute,
+  AuthenticatedSettingsIntegrationsProviderRoute:
+    AuthenticatedSettingsIntegrationsProviderRoute,
+  AuthenticatedSettingsIntegrationsGithubRoute:
+    AuthenticatedSettingsIntegrationsGithubRoute,
+  AuthenticatedSettingsIntegrationsGitlabRoute:
+    AuthenticatedSettingsIntegrationsGitlabRoute,
+  AuthenticatedSettingsPluginsPluginIdRoute:
+    AuthenticatedSettingsPluginsPluginIdRoute,
+  AuthenticatedSettingsRolesRoleIdRoute: AuthenticatedSettingsRolesRoleIdRoute,
+  AuthenticatedSettingsTeamUserIdRoute: AuthenticatedSettingsTeamUserIdRoute,
+  AuthenticatedSettingsIntegrationsIndexRoute:
+    AuthenticatedSettingsIntegrationsIndexRoute,
+  AuthenticatedSettingsPluginsIndexRoute:
+    AuthenticatedSettingsPluginsIndexRoute,
+  AuthenticatedSettingsRolesIndexRoute: AuthenticatedSettingsRolesIndexRoute,
+  AuthenticatedSettingsTeamIndexRoute: AuthenticatedSettingsTeamIndexRoute,
+  AuthenticatedSettingsPluginsPluginIdProjectsProjectIdRoute:
+    AuthenticatedSettingsPluginsPluginIdProjectsProjectIdRoute,
 };
 
 const AuthenticatedSettingsRouteWithChildren =
@@ -832,10 +1684,12 @@ const AuthenticatedSettingsRouteWithChildren =
 
 interface AuthenticatedProjectsIdSettingsRouteChildren {
   AuthenticatedProjectsIdSettingsAlertsRoute: typeof AuthenticatedProjectsIdSettingsAlertsRoute;
-  AuthenticatedProjectsIdSettingsApiKeysRoute: typeof AuthenticatedProjectsIdSettingsApiKeysRoute;
   AuthenticatedProjectsIdSettingsClientKeysRoute: typeof AuthenticatedProjectsIdSettingsClientKeysRoute;
+  AuthenticatedProjectsIdSettingsDataRoute: typeof AuthenticatedProjectsIdSettingsDataRoute;
   AuthenticatedProjectsIdSettingsGeneralRoute: typeof AuthenticatedProjectsIdSettingsGeneralRoute;
+  AuthenticatedProjectsIdSettingsGithubRoute: typeof AuthenticatedProjectsIdSettingsGithubRoute;
   AuthenticatedProjectsIdSettingsMembersRoute: typeof AuthenticatedProjectsIdSettingsMembersRoute;
+  AuthenticatedProjectsIdSettingsProductsRoute: typeof AuthenticatedProjectsIdSettingsProductsRoute;
   AuthenticatedProjectsIdSettingsIndexRoute: typeof AuthenticatedProjectsIdSettingsIndexRoute;
 }
 
@@ -843,14 +1697,18 @@ const AuthenticatedProjectsIdSettingsRouteChildren: AuthenticatedProjectsIdSetti
   {
     AuthenticatedProjectsIdSettingsAlertsRoute:
       AuthenticatedProjectsIdSettingsAlertsRoute,
-    AuthenticatedProjectsIdSettingsApiKeysRoute:
-      AuthenticatedProjectsIdSettingsApiKeysRoute,
     AuthenticatedProjectsIdSettingsClientKeysRoute:
       AuthenticatedProjectsIdSettingsClientKeysRoute,
+    AuthenticatedProjectsIdSettingsDataRoute:
+      AuthenticatedProjectsIdSettingsDataRoute,
     AuthenticatedProjectsIdSettingsGeneralRoute:
       AuthenticatedProjectsIdSettingsGeneralRoute,
+    AuthenticatedProjectsIdSettingsGithubRoute:
+      AuthenticatedProjectsIdSettingsGithubRoute,
     AuthenticatedProjectsIdSettingsMembersRoute:
       AuthenticatedProjectsIdSettingsMembersRoute,
+    AuthenticatedProjectsIdSettingsProductsRoute:
+      AuthenticatedProjectsIdSettingsProductsRoute,
     AuthenticatedProjectsIdSettingsIndexRoute:
       AuthenticatedProjectsIdSettingsIndexRoute,
   };
@@ -862,54 +1720,123 @@ const AuthenticatedProjectsIdSettingsRouteWithChildren =
 
 interface AuthenticatedProjectsIdRouteChildren {
   AuthenticatedProjectsIdLogsRoute: typeof AuthenticatedProjectsIdLogsRoute;
-  AuthenticatedProjectsIdMonitorsRoute: typeof AuthenticatedProjectsIdMonitorsRoute;
   AuthenticatedProjectsIdSettingsRoute: typeof AuthenticatedProjectsIdSettingsRouteWithChildren;
-  AuthenticatedProjectsIdUptimeMonitorsRoute: typeof AuthenticatedProjectsIdUptimeMonitorsRoute;
   AuthenticatedProjectsIdIndexRoute: typeof AuthenticatedProjectsIdIndexRoute;
   AuthenticatedProjectsIdAgentsTraceIdRoute: typeof AuthenticatedProjectsIdAgentsTraceIdRoute;
+  AuthenticatedProjectsIdAlertsNewRoute: typeof AuthenticatedProjectsIdAlertsNewRoute;
+  AuthenticatedProjectsIdCronsNewRoute: typeof AuthenticatedProjectsIdCronsNewRoute;
+  AuthenticatedProjectsIdMetricsSummaryRoute: typeof AuthenticatedProjectsIdMetricsSummaryRoute;
   AuthenticatedProjectsIdPerformanceTxnIdRoute: typeof AuthenticatedProjectsIdPerformanceTxnIdRoute;
   AuthenticatedProjectsIdPerformanceSummaryRoute: typeof AuthenticatedProjectsIdPerformanceSummaryRoute;
   AuthenticatedProjectsIdReleasesReleaseRoute: typeof AuthenticatedProjectsIdReleasesReleaseRoute;
+  AuthenticatedProjectsIdReplaysReplayIdRoute: typeof AuthenticatedProjectsIdReplaysReplayIdRoute;
+  AuthenticatedProjectsIdUptimeNewRoute: typeof AuthenticatedProjectsIdUptimeNewRoute;
+  AuthenticatedProjectsIdWebVitalsVitalRoute: typeof AuthenticatedProjectsIdWebVitalsVitalRoute;
+  AuthenticatedProjectsIdWebVitalsSummaryRoute: typeof AuthenticatedProjectsIdWebVitalsSummaryRoute;
   AuthenticatedProjectsIdAgentsIndexRoute: typeof AuthenticatedProjectsIdAgentsIndexRoute;
+  AuthenticatedProjectsIdAlertsIndexRoute: typeof AuthenticatedProjectsIdAlertsIndexRoute;
+  AuthenticatedProjectsIdCronsIndexRoute: typeof AuthenticatedProjectsIdCronsIndexRoute;
+  AuthenticatedProjectsIdFeedbackIndexRoute: typeof AuthenticatedProjectsIdFeedbackIndexRoute;
   AuthenticatedProjectsIdIssuesIndexRoute: typeof AuthenticatedProjectsIdIssuesIndexRoute;
+  AuthenticatedProjectsIdMetricsIndexRoute: typeof AuthenticatedProjectsIdMetricsIndexRoute;
   AuthenticatedProjectsIdPerformanceIndexRoute: typeof AuthenticatedProjectsIdPerformanceIndexRoute;
   AuthenticatedProjectsIdReleasesIndexRoute: typeof AuthenticatedProjectsIdReleasesIndexRoute;
+  AuthenticatedProjectsIdReplaysIndexRoute: typeof AuthenticatedProjectsIdReplaysIndexRoute;
+  AuthenticatedProjectsIdUptimeIndexRoute: typeof AuthenticatedProjectsIdUptimeIndexRoute;
+  AuthenticatedProjectsIdWebVitalsIndexRoute: typeof AuthenticatedProjectsIdWebVitalsIndexRoute;
+  AuthenticatedProjectsIdAgentsConversationsConversationIdRoute: typeof AuthenticatedProjectsIdAgentsConversationsConversationIdRoute;
+  AuthenticatedProjectsIdAlertsRuleIdEditRoute: typeof AuthenticatedProjectsIdAlertsRuleIdEditRoute;
+  AuthenticatedProjectsIdEventsSentryEventIdRoute: typeof AuthenticatedProjectsIdEventsSentryEventIdRoute;
+  AuthenticatedProjectsIdPerformanceQueriesGroupRoute: typeof AuthenticatedProjectsIdPerformanceQueriesGroupRoute;
+  AuthenticatedProjectsIdPluginsPluginSplatRoute: typeof AuthenticatedProjectsIdPluginsPluginSplatRoute;
+  AuthenticatedProjectsIdAlertsRuleIdIndexRoute: typeof AuthenticatedProjectsIdAlertsRuleIdIndexRoute;
   AuthenticatedProjectsIdIssuesIssueIdIndexRoute: typeof AuthenticatedProjectsIdIssuesIssueIdIndexRoute;
+  AuthenticatedProjectsIdAlertsMonitorsMonitorIdEditRoute: typeof AuthenticatedProjectsIdAlertsMonitorsMonitorIdEditRoute;
+  AuthenticatedProjectsIdCronsMSlugEditRoute: typeof AuthenticatedProjectsIdCronsMSlugEditRoute;
   AuthenticatedProjectsIdIssuesIssueIdEventsEventIdRoute: typeof AuthenticatedProjectsIdIssuesIssueIdEventsEventIdRoute;
   AuthenticatedProjectsIdIssuesIssueIdEventsEmptyRoute: typeof AuthenticatedProjectsIdIssuesIssueIdEventsEmptyRoute;
+  AuthenticatedProjectsIdUptimeMMonitorIdEditRoute: typeof AuthenticatedProjectsIdUptimeMMonitorIdEditRoute;
+  AuthenticatedProjectsIdCronsMSlugIndexRoute: typeof AuthenticatedProjectsIdCronsMSlugIndexRoute;
+  AuthenticatedProjectsIdUptimeMMonitorIdIndexRoute: typeof AuthenticatedProjectsIdUptimeMMonitorIdIndexRoute;
 }
 
 const AuthenticatedProjectsIdRouteChildren: AuthenticatedProjectsIdRouteChildren =
   {
     AuthenticatedProjectsIdLogsRoute: AuthenticatedProjectsIdLogsRoute,
-    AuthenticatedProjectsIdMonitorsRoute: AuthenticatedProjectsIdMonitorsRoute,
     AuthenticatedProjectsIdSettingsRoute:
       AuthenticatedProjectsIdSettingsRouteWithChildren,
-    AuthenticatedProjectsIdUptimeMonitorsRoute:
-      AuthenticatedProjectsIdUptimeMonitorsRoute,
     AuthenticatedProjectsIdIndexRoute: AuthenticatedProjectsIdIndexRoute,
     AuthenticatedProjectsIdAgentsTraceIdRoute:
       AuthenticatedProjectsIdAgentsTraceIdRoute,
+    AuthenticatedProjectsIdAlertsNewRoute:
+      AuthenticatedProjectsIdAlertsNewRoute,
+    AuthenticatedProjectsIdCronsNewRoute: AuthenticatedProjectsIdCronsNewRoute,
+    AuthenticatedProjectsIdMetricsSummaryRoute:
+      AuthenticatedProjectsIdMetricsSummaryRoute,
     AuthenticatedProjectsIdPerformanceTxnIdRoute:
       AuthenticatedProjectsIdPerformanceTxnIdRoute,
     AuthenticatedProjectsIdPerformanceSummaryRoute:
       AuthenticatedProjectsIdPerformanceSummaryRoute,
     AuthenticatedProjectsIdReleasesReleaseRoute:
       AuthenticatedProjectsIdReleasesReleaseRoute,
+    AuthenticatedProjectsIdReplaysReplayIdRoute:
+      AuthenticatedProjectsIdReplaysReplayIdRoute,
+    AuthenticatedProjectsIdUptimeNewRoute:
+      AuthenticatedProjectsIdUptimeNewRoute,
+    AuthenticatedProjectsIdWebVitalsVitalRoute:
+      AuthenticatedProjectsIdWebVitalsVitalRoute,
+    AuthenticatedProjectsIdWebVitalsSummaryRoute:
+      AuthenticatedProjectsIdWebVitalsSummaryRoute,
     AuthenticatedProjectsIdAgentsIndexRoute:
       AuthenticatedProjectsIdAgentsIndexRoute,
+    AuthenticatedProjectsIdAlertsIndexRoute:
+      AuthenticatedProjectsIdAlertsIndexRoute,
+    AuthenticatedProjectsIdCronsIndexRoute:
+      AuthenticatedProjectsIdCronsIndexRoute,
+    AuthenticatedProjectsIdFeedbackIndexRoute:
+      AuthenticatedProjectsIdFeedbackIndexRoute,
     AuthenticatedProjectsIdIssuesIndexRoute:
       AuthenticatedProjectsIdIssuesIndexRoute,
+    AuthenticatedProjectsIdMetricsIndexRoute:
+      AuthenticatedProjectsIdMetricsIndexRoute,
     AuthenticatedProjectsIdPerformanceIndexRoute:
       AuthenticatedProjectsIdPerformanceIndexRoute,
     AuthenticatedProjectsIdReleasesIndexRoute:
       AuthenticatedProjectsIdReleasesIndexRoute,
+    AuthenticatedProjectsIdReplaysIndexRoute:
+      AuthenticatedProjectsIdReplaysIndexRoute,
+    AuthenticatedProjectsIdUptimeIndexRoute:
+      AuthenticatedProjectsIdUptimeIndexRoute,
+    AuthenticatedProjectsIdWebVitalsIndexRoute:
+      AuthenticatedProjectsIdWebVitalsIndexRoute,
+    AuthenticatedProjectsIdAgentsConversationsConversationIdRoute:
+      AuthenticatedProjectsIdAgentsConversationsConversationIdRoute,
+    AuthenticatedProjectsIdAlertsRuleIdEditRoute:
+      AuthenticatedProjectsIdAlertsRuleIdEditRoute,
+    AuthenticatedProjectsIdEventsSentryEventIdRoute:
+      AuthenticatedProjectsIdEventsSentryEventIdRoute,
+    AuthenticatedProjectsIdPerformanceQueriesGroupRoute:
+      AuthenticatedProjectsIdPerformanceQueriesGroupRoute,
+    AuthenticatedProjectsIdPluginsPluginSplatRoute:
+      AuthenticatedProjectsIdPluginsPluginSplatRoute,
+    AuthenticatedProjectsIdAlertsRuleIdIndexRoute:
+      AuthenticatedProjectsIdAlertsRuleIdIndexRoute,
     AuthenticatedProjectsIdIssuesIssueIdIndexRoute:
       AuthenticatedProjectsIdIssuesIssueIdIndexRoute,
+    AuthenticatedProjectsIdAlertsMonitorsMonitorIdEditRoute:
+      AuthenticatedProjectsIdAlertsMonitorsMonitorIdEditRoute,
+    AuthenticatedProjectsIdCronsMSlugEditRoute:
+      AuthenticatedProjectsIdCronsMSlugEditRoute,
     AuthenticatedProjectsIdIssuesIssueIdEventsEventIdRoute:
       AuthenticatedProjectsIdIssuesIssueIdEventsEventIdRoute,
     AuthenticatedProjectsIdIssuesIssueIdEventsEmptyRoute:
       AuthenticatedProjectsIdIssuesIssueIdEventsEmptyRoute,
+    AuthenticatedProjectsIdUptimeMMonitorIdEditRoute:
+      AuthenticatedProjectsIdUptimeMMonitorIdEditRoute,
+    AuthenticatedProjectsIdCronsMSlugIndexRoute:
+      AuthenticatedProjectsIdCronsMSlugIndexRoute,
+    AuthenticatedProjectsIdUptimeMMonitorIdIndexRoute:
+      AuthenticatedProjectsIdUptimeMMonitorIdIndexRoute,
   };
 
 const AuthenticatedProjectsIdRouteWithChildren =
@@ -921,14 +1848,18 @@ interface AuthenticatedRouteChildren {
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRouteWithChildren;
   AuthenticatedProjectsIdRoute: typeof AuthenticatedProjectsIdRouteWithChildren;
   AuthenticatedProjectsNewRoute: typeof AuthenticatedProjectsNewRoute;
+  AuthenticatedIssuesIndexRoute: typeof AuthenticatedIssuesIndexRoute;
   AuthenticatedProjectsIndexRoute: typeof AuthenticatedProjectsIndexRoute;
+  AuthenticatedPluginsPluginSplatRoute: typeof AuthenticatedPluginsPluginSplatRoute;
 }
 
 const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedSettingsRoute: AuthenticatedSettingsRouteWithChildren,
   AuthenticatedProjectsIdRoute: AuthenticatedProjectsIdRouteWithChildren,
   AuthenticatedProjectsNewRoute: AuthenticatedProjectsNewRoute,
+  AuthenticatedIssuesIndexRoute: AuthenticatedIssuesIndexRoute,
   AuthenticatedProjectsIndexRoute: AuthenticatedProjectsIndexRoute,
+  AuthenticatedPluginsPluginSplatRoute: AuthenticatedPluginsPluginSplatRoute,
 };
 
 const AuthenticatedRouteWithChildren = AuthenticatedRoute._addFileChildren(
@@ -941,6 +1872,7 @@ const rootRouteChildren: RootRouteChildren = {
   LinkAccountRoute: LinkAccountRoute,
   LoginRoute: LoginRoute,
   InviteTokenRoute: InviteTokenRoute,
+  OauthAuthorizeRoute: OauthAuthorizeRoute,
 };
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

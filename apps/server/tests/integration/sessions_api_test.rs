@@ -10,14 +10,19 @@
 //!   - orders by total DESC
 
 use crate::common::TestDb;
+use crate::common::create_test_project;
+use crate::common::create_test_token;
 use chrono::Utc;
 use rustrak::db::DbPool;
+use rustrak::services::scope::Scope;
 use rustrak::services::session::SessionService;
 
 // ── seed helpers ─────────────────────────────────────────────────────────────
 
 /// Insert one row into session_counts.
-/// `hours_ago` controls how old the bucket timestamp is.
+/// `hours_ago` controls how old the bucket timestamp is. `errored` is
+/// Sentry's (non-fatal) errored; the row stores every errored session,
+/// crashed and abnormal included, as the aggregator writes it.
 #[allow(clippy::too_many_arguments)]
 async fn seed_count(
     pool: &DbPool,
@@ -43,7 +48,7 @@ async fn seed_count(
     .bind(env)
     .bind(hours_ago.to_string())
     .bind(total)
-    .bind(errored)
+    .bind(errored + crashed + abnormal)
     .bind(crashed)
     .bind(abnormal)
     .execute(pool)
@@ -63,7 +68,7 @@ async fn seed_count(
     .bind(env)
     .bind(hours_ago.to_string())
     .bind(total)
-    .bind(errored)
+    .bind(errored + crashed + abnormal)
     .bind(crashed)
     .bind(abnormal)
     .execute(pool)
@@ -117,27 +122,12 @@ async fn seed_user(
     .expect("seed_user failed");
 }
 
-/// Create a project and return its id.
-async fn create_project(pool: &DbPool, name: &str) -> i32 {
-    rustrak::services::ProjectService::create(
-        pool,
-        rustrak::models::CreateProject {
-            name: name.to_string(),
-            slug: None,
-            platform: None,
-        },
-    )
-    .await
-    .expect("create_project failed")
-    .id
-}
-
 // ── tests ─────────────────────────────────────────────────────────────────────
 
 #[actix_web::test]
 async fn test_release_health_empty_returns_empty() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Empty Project").await;
+    let project_id = create_test_project(&db.pool, "Empty Project").await.id;
 
     let (rows, _total) = SessionService::release_health(&db.pool, project_id, Some(24), 1, 100)
         .await
@@ -151,7 +141,7 @@ async fn test_release_health_sums_across_buckets() {
     // This is the primary regression test for the SUM(BIGINT)→NUMERIC issue.
     // Two buckets for the same release — totals must be summed, not returned as separate rows.
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Sum Project").await;
+    let project_id = create_test_project(&db.pool, "Sum Project").await.id;
 
     seed_count(&db.pool, project_id, "1.0.0", "production", 1, 100, 5, 3, 2).await;
     seed_count(
@@ -184,7 +174,7 @@ async fn test_release_health_sums_across_buckets() {
 #[actix_web::test]
 async fn test_release_health_healthy_is_total_minus_unhealthy() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Healthy Project").await;
+    let project_id = create_test_project(&db.pool, "Healthy Project").await.id;
 
     // total=100, errored=5, crashed=3, abnormal=2 → healthy=90
     seed_count(&db.pool, project_id, "2.0.0", "staging", 1, 100, 5, 3, 2).await;
@@ -203,7 +193,9 @@ async fn test_release_health_healthy_never_goes_negative() {
     // session twice. Sentry clamps healthy as max(0, init - errored_all);
     // crash_free_sessions_rate is left unclamped, as Sentry leaves it.
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Resent Crash Project").await;
+    let project_id = create_test_project(&db.pool, "Resent Crash Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "3.0.0", "production", 1, 1, 0, 2, 0).await;
 
@@ -219,7 +211,7 @@ async fn test_release_health_healthy_never_goes_negative() {
 #[actix_web::test]
 async fn test_release_health_excludes_buckets_outside_window() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Window Project").await;
+    let project_id = create_test_project(&db.pool, "Window Project").await.id;
 
     // 1h ago: inside 24h window
     seed_count(&db.pool, project_id, "3.0.0", "production", 1, 50, 0, 0, 0).await;
@@ -248,7 +240,7 @@ async fn test_release_health_excludes_buckets_outside_window() {
 #[actix_web::test]
 async fn test_release_health_no_period_returns_all_buckets() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "No Period Project").await;
+    let project_id = create_test_project(&db.pool, "No Period Project").await.id;
 
     // 1h ago
     seed_count(&db.pool, project_id, "4.0.0", "production", 1, 10, 0, 0, 0).await;
@@ -283,8 +275,8 @@ async fn test_release_health_no_period_returns_all_buckets() {
 #[actix_web::test]
 async fn test_release_health_excludes_other_projects() {
     let db = TestDb::new().await;
-    let project_a = create_project(&db.pool, "Project A").await;
-    let project_b = create_project(&db.pool, "Project B").await;
+    let project_a = create_test_project(&db.pool, "Project A").await.id;
+    let project_b = create_test_project(&db.pool, "Project B").await.id;
 
     seed_count(&db.pool, project_a, "1.0.0", "prod", 1, 10, 0, 0, 0).await;
     seed_count(&db.pool, project_b, "1.0.0", "prod", 1, 999, 0, 0, 0).await;
@@ -303,7 +295,7 @@ async fn test_release_health_excludes_other_projects() {
 #[actix_web::test]
 async fn test_release_health_orders_by_total_desc() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Order Project").await;
+    let project_id = create_test_project(&db.pool, "Order Project").await.id;
 
     seed_count(&db.pool, project_id, "small", "prod", 1, 10, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "large", "prod", 1, 500, 0, 0, 0).await;
@@ -322,7 +314,7 @@ async fn test_release_health_orders_by_total_desc() {
 #[actix_web::test]
 async fn test_release_health_paginates_and_reports_total() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Paginated Project").await;
+    let project_id = create_test_project(&db.pool, "Paginated Project").await.id;
 
     seed_count(&db.pool, project_id, "small", "prod", 1, 10, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "large", "prod", 1, 500, 0, 0, 0).await;
@@ -355,7 +347,7 @@ async fn test_release_health_paginates_and_reports_total() {
 #[actix_web::test]
 async fn test_release_health_pagination_breaks_ties_deterministically() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Tie Project").await;
+    let project_id = create_test_project(&db.pool, "Tie Project").await.id;
 
     // Identical totals: without a tiebreaker the DB is free to order these
     // differently per query, which would let offset pagination skip or repeat.
@@ -378,7 +370,9 @@ async fn test_release_health_pagination_breaks_ties_deterministically() {
 #[actix_web::test]
 async fn test_release_health_extreme_page_yields_empty_page() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Overflow Page Project").await;
+    let project_id = create_test_project(&db.pool, "Overflow Page Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 100, 0, 0, 0).await;
 
@@ -398,7 +392,9 @@ async fn test_release_health_extreme_page_yields_empty_page() {
 #[actix_web::test]
 async fn test_release_health_for_release_reports_scoped_total() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Scoped Total Project").await;
+    let project_id = create_test_project(&db.pool, "Scoped Total Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 100, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "1.0.0", "staging", 1, 40, 0, 0, 0).await;
@@ -417,7 +413,9 @@ async fn test_release_health_for_release_reports_scoped_total() {
 #[actix_web::test]
 async fn test_release_health_crash_free_sessions_rate() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "CFR Sessions Project").await;
+    let project_id = create_test_project(&db.pool, "CFR Sessions Project")
+        .await
+        .id;
 
     // 100 total, 10 crashed → crash_free_sessions_rate = 0.90
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 100, 0, 10, 0).await;
@@ -436,7 +434,9 @@ async fn test_release_health_crash_free_sessions_rate() {
 #[actix_web::test]
 async fn test_release_health_crash_free_sessions_rate_is_none_when_no_sessions() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Zero Sessions Project").await;
+    let project_id = create_test_project(&db.pool, "Zero Sessions Project")
+        .await
+        .id;
 
     // 0 total → rate must be None (CASE WHEN total > 0)
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 0, 0, 0, 0).await;
@@ -460,7 +460,7 @@ async fn test_release_health_crash_free_sessions_rate_is_none_when_no_sessions()
 #[actix_web::test]
 async fn test_release_health_crash_free_users_rate() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "CFR Users Project").await;
+    let project_id = create_test_project(&db.pool, "CFR Users Project").await.id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 10, 0, 2, 0).await;
 
@@ -487,7 +487,9 @@ async fn test_release_health_total_not_inflated_by_multiple_users() {
     // test_project_summary_total_not_inflated_by_multiple_users, but for the
     // per-release endpoint.
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Release Health No Inflation").await;
+    let project_id = create_test_project(&db.pool, "Release Health No Inflation")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 100, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "1.0.0", "prod", 2, 50, 0, 0, 0).await;
@@ -517,7 +519,9 @@ async fn test_release_health_total_not_inflated_by_multiple_users() {
 #[actix_web::test]
 async fn test_release_health_for_release_filters_server_side() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Scoped Release Project").await;
+    let project_id = create_test_project(&db.pool, "Scoped Release Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 100, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "1.0.0", "staging", 1, 40, 0, 0, 0).await;
@@ -534,12 +538,14 @@ async fn test_release_health_for_release_filters_server_side() {
         "only the requested release's rows, across environments"
     );
     assert!(rows.iter().all(|r| r.release == "1.0.0"));
-    assert!(rows
-        .iter()
-        .any(|r| r.environment == "prod" && r.total == 100));
-    assert!(rows
-        .iter()
-        .any(|r| r.environment == "staging" && r.total == 40));
+    assert!(
+        rows.iter()
+            .any(|r| r.environment == "prod" && r.total == 100)
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.environment == "staging" && r.total == 40)
+    );
 }
 
 // ── project_summary tests ───────────────────────────────────────────────────
@@ -547,9 +553,11 @@ async fn test_release_health_for_release_filters_server_side() {
 #[actix_web::test]
 async fn test_project_summary_empty_project_returns_zeros() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Empty Summary Project").await;
+    let project_id = create_test_project(&db.pool, "Empty Summary Project")
+        .await
+        .id;
 
-    let summary = SessionService::project_summary(&db.pool, project_id, Some(24))
+    let summary = SessionService::project_summary(&db.pool, project_id, Some(24), Scope::default())
         .await
         .expect("query failed");
 
@@ -565,12 +573,14 @@ async fn test_project_summary_empty_project_returns_zeros() {
 #[actix_web::test]
 async fn test_project_summary_aggregates_across_releases() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Summary Multi Release").await;
+    let project_id = create_test_project(&db.pool, "Summary Multi Release")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 100, 5, 10, 2).await;
     seed_count(&db.pool, project_id, "2.0.0", "prod", 1, 50, 1, 0, 0).await;
 
-    let summary = SessionService::project_summary(&db.pool, project_id, Some(24))
+    let summary = SessionService::project_summary(&db.pool, project_id, Some(24), Scope::default())
         .await
         .expect("query failed");
 
@@ -587,12 +597,14 @@ async fn test_project_summary_aggregates_across_releases() {
 #[actix_web::test]
 async fn test_project_summary_excludes_buckets_outside_window() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Summary Window Project").await;
+    let project_id = create_test_project(&db.pool, "Summary Window Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 50, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "1.0.0", "prod", 48, 9999, 0, 0, 0).await;
 
-    let summary = SessionService::project_summary(&db.pool, project_id, Some(24))
+    let summary = SessionService::project_summary(&db.pool, project_id, Some(24), Scope::default())
         .await
         .expect("query failed");
 
@@ -602,13 +614,15 @@ async fn test_project_summary_excludes_buckets_outside_window() {
 #[actix_web::test]
 async fn test_project_summary_crash_free_rates() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Summary CFR Project").await;
+    let project_id = create_test_project(&db.pool, "Summary CFR Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 100, 0, 10, 0).await;
     seed_user(&db.pool, project_id, "1.0.0", "prod", "user-1", false).await;
     seed_user(&db.pool, project_id, "1.0.0", "prod", "user-2", true).await;
 
-    let summary = SessionService::project_summary(&db.pool, project_id, Some(24))
+    let summary = SessionService::project_summary(&db.pool, project_id, Some(24), Scope::default())
         .await
         .expect("query failed");
 
@@ -636,7 +650,9 @@ async fn test_project_summary_total_not_inflated_by_multiple_users() {
     // session_counts row gets duplicated once per matching session_users row,
     // multiplying SUM(total) by the user count instead of leaving it correct.
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Summary No Inflation Project").await;
+    let project_id = create_test_project(&db.pool, "Summary No Inflation Project")
+        .await
+        .id;
 
     // 2 count buckets (total 100 + 50 = 150) and 5 distinct users for the same
     // release/environment. A many-to-many join would multiply total by 5.
@@ -654,7 +670,7 @@ async fn test_project_summary_total_not_inflated_by_multiple_users() {
         .await;
     }
 
-    let summary = SessionService::project_summary(&db.pool, project_id, Some(24))
+    let summary = SessionService::project_summary(&db.pool, project_id, Some(24), Scope::default())
         .await
         .expect("query failed");
 
@@ -667,12 +683,14 @@ async fn test_project_summary_total_not_inflated_by_multiple_users() {
 #[actix_web::test]
 async fn test_project_summary_active_releases_excludes_zero_total_releases() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Summary Active Releases").await;
+    let project_id = create_test_project(&db.pool, "Summary Active Releases")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 10, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "0.9.0-empty", "prod", 1, 0, 0, 0, 0).await;
 
-    let summary = SessionService::project_summary(&db.pool, project_id, Some(24))
+    let summary = SessionService::project_summary(&db.pool, project_id, Some(24), Scope::default())
         .await
         .expect("query failed");
 
@@ -685,13 +703,13 @@ async fn test_project_summary_active_releases_excludes_zero_total_releases() {
 #[actix_web::test]
 async fn test_project_summary_excludes_other_projects() {
     let db = TestDb::new().await;
-    let project_a = create_project(&db.pool, "Summary Project A").await;
-    let project_b = create_project(&db.pool, "Summary Project B").await;
+    let project_a = create_test_project(&db.pool, "Summary Project A").await.id;
+    let project_b = create_test_project(&db.pool, "Summary Project B").await.id;
 
     seed_count(&db.pool, project_a, "1.0.0", "prod", 1, 10, 0, 0, 0).await;
     seed_count(&db.pool, project_b, "1.0.0", "prod", 1, 999, 0, 0, 0).await;
 
-    let summary = SessionService::project_summary(&db.pool, project_a, Some(24))
+    let summary = SessionService::project_summary(&db.pool, project_a, Some(24), Scope::default())
         .await
         .expect("query failed");
 
@@ -707,11 +725,14 @@ async fn test_project_summary_excludes_other_projects() {
 #[actix_web::test]
 async fn test_session_timeseries_empty_project_returns_empty() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Empty Timeseries Project").await;
-
-    let points = SessionService::session_timeseries(&db.pool, project_id, Some(24), 1)
+    let project_id = create_test_project(&db.pool, "Empty Timeseries Project")
         .await
-        .expect("query failed");
+        .id;
+
+    let points =
+        SessionService::session_timeseries(&db.pool, project_id, Some(24), 1, Scope::default())
+            .await
+            .expect("query failed");
 
     assert!(points.is_empty());
 }
@@ -719,15 +740,18 @@ async fn test_session_timeseries_empty_project_returns_empty() {
 #[actix_web::test]
 async fn test_session_timeseries_aggregates_across_releases_in_same_bucket() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Timeseries Agg Project").await;
+    let project_id = create_test_project(&db.pool, "Timeseries Agg Project")
+        .await
+        .id;
 
     // Both 1h ago, same hourly bucket, different releases — must be summed together.
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 100, 5, 10, 2).await;
     seed_count(&db.pool, project_id, "2.0.0", "prod", 1, 50, 1, 0, 0).await;
 
-    let points = SessionService::session_timeseries(&db.pool, project_id, Some(24), 1)
-        .await
-        .expect("query failed");
+    let points =
+        SessionService::session_timeseries(&db.pool, project_id, Some(24), 1, Scope::default())
+            .await
+            .expect("query failed");
 
     assert_eq!(
         points.len(),
@@ -741,15 +765,18 @@ async fn test_session_timeseries_aggregates_across_releases_in_same_bucket() {
 #[actix_web::test]
 async fn test_session_timeseries_separates_buckets_outside_interval() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Timeseries Interval Project").await;
+    let project_id = create_test_project(&db.pool, "Timeseries Interval Project")
+        .await
+        .id;
 
     // 1h ago and 5h ago: with interval_hours=1 these fall in different hourly buckets.
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 100, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "1.0.0", "prod", 5, 50, 0, 0, 0).await;
 
-    let points = SessionService::session_timeseries(&db.pool, project_id, Some(24), 1)
-        .await
-        .expect("query failed");
+    let points =
+        SessionService::session_timeseries(&db.pool, project_id, Some(24), 1, Scope::default())
+            .await
+            .expect("query failed");
 
     assert_eq!(
         points.len(),
@@ -761,14 +788,17 @@ async fn test_session_timeseries_separates_buckets_outside_interval() {
 #[actix_web::test]
 async fn test_session_timeseries_excludes_buckets_outside_window() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Timeseries Window Project").await;
+    let project_id = create_test_project(&db.pool, "Timeseries Window Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 50, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "1.0.0", "prod", 48, 9999, 0, 0, 0).await;
 
-    let points = SessionService::session_timeseries(&db.pool, project_id, Some(24), 1)
-        .await
-        .expect("query failed");
+    let points =
+        SessionService::session_timeseries(&db.pool, project_id, Some(24), 1, Scope::default())
+            .await
+            .expect("query failed");
 
     let total: i64 = points.iter().map(|p| p.total).sum();
     assert_eq!(
@@ -780,15 +810,18 @@ async fn test_session_timeseries_excludes_buckets_outside_window() {
 #[actix_web::test]
 async fn test_session_timeseries_ordered_chronologically() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Timeseries Order Project").await;
+    let project_id = create_test_project(&db.pool, "Timeseries Order Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 10, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "1.0.0", "prod", 5, 20, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "1.0.0", "prod", 10, 30, 0, 0, 0).await;
 
-    let points = SessionService::session_timeseries(&db.pool, project_id, Some(24), 1)
-        .await
-        .expect("query failed");
+    let points =
+        SessionService::session_timeseries(&db.pool, project_id, Some(24), 1, Scope::default())
+            .await
+            .expect("query failed");
 
     assert_eq!(points.len(), 3);
     assert!(
@@ -806,15 +839,18 @@ async fn test_session_timeseries_bucket_values_are_parsed_correctly() {
     // — the ordering-only test above can't catch that because "all buckets are
     // ~now" still happens to be non-decreasing.
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Timeseries Value Project").await;
+    let project_id = create_test_project(&db.pool, "Timeseries Value Project")
+        .await
+        .id;
 
     let before = Utc::now();
     seed_count(&db.pool, project_id, "1.0.0", "prod", 10, 30, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 10, 0, 0, 0).await;
 
-    let points = SessionService::session_timeseries(&db.pool, project_id, Some(24), 1)
-        .await
-        .expect("query failed");
+    let points =
+        SessionService::session_timeseries(&db.pool, project_id, Some(24), 1, Scope::default())
+            .await
+            .expect("query failed");
 
     assert_eq!(points.len(), 2);
     // A fallback-to-now() bug would put both buckets within milliseconds of
@@ -835,13 +871,16 @@ async fn test_session_timeseries_bucket_values_are_parsed_correctly() {
 #[actix_web::test]
 async fn test_session_timeseries_crash_free_rate() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Timeseries CFR Project").await;
+    let project_id = create_test_project(&db.pool, "Timeseries CFR Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 100, 0, 10, 0).await;
 
-    let points = SessionService::session_timeseries(&db.pool, project_id, Some(24), 1)
-        .await
-        .expect("query failed");
+    let points =
+        SessionService::session_timeseries(&db.pool, project_id, Some(24), 1, Scope::default())
+            .await
+            .expect("query failed");
 
     assert_eq!(points.len(), 1);
     let rate = points[0]
@@ -853,15 +892,20 @@ async fn test_session_timeseries_crash_free_rate() {
 #[actix_web::test]
 async fn test_session_timeseries_excludes_other_projects() {
     let db = TestDb::new().await;
-    let project_a = create_project(&db.pool, "Timeseries Project A").await;
-    let project_b = create_project(&db.pool, "Timeseries Project B").await;
+    let project_a = create_test_project(&db.pool, "Timeseries Project A")
+        .await
+        .id;
+    let project_b = create_test_project(&db.pool, "Timeseries Project B")
+        .await
+        .id;
 
     seed_count(&db.pool, project_a, "1.0.0", "prod", 1, 10, 0, 0, 0).await;
     seed_count(&db.pool, project_b, "1.0.0", "prod", 1, 999, 0, 0, 0).await;
 
-    let points = SessionService::session_timeseries(&db.pool, project_a, Some(24), 1)
-        .await
-        .expect("query failed");
+    let points =
+        SessionService::session_timeseries(&db.pool, project_a, Some(24), 1, Scope::default())
+            .await
+            .expect("query failed");
 
     let total: i64 = points.iter().map(|p| p.total).sum();
     assert_eq!(total, 10, "other project's data must not be visible");
@@ -870,7 +914,9 @@ async fn test_session_timeseries_excludes_other_projects() {
 #[actix_web::test]
 async fn test_release_health_multiple_releases_independent() {
     let db = TestDb::new().await;
-    let project_id = create_project(&db.pool, "Multi Release Project").await;
+    let project_id = create_test_project(&db.pool, "Multi Release Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 100, 5, 10, 2).await;
     seed_count(&db.pool, project_id, "2.0.0", "prod", 1, 50, 1, 0, 0).await;
@@ -892,38 +938,21 @@ async fn test_release_health_multiple_releases_independent() {
 
 // ── route-level tests ────────────────────────────────────────────────────────
 
-/// Minimal app wiring for the sessions routes. Bearer auth needs a real token,
-/// so the caller creates one from the same pool.
-async fn create_test_token(pool: &DbPool) -> String {
-    rustrak::services::AuthTokenService::create(
-        pool,
-        rustrak::models::CreateAuthToken {
-            description: Some("Test token".to_string()),
-        },
-    )
-    .await
-    .expect("Failed to create test token")
-    .token
-}
-
 #[actix_web::test]
 async fn test_get_stats_returns_paginated_envelope() {
-    use actix_web::{test, web, App};
+    use actix_web::test;
 
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
-    let project_id = create_project(&db.pool, "Stats Route Project").await;
+    let project_id = create_test_project(&db.pool, "Stats Route Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 300, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "2.0.0", "prod", 1, 200, 0, 0, 0).await;
     seed_count(&db.pool, project_id, "3.0.0", "prod", 1, 100, 0, 0, 0).await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .configure(rustrak::routes::sessions::configure),
-    )
-    .await;
+    let app = crate::common::app(&db.pool).await;
 
     let req = test::TestRequest::get()
         .uri(&format!(
@@ -948,20 +977,17 @@ async fn test_get_stats_returns_paginated_envelope() {
 
 #[actix_web::test]
 async fn test_get_stats_defaults_to_first_page() {
-    use actix_web::{test, web, App};
+    use actix_web::test;
 
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
-    let project_id = create_project(&db.pool, "Stats Default Page Project").await;
+    let project_id = create_test_project(&db.pool, "Stats Default Page Project")
+        .await
+        .id;
 
     seed_count(&db.pool, project_id, "1.0.0", "prod", 1, 10, 0, 0, 0).await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .configure(rustrak::routes::sessions::configure),
-    )
-    .await;
+    let app = crate::common::app(&db.pool).await;
 
     let req = test::TestRequest::get()
         .uri(&format!("/api/projects/{project_id}/sessions/stats"))
@@ -975,4 +1001,350 @@ async fn test_get_stats_defaults_to_first_page() {
     assert_eq!(body["page"], 1, "page defaults to 1 when omitted");
     assert_eq!(body["per_page"], 20, "per_page defaults to the page size");
     assert_eq!(body["items"].as_array().unwrap().len(), 1);
+}
+
+// ── environment filter ──────────────────────────────────────────────────────
+
+#[actix_web::test]
+async fn test_project_summary_counts_only_the_asked_environment() {
+    let db = TestDb::new().await;
+    let project_id = create_test_project(&db.pool, "Summary Env Project")
+        .await
+        .id;
+
+    seed_count(
+        &db.pool,
+        project_id,
+        "1.0.0",
+        "production",
+        1,
+        100,
+        0,
+        10,
+        0,
+    )
+    .await;
+    seed_count(&db.pool, project_id, "1.0.0", "staging", 1, 40, 0, 0, 0).await;
+    seed_user(&db.pool, project_id, "1.0.0", "production", "a", true).await;
+    seed_user(&db.pool, project_id, "1.0.0", "staging", "b", false).await;
+
+    let summary = SessionService::project_summary(
+        &db.pool,
+        project_id,
+        Some(24),
+        Scope::environment(Some("staging")),
+    )
+    .await
+    .expect("query failed");
+
+    assert_eq!(summary.total, 40);
+    assert_eq!(summary.crash_free_sessions_rate, Some(1.0));
+    assert_eq!(summary.crash_free_users_rate, Some(1.0));
+}
+
+#[actix_web::test]
+async fn test_session_timeseries_counts_only_the_asked_environment() {
+    let db = TestDb::new().await;
+    let project_id = create_test_project(&db.pool, "Timeseries Env Project")
+        .await
+        .id;
+
+    seed_count(&db.pool, project_id, "1.0.0", "production", 1, 100, 0, 0, 0).await;
+    seed_count(&db.pool, project_id, "1.0.0", "staging", 1, 40, 0, 0, 0).await;
+
+    let points = SessionService::session_timeseries(
+        &db.pool,
+        project_id,
+        Some(24),
+        1,
+        Scope::environment(Some("production")),
+    )
+    .await
+    .expect("query failed");
+
+    assert_eq!(points.iter().map(|p| p.total).sum::<i64>(), 100);
+}
+
+#[actix_web::test]
+async fn test_project_summary_counts_only_the_asked_release() {
+    let db = TestDb::new().await;
+    let project_id = create_test_project(&db.pool, "Summary Release Project")
+        .await
+        .id;
+
+    seed_count(
+        &db.pool,
+        project_id,
+        "1.0.0",
+        "production",
+        1,
+        100,
+        0,
+        10,
+        0,
+    )
+    .await;
+    seed_count(&db.pool, project_id, "2.0.0", "production", 1, 40, 0, 0, 0).await;
+
+    let scope = Scope {
+        release: Some("2.0.0"),
+        ..Scope::default()
+    };
+    let summary = SessionService::project_summary(&db.pool, project_id, Some(24), scope)
+        .await
+        .expect("query failed");
+    assert_eq!(summary.total, 40);
+
+    let points = SessionService::session_timeseries(&db.pool, project_id, Some(24), 1, scope)
+        .await
+        .expect("query failed");
+    assert_eq!(points.iter().map(|p| p.total).sum::<i64>(), 40);
+}
+
+/// Relay counts a session as errored once, by its id, on any update with
+/// `errors > 0` or an error status (`SessionUpdate::all_errors`), fatal ones
+/// included; Sentry's errored is that set minus crashed and abnormal. The
+/// browser SDK never sends `exited`, so its handled errors arrive only on
+/// `ok` updates.
+#[actix_web::test]
+async fn test_a_session_with_handled_errors_counts_as_errored_once() {
+    use rustrak::digest::session_aggregator::{SessionAggregator, SessionClock};
+    use rustrak::models::session::SessionUpdate;
+
+    let db = TestDb::new().await;
+    let project_id = create_test_project(&db.pool, "Errored Once").await.id;
+    let aggregator = SessionAggregator::new(db.pool.clone(), 3600, 1000);
+    let clock = SessionClock::new(Utc::now(), None);
+    let started = (Utc::now() - chrono::Duration::minutes(10)).to_rfc3339();
+    let update = |sid: &str, init: bool, status: &str, errors: i64| -> SessionUpdate {
+        serde_json::from_value(serde_json::json!({
+            "sid": sid, "init": init, "status": status, "errors": errors,
+            "started": started, "attrs": { "release": "4.0.0", "environment": "production" }
+        }))
+        .unwrap()
+    };
+
+    aggregator
+        .ingest_session(project_id, &update("s1", true, "ok", 0), clock)
+        .await;
+    aggregator
+        .ingest_session(project_id, &update("s1", false, "ok", 1), clock)
+        .await;
+    aggregator.flush().await.unwrap();
+    // Across flushes too.
+    aggregator
+        .ingest_session(project_id, &update("s1", false, "ok", 2), clock)
+        .await;
+    // An errored session that then crashes is crashed, not also errored.
+    aggregator
+        .ingest_session(project_id, &update("s2", true, "ok", 1), clock)
+        .await;
+    aggregator
+        .ingest_session(project_id, &update("s2", false, "crashed", 1), clock)
+        .await;
+    aggregator.flush().await.unwrap();
+
+    let (rows, _) = SessionService::release_health(&db.pool, project_id, Some(24), 1, 100)
+        .await
+        .expect("query failed");
+    let row = &rows[0];
+    assert_eq!(
+        (row.total, row.errored, row.crashed, row.healthy),
+        (2, 1, 1, 0),
+        "total, errored, crashed, healthy"
+    );
+}
+
+/// The id of an errored session is kept until its exact start leaves Relay's
+/// window, not its minute bucket's: otherwise a flush in the last minute
+/// deletes it while updates are still accepted, and the session counts twice.
+#[actix_web::test]
+async fn test_an_errored_session_is_kept_by_its_exact_start() {
+    use rustrak::digest::session_aggregator::{SessionAggregator, SessionClock};
+    use rustrak::models::session::SessionUpdate;
+
+    let db = TestDb::new().await;
+    let project_id = create_test_project(&db.pool, "Exact Start").await.id;
+    let aggregator = SessionAggregator::new(db.pool.clone(), 3600, 1000);
+    use chrono::{SubsecRound, Timelike};
+    let started = (Utc::now() - chrono::Duration::hours(1))
+        .with_second(50)
+        .unwrap()
+        .trunc_subsecs(0);
+    let clock = SessionClock::new(Utc::now(), None);
+    let update: SessionUpdate = serde_json::from_value(serde_json::json!({
+        "sid": "s1", "init": true, "status": "ok", "errors": 1,
+        "started": started.to_rfc3339(), "attrs": { "release": "5.0.0" }
+    }))
+    .unwrap();
+    aggregator.ingest_session(project_id, &update, clock).await;
+    aggregator.flush().await.unwrap();
+
+    #[cfg(feature = "postgres")]
+    let stored: chrono::DateTime<Utc> =
+        sqlx::query_scalar("SELECT started FROM session_errors WHERE project_id = $1")
+            .bind(project_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    #[cfg(not(feature = "postgres"))]
+    let stored: chrono::DateTime<Utc> = {
+        let raw: String =
+            sqlx::query_scalar("SELECT started FROM session_errors WHERE project_id = $1")
+                .bind(project_id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        chrono::NaiveDateTime::parse_from_str(&raw, "%Y-%m-%d %H:%M:%S%.f")
+            .unwrap()
+            .and_utc()
+    };
+    assert_eq!(stored, started);
+}
+
+async fn session_rows(pool: &DbPool, project_id: i32) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(LENGTH(release)), 0) FROM session_counts WHERE project_id = $1",
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A release Relay's `validate_release` refuses (here 64 KiB, past its 200
+/// bytes) drops the session, instead of being copied into one key per
+/// minute bucket of the item.
+#[actix_web::test]
+async fn test_a_release_over_relays_limit_is_not_retained() {
+    use actix_web::test;
+    let db = TestDb::new().await;
+    let (project_id, sentry_key) =
+        crate::common::create_ingest_project(&db.pool, "Sessions Amp").await;
+    let state = crate::common::state(&db.pool, crate::common::config()).await;
+    let app = crate::common::app_with(&state).await;
+
+    let now = Utc::now();
+    let aggregates: Vec<_> = (1..=10)
+        .map(|i| {
+            serde_json::json!({
+                "started": (now - chrono::Duration::minutes(i)).to_rfc3339(),
+                "exited": 1
+            })
+        })
+        .collect();
+    let payload = serde_json::json!({
+        "attrs": { "release": "a".repeat(64 * 1024), "environment": "production" },
+        "aggregates": aggregates
+    })
+    .to_string();
+    let envelope = format!(
+        "{{}}\n{{\"type\":\"sessions\",\"length\":{}}}\n{payload}",
+        payload.len()
+    );
+    let req = test::TestRequest::post()
+        .uri(&format!("/api/{project_id}/envelope/"))
+        .insert_header((
+            "X-Sentry-Auth",
+            format!("Sentry sentry_key={sentry_key}, sentry_version=7"),
+        ))
+        .set_payload(envelope)
+        .to_request();
+    assert!(test::call_service(&app, req).await.status().is_success());
+    state.session_aggregator.flush().await.unwrap();
+
+    assert_eq!(session_rows(&db.pool, project_id).await, (0, 0));
+}
+
+/// A project deleted with sessions still buffered does not block the flush
+/// of every other project's sessions.
+#[actix_web::test]
+async fn test_a_deleted_projects_buffered_sessions_do_not_block_the_flush() {
+    use rustrak::digest::session_aggregator::{SessionAggregator, SessionClock};
+    use rustrak::models::session::SessionUpdate;
+    use rustrak::services::{ProjectDeletions, ProjectService};
+
+    let db = TestDb::new().await;
+    let doomed = create_test_project(&db.pool, "Doomed").await;
+    let bystander = create_test_project(&db.pool, "Bystander").await;
+    let aggregator = SessionAggregator::new(db.pool.clone(), 3600, 10_000);
+    let update: SessionUpdate = serde_json::from_value(serde_json::json!({
+        "sid": "s1", "init": true, "status": "exited",
+        "started": Utc::now().to_rfc3339(), "attrs": {"release": "r1"}
+    }))
+    .unwrap();
+    let clock = SessionClock::new(Utc::now(), None);
+    aggregator.ingest_session(doomed.id, &update, clock).await;
+    aggregator
+        .ingest_session(bystander.id, &update, clock)
+        .await;
+
+    ProjectService::delete(&db.pool, doomed.id).await.unwrap();
+    ProjectDeletions::default().drain(&db.pool).await.unwrap();
+
+    aggregator.flush().await.unwrap();
+    assert_eq!(session_rows(&db.pool, bystander.id).await.0, 1);
+}
+
+/// Another writer that commits while a flush waits for SQLite's write lock
+/// does not fail it. The flush reads first (does each project still exist),
+/// so a deferred transaction holds a snapshot it cannot upgrade once that
+/// commit lands: `SQLITE_BUSY_SNAPSHOT`, which `busy_timeout` does not retry.
+#[cfg(feature = "sqlite")]
+#[actix_web::test]
+async fn a_commit_while_a_flush_waits_for_the_write_lock_does_not_fail_it() {
+    use rustrak::digest::session_aggregator::{SessionAggregator, SessionClock};
+    use rustrak::models::session::SessionUpdate;
+
+    let directory = tempfile::TempDir::new().unwrap();
+    let config = rustrak::config::DatabaseConfig {
+        url: format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("busy.db").display()
+        ),
+        max_connections: 5,
+        min_connections: 1,
+        acquire_timeout: std::time::Duration::from_secs(10),
+        idle_timeout: std::time::Duration::from_secs(60),
+        max_lifetime: std::time::Duration::from_secs(300),
+    };
+    let pool = rustrak::db::create_pool(&config).await.unwrap();
+    rustrak::db::run_migrations(&pool).await.unwrap();
+    let project = create_test_project(&pool, "Busy").await;
+
+    let aggregator = SessionAggregator::new(pool.clone(), 3600, 1000);
+    let update: SessionUpdate = serde_json::from_value(serde_json::json!({
+        "sid": "s1", "init": true, "status": "ok", "errors": 0,
+        "started": Utc::now().to_rfc3339(), "attrs": { "release": "1.0.0" }
+    }))
+    .unwrap();
+    aggregator
+        .ingest_session(project.id, &update, SessionClock::new(Utc::now(), None))
+        .await;
+
+    // Open the connections first: opening one sets pragmas, which waits for
+    // the write lock too.
+    let open: Vec<_> = futures_util::future::join_all((0..5).map(|_| pool.acquire())).await;
+    let mut other = open.into_iter().next().unwrap().unwrap();
+    let mut writer = sqlx::Connection::begin_with(&mut *other, "BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE projects SET name = name || 'x' WHERE id = $1")
+        .bind(project.id)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let flushing = aggregator.clone();
+    let flush = tokio::spawn(async move { flushing.flush().await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    writer.commit().await.unwrap();
+
+    flush.await.unwrap().expect("the flush waits for the lock");
+    let total: i64 =
+        sqlx::query_scalar("SELECT SUM(total) FROM session_counts WHERE project_id = $1")
+            .bind(project.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(total, 1);
 }

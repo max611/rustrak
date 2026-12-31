@@ -1,4 +1,8 @@
+import { stripAnsi } from '@/shared/lib/ansi';
+import { META, type MetaTree } from '@/shared/lib/meta';
 export interface StackFrame {
+  /** What data scrubbing recorded for this frame, from the event's `_meta`. */
+  [META]?: MetaTree;
   filename?: string;
   function?: string;
   module?: string;
@@ -14,6 +18,8 @@ export interface StackFrame {
 }
 
 export interface ExceptionValue {
+  /** What data scrubbing recorded for this exception, from the event's `_meta`. */
+  [META]?: MetaTree;
   type?: string;
   value?: string;
   /** Cross-references a `Thread.id` — links this exception to the thread that raised it. */
@@ -141,20 +147,23 @@ export function findBestThread(threads: Thread[]): Thread | undefined {
 }
 
 /**
- * Find the exception value that belongs to a given thread, so a crashed
- * thread can show the exception's type/value/frames instead of (or in
- * place of) its own raw stacktrace.
+ * The exception chain to show for a thread, or `undefined` when the thread
+ * shows its own stack trace.
  *
- * Mirrors the matching rules in Sentry's `getThreadException()`
- * (static/app/components/events/interfaces/threads/threadSelector/getThreadException.tsx):
- * prefer an explicit `thread_id` match; otherwise, if there's exactly one
- * exception value with no `thread_id` at all and this thread crashed,
- * attribute it to that thread.
+ * Follows Sentry's `getThreadException()`
+ * (static/app/components/events/interfaces/threads/threadSelector/getThreadException.tsx).
+ * The chain belongs to the thread when one value carries its `thread_id`, or
+ * when no value carries a `thread_id` and the thread crashed. It comes back
+ * whole: sentry-ruby sends the root cause first and gives every value of a
+ * chained error the same `thread_id`, so the first match alone would hide the
+ * error that was raised. A lone exception without a stack trace takes the
+ * thread's, and a chain without any stack trace leaves the thread's own on
+ * screen.
  */
 export function matchExceptionForThread(
   exception: ExceptionChain | undefined,
   thread: Thread | undefined,
-): ExceptionValue | undefined {
+): ExceptionChain | undefined {
   const values = exception?.values;
   if (!values?.length || !thread) return undefined;
 
@@ -167,29 +176,26 @@ export function matchExceptionForThread(
   // same type before this comparison runs. A strict `===` here would silently
   // fail to link the exception whenever an SDK's `id` and `thread_id` happen
   // to differ in representation, even though they refer to the same thread.
-  const matched = values.find(
-    (v) =>
-      v.thread_id !== undefined && String(v.thread_id) === String(thread.id),
-  );
-  if (matched) return matched;
+  const belongsToThread =
+    values.some(
+      (v) =>
+        v.thread_id !== undefined && String(v.thread_id) === String(thread.id),
+    ) ||
+    (thread.crashed && values.every((v) => v.thread_id === undefined));
+  if (!belongsToThread) return undefined;
 
-  if (
-    values.length === 1 &&
-    values[0].thread_id === undefined &&
-    thread.crashed
-  ) {
-    return values[0];
+  // A stack trace with no frames counts as none, so the thread's own frames show.
+  const hasFrames = (v: ExceptionValue) =>
+    Boolean(v.stacktrace?.frames?.length);
+  if (values.length === 1 && !hasFrames(values[0])) {
+    return { values: [{ ...values[0], stacktrace: thread.stacktrace }] };
   }
-
-  return undefined;
+  return values.some(hasFrames) ? exception : undefined;
 }
 
 /**
  * Plain-text rendering of the full exception chain, frame order matching
- * what the UI shows for this platform. Kept out of stack-trace.tsx (a
- * `'use client'` module) so Server Components can call it directly —
- * everything exported from a `'use client'` file is treated as
- * client-only, even plain helpers.
+ * what the UI shows for this platform.
  */
 export function formatStackTraceAsText(
   exception?: ExceptionChain,
@@ -198,7 +204,9 @@ export function formatStackTraceAsText(
   const exceptions = exception?.values ?? [];
   return exceptions
     .map((exc) => {
-      const header = [exc.type, exc.value].filter(Boolean).join(': ');
+      const header = stripAnsi(
+        [exc.type, exc.value].filter(Boolean).join(': '),
+      );
       const frames = orderFramesForDisplay(
         exc.stacktrace?.frames ?? [],
         platform,

@@ -1,17 +1,20 @@
-import type { Result, RustrakError, SpanDetail } from '@rustrak/client';
-import { useTranslations } from 'use-intl';
+import type { SpanDetailResponse } from '@rustrak/client';
+import { PanelPlaceholder } from '@rustrak/ui';
+import type { UseQueryResult } from '@tanstack/react-query';
 import { AiSpanDetail } from '@/features/agent-trace/ui/components/ai-span-detail';
+import type { ApiError } from '@/shared/api/query';
+import { useTranslations } from '@/shared/i18n/use-translations';
 import { LoadFailure } from '@/shared/ui/components/load-failure';
 
 interface SpanDetailPaneProps {
-  /** The loaded span, or `null` when no span is selected. */
-  selected: Result<SpanDetail, RustrakError> | null;
+  /** The selected span's read, or `null` when no span is selected. */
+  selected: UseQueryResult<SpanDetailResponse, ApiError> | null;
   /** The URL named a span this trace does not contain. */
   requestedMissing: boolean;
 }
 
 /**
- * The right-hand pane, and the four answers it has to tell apart.
+ * The right-hand pane, and the five answers it has to tell apart.
  *
  * The distinction that matters is between "gone" and "broken": reporting a
  * timeout or a 500 as "that span is no longer available" would send the reader
@@ -23,28 +26,31 @@ export function SpanDetailPane({
 }: SpanDetailPaneProps) {
   const t = useTranslations('projectPages');
 
-  const notFound =
-    selected?.success === false && selected.error.kind === 'not_found';
+  const notFound = selected?.error?.error.kind === 'not_found';
 
   // A stale link, not an outage -- say so in place rather than replacing the
   // whole trace view with a failure surface.
   if (requestedMissing || notFound) {
     return (
-      <p className="text-sm text-muted-foreground">
-        {t('trace.spanUnavailable')}
-      </p>
+      <p className="text-fg-subtle text-meta">{t('trace.spanUnavailable')}</p>
     );
   }
 
   if (selected == null) {
+    return <p className="text-fg-subtle text-meta">{t('trace.selectSpan')}</p>;
+  }
+
+  if (selected.data) return <AiSpanDetail span={selected.data} />;
+
+  if (selected.isError) {
     return (
-      <p className="text-sm text-muted-foreground">{t('trace.selectSpan')}</p>
+      <LoadFailure
+        error={selected.error.error}
+        title={t('trace.loadFailed')}
+        notFoundOnMissing={false}
+      />
     );
   }
 
-  if (!selected.success) {
-    return <LoadFailure error={selected.error} title={t('trace.loadFailed')} />;
-  }
-
-  return <AiSpanDetail span={selected.data} />;
+  return <PanelPlaceholder height={256} />;
 }

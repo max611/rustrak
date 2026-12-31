@@ -64,8 +64,21 @@ describe('tokens.ts mirrors tokens.css', () => {
   });
 });
 
+describe('text-* names one thing', () => {
+  it('no color shares its name with a text size', () => {
+    // Both make `text-<name>`: the size would paint the text as well.
+    const sizes = new Set<string>(textTokens);
+    expect(colorTokens.filter((name) => sizes.has(name))).toEqual([]);
+  });
+});
+
 describe('the system is closed', () => {
   it("resets Tailwind's inherited namespaces", () => {
+    const closed = readFileSync(
+      fileURLToPath(new URL('../styles/closed.css', import.meta.url)),
+      'utf8',
+    );
+
     for (const namespace of [
       'color',
       'shadow',
@@ -74,7 +87,9 @@ describe('the system is closed', () => {
       'radius',
       'ease',
     ]) {
-      expect(css).toContain(`--${namespace}-*: initial;`);
+      expect(closed).toContain(`--${namespace}-*: initial;`);
+      // And only there: tokens.css stays additive for a migrating app.
+      expect(css).not.toContain(`--${namespace}-*: initial;`);
     }
   });
 

@@ -1,75 +1,45 @@
-import { createFileRoute, Outlet } from '@tanstack/react-router';
-import { getProject, getProjects } from '@/features/project/api/queries';
-import { ProjectSidebar } from '@/features/project/ui/components/project-sidebar';
-import {
-  SidebarInset,
-  SidebarProvider,
-  SidebarTrigger,
-} from '@/shared/ui/components/shadcn/sidebar';
+import { noop, useQuery } from '@tanstack/react-query';
+import { createFileRoute, notFound, Outlet } from '@tanstack/react-router';
+import { projectQueries } from '@/features/project/api/queries';
 
 /**
- * Whether the sidebar was left open.
+ * The project every screen under `/projects/$id` belongs to.
  *
- * The same `sidebar_state` cookie shadcn's `SidebarProvider` writes when the
- * reader toggles it — read here so the first paint matches what they left,
- * rather than expanding and then collapsing once the provider mounts. Under
- * Next this was `cookies()` on the server; in the browser it is the browser's
- * own copy of the same cookie, which is where the provider put it.
+ * Its loader starts the project's read, which the sidebar and the trail
+ * (`-components/app-frame.tsx`) and every page below subscribe to.
  */
-function sidebarWasOpen(): boolean {
-  return !document.cookie
-    .split('; ')
-    .some((entry) => entry === 'sidebar_state=false');
-}
-
 export const Route = createFileRoute('/_authenticated/projects/$id')({
-  loader: ({ params }) => {
-    const projectId = Number.parseInt(params.id, 10);
-    return Promise.all([
-      getProject(projectId),
-      getProjects({ per_page: 100 }),
-    ]).then(([project, projects]) => ({ project, projects }));
+  // Parsed once here, so every page below reads `params.id` as a number and a
+  // non-numeric id is a 404 rather than a request for project `NaN`.
+  params: {
+    parse: ({ id }) => {
+      const parsed = Number(id);
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) throw notFound();
+      return { id: parsed };
+    },
+    stringify: ({ id }) => ({ id: String(id) }),
+  },
+  loader: ({ context: { queryClient }, params }) => {
+    void queryClient.query(projectQueries.detail(params.id)).catch(noop);
   },
   component: ProjectLayout,
 });
 
+/**
+ * A project that cannot be read fails here, once, for every page below:
+ * including one that never reads it itself, like the new-monitor form, which
+ * would otherwise offer to create a monitor on a project that is gone.
+ *
+ * Not by suspending, which would hold every page's own skeleton back behind
+ * this read. The read runs beside the page and throws into this route's
+ * boundary only when it fails with nothing to show; a background refetch
+ * that fails leaves the page alone.
+ */
 function ProjectLayout() {
   const { id } = Route.useParams();
-  const { project, projects: projectsResponse } = Route.useLoaderData();
-  const projectId = Number.parseInt(id, 10);
-
-  // The layout renders the chrome around whatever the page does with its own
-  // failure, so neither fetch is fatal here. An empty switcher and a blank
-  // mobile title are honest degradations; the page below this one is where the
-  // same failure gets a surface with words on it.
-  const projects = projectsResponse.success
-    ? projectsResponse.data.items.map((p) => ({
-        id: p.id,
-        name: p.name,
-        slug: p.slug,
-        platform: p.platform,
-      }))
-    : [];
-
-  return (
-    <SidebarProvider
-      defaultOpen={sidebarWasOpen()}
-      className="min-h-[calc(100svh-4rem)]!"
-    >
-      <ProjectSidebar projectId={projectId} projects={projects} />
-      <SidebarInset className="min-w-0 overflow-hidden">
-        {/* Mobile-only bar — opens the sidebar sheet. On desktop the sidebar
-            collapses via its footer button, drag-rail, or Cmd/Ctrl+B.
-            top-0: it pins to the top of SidebarInset, which already sits below
-            the global header (an offset like top-16 would double-shift it). */}
-        <div className="sticky top-0 z-30 flex h-11 shrink-0 items-center gap-2 border-b bg-background/80 px-3 backdrop-blur-md md:hidden">
-          <SidebarTrigger className="text-muted-foreground" />
-          <span className="truncate text-sm font-medium text-muted-foreground">
-            {project.success ? project.data.name : ''}
-          </span>
-        </div>
-        <Outlet />
-      </SidebarInset>
-    </SidebarProvider>
-  );
+  useQuery({
+    ...projectQueries.detail(id),
+    throwOnError: (_error, query) => query.state.data === undefined,
+  });
+  return <Outlet />;
 }

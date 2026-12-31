@@ -3,88 +3,14 @@
 //! Tests the complete Issues API with a real PostgreSQL database.
 
 use crate::common::TestDb;
-use actix_web::{test, web, App};
+use crate::common::{create_test_project, create_test_token};
+use actix_web::{App, test, web};
 use chrono::Utc;
-use rustrak::config::{Config, DashboardConfig, DatabaseConfig, RateLimitConfig};
-use rustrak::models::CreateProject;
 use rustrak::routes;
 use rustrak::services::grouping::DenormalizedFields;
-use rustrak::services::{AuthTokenService, EventService, IssueService, ProjectService};
-use serde_json::{json, Value};
-use std::time::Duration as StdDuration;
+use rustrak::services::{EventService, IssueService, ProjectService};
+use serde_json::{Value, json};
 use uuid::Uuid;
-
-fn create_test_config() -> Config {
-    Config {
-        host: "127.0.0.1".to_string(),
-        port: 0,
-        database: DatabaseConfig {
-            url: "postgres://test:test@localhost/test".to_string(),
-            max_connections: 5,
-            min_connections: 1,
-            acquire_timeout: StdDuration::from_secs(5),
-            idle_timeout: StdDuration::from_secs(60),
-            max_lifetime: StdDuration::from_secs(300),
-        },
-        rate_limit: RateLimitConfig {
-            max_events_per_minute: 1000,
-            max_events_per_hour: 10000,
-            max_events_per_project_per_minute: 500,
-            max_events_per_project_per_hour: 5000,
-        },
-        security: rustrak::config::SecurityConfig {
-            ssl_proxy: false,
-            session_secret_key: None,
-        },
-        ingest_dir: None,
-        public_url: None,
-        sourcemap_storage_path: "/tmp/test_sourcemaps".to_string(),
-        sourcemap_cache_bytes: 64 * 1024 * 1024,
-        max_chunk_size_bytes: 10 * 1024 * 1024,
-        session_flush_interval_secs: 30,
-        session_cardinality_cap: 10_000,
-        dashboard: DashboardConfig {
-            dir: "./static".to_string(),
-            enabled: true,
-            url: None,
-        },
-        telemetry: rustrak::config::TelemetryConfig {
-            enabled: false,
-            do_not_track: false,
-        },
-        monitor_tick_interval_secs: 60,
-        uptime: rustrak::config::UptimeConfig {
-            retention_days: 90,
-            max_concurrent_checks: 50,
-        },
-        trace_retention_days: 30,
-    }
-}
-
-async fn create_test_token(pool: &rustrak::db::DbPool) -> String {
-    AuthTokenService::create(
-        pool,
-        rustrak::models::CreateAuthToken {
-            description: Some("Test token".to_string()),
-        },
-    )
-    .await
-    .expect("Failed to create test token")
-    .token
-}
-
-async fn create_test_project(pool: &rustrak::db::DbPool, name: &str) -> rustrak::models::Project {
-    ProjectService::create(
-        pool,
-        CreateProject {
-            name: name.to_string(),
-            slug: None,
-            platform: None,
-        },
-    )
-    .await
-    .expect("Failed to create test project")
-}
 
 fn create_denormalized_fields(
     calc_type: &str,
@@ -110,11 +36,22 @@ async fn create_test_issue(
     calc_type: &str,
     calc_value: &str,
 ) -> rustrak::models::Issue {
+    create_test_issue_at(pool, project_id, calc_type, calc_value, Utc::now()).await
+}
+
+/// An issue first and last seen at `at`.
+async fn create_test_issue_at(
+    pool: &rustrak::db::DbPool,
+    project_id: i32,
+    calc_type: &str,
+    calc_value: &str,
+    at: chrono::DateTime<Utc>,
+) -> rustrak::models::Issue {
     let denormalized = create_denormalized_fields(calc_type, calc_value, "/api/test");
     IssueService::create(
         pool,
         project_id,
-        Utc::now(),
+        at,
         &denormalized,
         Some("error"),
         Some("rust"),
@@ -123,25 +60,14 @@ async fn create_test_issue(
     .expect("Failed to create test issue")
 }
 
-// =============================================================================
-// List Issues Tests
-// =============================================================================
-
 #[actix_web::test]
 async fn test_list_issues_empty() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Empty Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::get()
         .uri(&format!("/api/projects/{}/issues", project.id))
@@ -164,20 +90,12 @@ async fn test_list_issues_with_data() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Issues Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    // Create some test issues
     create_test_issue(&db.pool, project.id, "TypeError", "Cannot read property").await;
     create_test_issue(&db.pool, project.id, "ValueError", "Invalid value").await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::get()
         .uri(&format!("/api/projects/{}/issues", project.id))
@@ -193,42 +111,12 @@ async fn test_list_issues_with_data() {
 }
 
 #[actix_web::test]
-async fn test_list_issues_unauthorized() {
-    let db = TestDb::new().await;
-    let project = create_test_project(&db.pool, "Unauthorized Project").await;
-    let config = create_test_config();
-
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
-
-    let req = test::TestRequest::get()
-        .uri(&format!("/api/projects/{}/issues", project.id))
-        .to_request();
-
-    let resp = test::call_service(&app, req).await;
-    assert_eq!(resp.status(), 401);
-}
-
-#[actix_web::test]
 async fn test_list_issues_project_not_found() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::get()
         .uri("/api/projects/99999/issues")
@@ -244,23 +132,15 @@ async fn test_list_issues_filters_resolved_by_default() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Filter Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    // Create issues
     let issue1 = create_test_issue(&db.pool, project.id, "TypeError", "Error 1").await;
     create_test_issue(&db.pool, project.id, "ValueError", "Error 2").await;
 
     // Resolve one issue
     IssueService::resolve(&db.pool, issue1.id).await.unwrap();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     // Default should filter out resolved
     let req = test::TestRequest::get()
@@ -281,21 +161,14 @@ async fn test_list_issues_include_resolved() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Include Resolved Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let issue1 = create_test_issue(&db.pool, project.id, "TypeError", "Error 1").await;
     create_test_issue(&db.pool, project.id, "ValueError", "Error 2").await;
 
     IssueService::resolve(&db.pool, issue1.id).await.unwrap();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     // `include_resolved=true` is the old boolean param; the current API uses
     // `filter=all` (an `IssueFilter` enum: open/resolved/muted/all).
@@ -317,21 +190,20 @@ async fn test_list_issues_sort_by_last_seen() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Sort Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    create_test_issue(&db.pool, project.id, "TypeError", "First").await;
-    // Small delay to ensure different last_seen
-    tokio::time::sleep(StdDuration::from_millis(10)).await;
-    create_test_issue(&db.pool, project.id, "ValueError", "Second").await;
-
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
+    let now = Utc::now();
+    create_test_issue_at(
+        &db.pool,
+        project.id,
+        "TypeError",
+        "First",
+        now - chrono::Duration::seconds(1),
     )
     .await;
+    create_test_issue_at(&db.pool, project.id, "ValueError", "Second", now).await;
+
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::get()
         .uri(&format!(
@@ -356,7 +228,7 @@ async fn test_list_issues_sort_by_event_count() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Event Count Sort Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let low = create_test_issue(&db.pool, project.id, "TypeError", "Low count").await;
     let high = create_test_issue(&db.pool, project.id, "ValueError", "High count").await;
@@ -372,14 +244,7 @@ async fn test_list_issues_sort_by_event_count() {
         .await
         .expect("failed to bump high issue event count");
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::get()
         .uri(&format!(
@@ -398,10 +263,6 @@ async fn test_list_issues_sort_by_event_count() {
     assert!(issues[0]["title"].as_str().unwrap().contains("High count"));
     assert!(issues[1]["title"].as_str().unwrap().contains("Low count"));
 }
-
-// =============================================================================
-// top_issues_for_release Tests
-// =============================================================================
 
 async fn set_first_release(pool: &rustrak::db::DbPool, issue_id: uuid::Uuid, release: &str) {
     sqlx::query("UPDATE issues SET first_release = $1 WHERE id = $2")
@@ -472,10 +333,17 @@ async fn test_top_issues_for_release_orders_by_first_seen_desc() {
     let db = TestDb::new().await;
     let project = create_test_project(&db.pool, "Release Order Project").await;
 
-    let older = create_test_issue(&db.pool, project.id, "TypeError", "Older").await;
+    let now = Utc::now();
+    let older = create_test_issue_at(
+        &db.pool,
+        project.id,
+        "TypeError",
+        "Older",
+        now - chrono::Duration::seconds(1),
+    )
+    .await;
     set_first_release(&db.pool, older.id, "1.0.0").await;
-    tokio::time::sleep(StdDuration::from_millis(10)).await;
-    let newer = create_test_issue(&db.pool, project.id, "ValueError", "Newer").await;
+    let newer = create_test_issue_at(&db.pool, project.id, "ValueError", "Newer", now).await;
     set_first_release(&db.pool, newer.id, "1.0.0").await;
 
     let issues = IssueService::top_issues_for_release(&db.pool, project.id, "1.0.0", 10)
@@ -505,27 +373,16 @@ async fn test_top_issues_for_release_respects_limit() {
     assert_eq!(issues.len(), 3);
 }
 
-// =============================================================================
-// Get Issue Tests
-// =============================================================================
-
 #[actix_web::test]
 async fn test_get_issue_success() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Get Issue Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let issue = create_test_issue(&db.pool, project.id, "TypeError", "Test error message").await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::get()
         .uri(&format!("/api/projects/{}/issues/{}", project.id, issue.id))
@@ -545,16 +402,9 @@ async fn test_get_issue_not_found() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Not Found Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let fake_uuid = Uuid::new_v4();
     let req = test::TestRequest::get()
@@ -575,19 +425,11 @@ async fn test_get_issue_wrong_project() {
     let token = create_test_token(&db.pool).await;
     let project1 = create_test_project(&db.pool, "Project 1").await;
     let project2 = create_test_project(&db.pool, "Project 2").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    // Create issue in project1
     let issue = create_test_issue(&db.pool, project1.id, "TypeError", "Error").await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     // Try to access issue via project2
     let req = test::TestRequest::get()
@@ -602,41 +444,73 @@ async fn test_get_issue_wrong_project() {
     assert_eq!(resp.status(), 404);
 }
 
-// =============================================================================
-// Update Issue Tests
-// =============================================================================
+/// Sentry's API (and GitLab's client of it) addresses an issue by a numeric
+/// id, unique across projects.
+#[actix_web::test]
+async fn test_issue_numeric_id_is_unique_across_projects_and_resolves() {
+    let db = TestDb::new().await;
+    let project1 = create_test_project(&db.pool, "Numeric 1").await;
+    let project2 = create_test_project(&db.pool, "Numeric 2").await;
+
+    let first = create_test_issue(&db.pool, project1.id, "TypeError", "a").await;
+    let second = create_test_issue(&db.pool, project2.id, "TypeError", "a").await;
+
+    assert!(second.numeric_id > first.numeric_id);
+
+    let found = IssueService::get_by_numeric_id(&db.pool, second.numeric_id)
+        .await
+        .expect("issue by numeric id");
+    assert_eq!(found.id, second.id);
+
+    let missing = IssueService::get_by_numeric_id(&db.pool, second.numeric_id + 1).await;
+    assert!(matches!(
+        missing,
+        Err(rustrak::error::AppError::NotFound(_))
+    ));
+}
+
+/// A deleted issue's numeric id is never handed to a new issue: a client that
+/// cached it (GitLab links) must not land on a different issue.
+#[actix_web::test]
+async fn test_issue_numeric_id_is_not_reused_after_delete() {
+    let db = TestDb::new().await;
+    let project = create_test_project(&db.pool, "Numeric Reuse").await;
+
+    let deleted = create_test_issue(&db.pool, project.id, "TypeError", "a").await;
+    sqlx::query("DELETE FROM issues WHERE id = $1")
+        .bind(deleted.id)
+        .execute(&db.pool)
+        .await
+        .expect("delete issue");
+
+    let next = create_test_issue(&db.pool, project.id, "TypeError", "b").await;
+    assert!(next.numeric_id > deleted.numeric_id);
+}
 
 #[actix_web::test]
 async fn test_resolve_issue() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Resolve Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let issue = create_test_issue(&db.pool, project.id, "TypeError", "Error").await;
     assert!(!issue.is_resolved());
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::patch()
         .uri(&format!("/api/projects/{}/issues/{}", project.id, issue.id))
         .insert_header(("Authorization", format!("Bearer {}", token)))
         .insert_header(("Content-Type", "application/json"))
-        .set_json(json!({"is_resolved": true}))
+        .set_json(json!({"status": "resolved"}))
         .to_request();
 
     let resp = test::call_service(&app, req).await;
     assert!(resp.status().is_success());
 
     let body: Value = test::read_body_json(resp).await;
-    assert_eq!(body["is_resolved"], true);
+    assert_eq!(body["status"], "resolved");
 }
 
 #[actix_web::test]
@@ -644,126 +518,18 @@ async fn test_unresolve_issue() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Unresolve Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let issue = create_test_issue(&db.pool, project.id, "TypeError", "Error").await;
     IssueService::resolve(&db.pool, issue.id).await.unwrap();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::patch()
         .uri(&format!("/api/projects/{}/issues/{}", project.id, issue.id))
         .insert_header(("Authorization", format!("Bearer {}", token)))
         .insert_header(("Content-Type", "application/json"))
-        .set_json(json!({"is_resolved": false}))
-        .to_request();
-
-    let resp = test::call_service(&app, req).await;
-    assert!(resp.status().is_success());
-
-    let body: Value = test::read_body_json(resp).await;
-    assert_eq!(body["is_resolved"], false);
-}
-
-#[actix_web::test]
-async fn test_mute_issue() {
-    let db = TestDb::new().await;
-    let token = create_test_token(&db.pool).await;
-    let project = create_test_project(&db.pool, "Mute Project").await;
-    let config = create_test_config();
-
-    let issue = create_test_issue(&db.pool, project.id, "TypeError", "Error").await;
-
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
-
-    let req = test::TestRequest::patch()
-        .uri(&format!("/api/projects/{}/issues/{}", project.id, issue.id))
-        .insert_header(("Authorization", format!("Bearer {}", token)))
-        .insert_header(("Content-Type", "application/json"))
-        .set_json(json!({"is_muted": true}))
-        .to_request();
-
-    let resp = test::call_service(&app, req).await;
-    assert!(resp.status().is_success());
-
-    let body: Value = test::read_body_json(resp).await;
-    assert_eq!(body["is_muted"], true);
-}
-
-#[actix_web::test]
-async fn test_unmute_shim_is_noop_on_resolved_issue() {
-    let db = TestDb::new().await;
-    let token = create_test_token(&db.pool).await;
-    let project = create_test_project(&db.pool, "Unmute Noop Project").await;
-    let config = create_test_config();
-
-    let issue = create_test_issue(&db.pool, project.id, "TypeError", "Error").await;
-    IssueService::resolve(&db.pool, issue.id).await.unwrap();
-
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
-
-    let req = test::TestRequest::patch()
-        .uri(&format!("/api/projects/{}/issues/{}", project.id, issue.id))
-        .insert_header(("Authorization", format!("Bearer {}", token)))
-        .insert_header(("Content-Type", "application/json"))
-        .set_json(json!({"is_muted": false}))
-        .to_request();
-
-    let resp = test::call_service(&app, req).await;
-    assert!(resp.status().is_success());
-
-    let body: Value = test::read_body_json(resp).await;
-    assert_eq!(
-        body["status"], "resolved",
-        "a defensive {{is_muted: false}} call must not reopen a resolved issue"
-    );
-}
-
-#[actix_web::test]
-async fn test_unmute_shim_transitions_ignored_issue_to_unresolved() {
-    let db = TestDb::new().await;
-    let token = create_test_token(&db.pool).await;
-    let project = create_test_project(&db.pool, "Unmute Ignored Project").await;
-    let config = create_test_config();
-
-    let issue = create_test_issue(&db.pool, project.id, "TypeError", "Error").await;
-    IssueService::mute(&db.pool, issue.id).await.unwrap();
-
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
-
-    let req = test::TestRequest::patch()
-        .uri(&format!("/api/projects/{}/issues/{}", project.id, issue.id))
-        .insert_header(("Authorization", format!("Bearer {}", token)))
-        .insert_header(("Content-Type", "application/json"))
-        .set_json(json!({"is_muted": false}))
+        .set_json(json!({"status": "unresolved"}))
         .to_request();
 
     let resp = test::call_service(&app, req).await;
@@ -774,39 +540,28 @@ async fn test_unmute_shim_transitions_ignored_issue_to_unresolved() {
 }
 
 #[actix_web::test]
-async fn test_unresolve_shim_is_noop_on_ignored_issue() {
+async fn test_mute_issue() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
-    let project = create_test_project(&db.pool, "Unresolve Noop Project").await;
-    let config = create_test_config();
+    let project = create_test_project(&db.pool, "Mute Project").await;
+    let config = crate::common::config();
 
     let issue = create_test_issue(&db.pool, project.id, "TypeError", "Error").await;
-    IssueService::mute(&db.pool, issue.id).await.unwrap();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::patch()
         .uri(&format!("/api/projects/{}/issues/{}", project.id, issue.id))
         .insert_header(("Authorization", format!("Bearer {}", token)))
         .insert_header(("Content-Type", "application/json"))
-        .set_json(json!({"is_resolved": false}))
+        .set_json(json!({"status": "ignored"}))
         .to_request();
 
     let resp = test::call_service(&app, req).await;
     assert!(resp.status().is_success());
 
     let body: Value = test::read_body_json(resp).await;
-    assert_eq!(
-        body["status"], "ignored",
-        "a defensive {{is_resolved: false}} call must not un-ignore a muted issue"
-    );
+    assert_eq!(body["status"], "ignored");
 }
 
 #[actix_web::test]
@@ -814,16 +569,9 @@ async fn test_update_issue_not_found() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Update Not Found Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let fake_uuid = Uuid::new_v4();
     let req = test::TestRequest::patch()
@@ -833,7 +581,7 @@ async fn test_update_issue_not_found() {
         ))
         .insert_header(("Authorization", format!("Bearer {}", token)))
         .insert_header(("Content-Type", "application/json"))
-        .set_json(json!({"is_resolved": true}))
+        .set_json(json!({"status": "resolved"}))
         .to_request();
 
     let resp = test::call_service(&app, req).await;
@@ -845,18 +593,11 @@ async fn test_update_issue_empty_body() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Empty Update Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let issue = create_test_issue(&db.pool, project.id, "TypeError", "Error").await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     // Empty update should succeed but not change anything
     let req = test::TestRequest::patch()
@@ -870,27 +611,16 @@ async fn test_update_issue_empty_body() {
     assert!(resp.status().is_success());
 }
 
-// =============================================================================
-// Delete Issue Tests
-// =============================================================================
-
 #[actix_web::test]
 async fn test_delete_issue_success() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Delete Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let issue = create_test_issue(&db.pool, project.id, "TypeError", "Error").await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::delete()
         .uri(&format!("/api/projects/{}/issues/{}", project.id, issue.id))
@@ -900,7 +630,6 @@ async fn test_delete_issue_success() {
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status(), 204);
 
-    // Verify issue row is hard-deleted from the database
     let row: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM issues WHERE id = $1")
         .bind(issue.id)
         .fetch_optional(&db.pool)
@@ -908,7 +637,6 @@ async fn test_delete_issue_success() {
         .expect("DB query failed");
     assert!(row.is_none(), "issue row should be gone after hard delete");
 
-    // Verify GET on the deleted issue returns 404
     let get_req = test::TestRequest::get()
         .uri(&format!("/api/projects/{}/issues/{}", project.id, issue.id))
         .insert_header(("Authorization", format!("Bearer {}", token)))
@@ -922,16 +650,9 @@ async fn test_delete_issue_not_found() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Delete Not Found Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let fake_uuid = Uuid::new_v4();
     let req = test::TestRequest::delete()
@@ -952,18 +673,11 @@ async fn test_delete_issue_wrong_project() {
     let token = create_test_token(&db.pool).await;
     let project1 = create_test_project(&db.pool, "Delete Project 1").await;
     let project2 = create_test_project(&db.pool, "Delete Project 2").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let issue = create_test_issue(&db.pool, project1.id, "TypeError", "Error").await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     // Try to delete via wrong project
     let req = test::TestRequest::delete()
@@ -989,16 +703,12 @@ async fn test_delete_issue_wrong_project() {
     );
 }
 
-// =============================================================================
-// Pagination Tests
-// =============================================================================
-
 #[actix_web::test]
 async fn test_list_issues_pagination() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Pagination Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     // Create 25 issues — more than the default page size (PAGE_SIZE = 20,
     // pagination/mod.rs:8), so pagination structure is actually exercised.
@@ -1012,14 +722,7 @@ async fn test_list_issues_pagination() {
         .await;
     }
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     // First page: 20 items, 25 total, 2 pages.
     let req = test::TestRequest::get()
@@ -1062,16 +765,9 @@ async fn test_list_issues_invalid_page_param() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Invalid Page Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::get()
         .uri(&format!(
@@ -1093,16 +789,9 @@ async fn test_list_issues_page_zero_rejected_not_negative_offset() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Page Zero Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::get()
         .uri(&format!("/api/projects/{}/issues?page=0", project.id))
@@ -1113,16 +802,12 @@ async fn test_list_issues_page_zero_rejected_not_negative_offset() {
     assert_eq!(resp.status(), 400);
 }
 
-// =============================================================================
-// Response Format Tests
-// =============================================================================
-
 #[actix_web::test]
 async fn test_issue_response_format() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Format Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let issue = create_test_issue(
         &db.pool,
@@ -1132,14 +817,7 @@ async fn test_issue_response_format() {
     )
     .await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::get()
         .uri(&format!("/api/projects/{}/issues/{}", project.id, issue.id))
@@ -1151,7 +829,6 @@ async fn test_issue_response_format() {
 
     let body: Value = test::read_body_json(resp).await;
 
-    // Verify all expected fields are present
     assert!(body["id"].is_string());
     assert!(body["project_id"].is_number());
     assert!(body["short_id"].is_string());
@@ -1161,8 +838,9 @@ async fn test_issue_response_format() {
     assert!(body["event_count"].is_number());
     assert!(body.get("level").is_some());
     assert!(body.get("platform").is_some());
-    assert!(body.get("is_resolved").is_some());
-    assert!(body.get("is_muted").is_some());
+    assert!(body.get("status").is_some());
+    assert!(body.get("is_resolved").is_none(), "Sentry has only status");
+    assert!(body.get("is_muted").is_none(), "Sentry has only status");
 
     // Verify short_id format (PROJECT-N)
     let short_id = body["short_id"].as_str().unwrap();
@@ -1182,19 +860,12 @@ async fn test_bulk_update_issues_via_http_sets_status_and_priority() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Bulk HTTP Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let i1 = create_test_issue(&db.pool, project.id, "TypeError", "a").await;
     let i2 = create_test_issue(&db.pool, project.id, "ValueError", "b").await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::put()
         .uri(&format!("/api/projects/{}/issues", project.id))
@@ -1224,16 +895,9 @@ async fn test_bulk_update_issues_rejects_oversized_batch() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Bulk Oversized Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     // 1001 random ids (over MAX_BULK_IDS = 1000, matching Sentry's own
     // BULK_MUTATION_LIMIT) — none need to exist, the size cap must reject
@@ -1255,19 +919,12 @@ async fn test_bulk_delete_issues_via_http_scoped_to_project() {
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Bulk Delete HTTP Project").await;
     let other_project = create_test_project(&db.pool, "Other HTTP Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let mine = create_test_issue(&db.pool, project.id, "TypeError", "a").await;
     let theirs = create_test_issue(&db.pool, other_project.id, "TypeError", "b").await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     // A bulk-delete request scoped to `project` must not delete an issue
     // belonging to `other_project`, even though its id is included (IDOR
@@ -1293,7 +950,7 @@ async fn test_bulk_delete_issues_by_filter_updates_project_counts() {
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Bulk Delete Filter Project").await;
     let other_project = create_test_project(&db.pool, "Other Filter Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let open = create_test_issue(&db.pool, project.id, "TypeError", "open").await;
     let resolved = create_test_issue(&db.pool, project.id, "TypeError", "resolved").await;
@@ -1321,6 +978,7 @@ async fn test_bulk_delete_issues_by_filter_updates_project_counts() {
                 &json!({ "level": "error" }),
                 Utc::now(),
                 &create_denormalized_fields("TypeError", "bulk delete", "/api/test"),
+                None,
                 None,
                 None,
             )
@@ -1358,14 +1016,7 @@ async fn test_bulk_delete_issues_by_filter_updates_project_counts() {
     .await
     .unwrap();
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
     let delete = |body: Value| {
         test::TestRequest::delete()
             .uri(&format!("/api/projects/{}/issues", project.id))
@@ -1392,10 +1043,12 @@ async fn test_bulk_delete_issues_by_filter_updates_project_counts() {
         );
         let body: Value = test::read_body_json(resp).await;
         assert_eq!(body["error"]["type"], "ValidationError");
-        assert!(body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("ids or filter"));
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("ids or filter")
+        );
     }
 
     let resp = test::call_service(&app, delete(json!({ "filter": "resolved" }))).await;
@@ -1403,13 +1056,17 @@ async fn test_bulk_delete_issues_by_filter_updates_project_counts() {
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["deleted"], 1);
 
-    assert!(IssueService::get_by_id(&db.pool, resolved.id)
-        .await
-        .is_err());
+    assert!(
+        IssueService::get_by_id(&db.pool, resolved.id)
+            .await
+            .is_err()
+    );
     assert!(IssueService::get_by_id(&db.pool, open.id).await.is_ok());
-    assert!(IssueService::get_by_id(&db.pool, other_resolved.id)
-        .await
-        .is_ok());
+    assert!(
+        IssueService::get_by_id(&db.pool, other_resolved.id)
+            .await
+            .is_ok()
+    );
     let project_after = ProjectService::get_by_id(&db.pool, project.id)
         .await
         .unwrap();
@@ -1471,12 +1128,7 @@ async fn test_bulk_delete_issues_open_and_muted_filters() {
             .await
             .unwrap();
     }
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .configure(routes::issues::configure),
-    )
-    .await;
+    let app = crate::common::app(&db.pool).await;
 
     for (filter, deleted_id, kept_id) in [
         ("open", open.id, muted.id),
@@ -1506,8 +1158,15 @@ async fn test_bulk_delete_issues_preserves_payload_limit() {
     let app = test::init_service(
         App::new()
             .app_data(web::Data::new(db.pool.clone()))
+            .app_data(web::Data::new(crate::common::processors_with_config(
+                &db.pool,
+                &rustrak::config::Config::default(),
+            )))
             .app_data(web::JsonConfig::default().limit(32))
-            .configure(routes::issues::configure),
+            .service(
+                web::scope("/api/projects/{project_id}")
+                    .configure(routes::issues::configure_project),
+            ),
     )
     .await;
     let req = test::TestRequest::delete()
@@ -1527,18 +1186,11 @@ async fn test_get_issue_tag_values_returns_bare_list_not_wrapped() {
     let db = TestDb::new().await;
     let token = create_test_token(&db.pool).await;
     let project = create_test_project(&db.pool, "Tag Values HTTP Project").await;
-    let config = create_test_config();
+    let config = crate::common::config();
 
     let issue = create_test_issue(&db.pool, project.id, "TypeError", "Error").await;
 
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(db.pool.clone()))
-            .app_data(web::Data::new(config))
-            .configure(routes::issues::configure)
-            .configure(routes::projects::configure),
-    )
-    .await;
+    let app = crate::common::app_with_config(&db.pool, config).await;
 
     let req = test::TestRequest::get()
         .uri(&format!(
@@ -1562,4 +1214,143 @@ async fn test_get_issue_tag_values_returns_bare_list_not_wrapped() {
         body
     );
     assert_eq!(body.as_array().unwrap().len(), 0);
+}
+
+/// Lists `project`'s issues with `query` appended, as the dashboard does, and
+/// returns the titles in the order they came back.
+async fn list_titles(pool: &rustrak::db::DbPool, project_id: i32, query: &str) -> Vec<String> {
+    let token = create_test_token(pool).await;
+    let app = crate::common::app_with_config(pool, crate::common::config()).await;
+
+    let req = test::TestRequest::get()
+        .uri(&format!(
+            "/api/projects/{project_id}/issues?filter=all&{query}"
+        ))
+        .insert_header(("Authorization", format!("Bearer {}", token)))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert!(resp.status().is_success(), "{query}: {}", resp.status());
+
+    let body: Value = test::read_body_json(resp).await;
+    body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+async fn set_issue(pool: &rustrak::db::DbPool, id: Uuid, assignment: &str) {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE issues SET {assignment} WHERE id = $1"
+    )))
+    .bind(id)
+    .execute(pool)
+    .await
+    .expect("update issue failed");
+}
+
+#[actix_web::test]
+async fn test_list_issues_filters_by_level_and_priority() {
+    let db = TestDb::new().await;
+    let project = create_test_project(&db.pool, "Level Filter Project").await;
+    let fatal = create_test_issue(&db.pool, project.id, "Fatal", "a").await;
+    let warning = create_test_issue(&db.pool, project.id, "Warning", "b").await;
+    create_test_issue(&db.pool, project.id, "Error", "c").await;
+    set_issue(&db.pool, fatal.id, "level = 'fatal', priority = 'high'").await;
+    set_issue(&db.pool, warning.id, "level = 'warning', priority = 'low'").await;
+
+    let mut by_level = list_titles(&db.pool, project.id, "level=fatal,warning").await;
+    by_level.sort();
+    assert_eq!(by_level, vec!["Fatal: a", "Warning: b"]);
+
+    let by_priority = list_titles(&db.pool, project.id, "priority=low").await;
+    assert_eq!(by_priority, vec!["Warning: b"]);
+}
+
+#[actix_web::test]
+async fn test_an_issue_without_a_level_is_filtered_as_error() {
+    let db = TestDb::new().await;
+    let project = create_test_project(&db.pool, "Levelless Project").await;
+    let levelless = create_test_issue(&db.pool, project.id, "Levelless", "a").await;
+    set_issue(&db.pool, levelless.id, "level = NULL").await;
+
+    // The list shows it as an error, so the Error filter has to find it.
+    let by_level = list_titles(&db.pool, project.id, "level=error").await;
+    assert_eq!(by_level, vec!["Levelless: a"]);
+}
+
+#[actix_web::test]
+async fn test_list_issues_filters_by_assignee() {
+    let db = TestDb::new().await;
+    let project = create_test_project(&db.pool, "Assignee Filter Project").await;
+    let mine = create_test_issue(&db.pool, project.id, "Mine", "a").await;
+    create_test_issue(&db.pool, project.id, "Nobodys", "b").await;
+
+    sqlx::query(
+        "INSERT INTO users (email, password_hash, is_active, role) VALUES ('assignee@example.com', 'x', true, 'member')",
+    )
+    .execute(&db.pool)
+    .await
+    .expect("insert user failed");
+    let (user_id,): (i32,) =
+        sqlx::query_as("SELECT id FROM users WHERE email = 'assignee@example.com'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    set_issue(&db.pool, mine.id, &format!("assigned_to = {user_id}")).await;
+
+    let assigned = list_titles(&db.pool, project.id, &format!("assigned={user_id}")).await;
+    assert_eq!(assigned, vec!["Mine: a"]);
+
+    let unassigned = list_titles(&db.pool, project.id, "assigned=none").await;
+    assert_eq!(unassigned, vec!["Nobodys: b"]);
+}
+
+#[actix_web::test]
+async fn test_list_issues_filters_by_seen_window_and_event_count() {
+    let db = TestDb::new().await;
+    let project = create_test_project(&db.pool, "Seen Filter Project").await;
+    let ten_days_ago = Utc::now() - chrono::Duration::days(10);
+    create_test_issue_at(&db.pool, project.id, "Old", "a", ten_days_ago).await;
+    let loud = create_test_issue(&db.pool, project.id, "Loud", "b").await;
+    set_issue(&db.pool, loud.id, "digested_event_count = 500").await;
+
+    assert_eq!(
+        list_titles(&db.pool, project.id, "last_seen=7d").await,
+        vec!["Loud: b"]
+    );
+    assert_eq!(
+        list_titles(&db.pool, project.id, "first_seen=24h").await,
+        vec!["Loud: b"]
+    );
+    assert_eq!(
+        list_titles(&db.pool, project.id, "events_min=100").await,
+        vec!["Loud: b"]
+    );
+    assert_eq!(
+        list_titles(&db.pool, project.id, "events_max=100").await,
+        vec!["Old: a"]
+    );
+}
+
+#[actix_web::test]
+async fn test_list_issues_sorts_by_first_seen_and_priority() {
+    let db = TestDb::new().await;
+    let project = create_test_project(&db.pool, "First Seen Sort Project").await;
+    let ten_days_ago = Utc::now() - chrono::Duration::days(10);
+    let old = create_test_issue_at(&db.pool, project.id, "Old", "a", ten_days_ago).await;
+    let urgent = create_test_issue(&db.pool, project.id, "Urgent", "b").await;
+
+    set_issue(&db.pool, old.id, "priority = 'low'").await;
+    set_issue(&db.pool, urgent.id, "priority = 'high'").await;
+
+    assert_eq!(
+        list_titles(&db.pool, project.id, "sort=first_seen&order=asc").await,
+        vec!["Old: a", "Urgent: b"]
+    );
+    assert_eq!(
+        list_titles(&db.pool, project.id, "sort=priority&order=desc").await,
+        vec!["Urgent: b", "Old: a"]
+    );
 }

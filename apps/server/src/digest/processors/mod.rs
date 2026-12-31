@@ -1,99 +1,34 @@
-pub mod check_in;
+mod batch;
 pub mod event;
+mod feedback;
 pub mod logs;
-pub mod session;
+mod segment;
 pub mod span;
 pub mod span_v2;
+pub mod trace_metrics;
 pub mod transaction;
 
-pub use check_in::CheckInProcessor;
-pub(crate) use event::is_retryable_write_contention;
-pub use event::{Digested, ErrorProcessor};
+pub(crate) use event::{CommitMode, Prepared};
+pub use event::{Digested, ErrorProcessor, SpoolRef};
+pub(crate) use feedback::{ATTACHMENTS_KEY, Feedback};
 pub use logs::LogsProcessor;
-pub use session::{SessionItem, SessionProcessor};
 pub use span::SpanProcessor;
 pub use span_v2::SpanV2Processor;
+pub use trace_metrics::TraceMetricsProcessor;
 pub use transaction::TransactionProcessor;
 
-use crate::config::RateLimitConfig;
+use crate::config::Config;
 use crate::db::DbPool;
-use crate::error::AppResult;
-use crate::ingest::envelope::EnvelopeItemKind;
+use crate::digest::session_aggregator::SessionAggregator;
 use crate::services::sourcemap::SourceMapProvider;
-use crate::workers::session_aggregator::SessionAggregatorHandle;
-use chrono::{DateTime, Datelike, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-/// Cuts `s` to the `max_chars` of the VARCHAR column it is bound to. Postgres
-/// rejects a longer value and fails the whole envelope, SQLite stores it, and
-/// Relay truncates to its own `max_chars` instead of rejecting.
-pub(crate) fn clamp(s: &str, max_chars: usize) -> String {
-    s.chars().take(max_chars).collect()
-}
-
-/// [`clamp`] for a nullable column.
-pub(crate) fn clamp_opt(s: Option<String>, max_chars: usize) -> Option<String> {
-    s.map(|s| clamp(&s, max_chars))
-}
-
-/// The instant `epoch` seconds after 1970, if Postgres can store it as well.
-/// chrono reaches years Postgres rejects, and one such value failed the whole
-/// insert; an absurd device clock now reads as no timestamp at all.
-pub(crate) fn epoch_to_utc(epoch: f64) -> Option<DateTime<Utc>> {
-    if !epoch.is_finite() {
-        return None;
-    }
-    let secs = epoch.floor() as i64;
-    let nanos = ((epoch - epoch.floor()) * 1_000_000_000.0) as u32;
-    Utc.timestamp_opt(secs, nanos)
-        .single()
-        .filter(|dt| (1..=9999).contains(&dt.year()))
-}
-
-/// Whether `data[key]` is a timestamp from before 1970. Relay's
-/// `TimestampProcessor` drops an event or transaction carrying one, and removes
-/// such a span or breadcrumb from its event.
-pub(crate) fn is_stale(data: &serde_json::Value, key: &str) -> bool {
-    match data.get(key) {
-        Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|epoch| epoch < 0.0),
-        Some(serde_json::Value::String(s)) => {
-            DateTime::parse_from_rfc3339(s).is_ok_and(|dt| dt.timestamp_millis() < 0)
-        }
-        _ => false,
-    }
-}
-
-/// `level` as Relay's `Level::from_str` reads it. Relay removes anything else,
-/// so the caller's default applies.
-pub(crate) fn relay_level(raw: &str) -> Option<&'static str> {
-    Some(match raw {
-        "debug" => "debug",
-        "info" | "log" => "info",
-        "warning" => "warning",
-        "error" => "error",
-        "fatal" | "critical" => "fatal",
-        _ => return None,
-    })
-}
-
-/// A payload timestamp, as epoch seconds or RFC 3339.
-pub(crate) fn extract_timestamp(data: &serde_json::Value, key: &str) -> Option<DateTime<Utc>> {
-    let raw = data.get(key)?;
-    if let Some(epoch) = raw.as_f64() {
-        return epoch_to_utc(epoch);
-    }
-    raw.as_str()
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc))
-        .filter(|dt| (1..=9999).contains(&dt.year()))
-}
-
-/// The error digests this process currently owns: spawned by the ingest route
-/// and not finished yet, or committed and waiting for the durability
-/// checkpoint that lets their file be deleted.
+/// The error digests this process currently owns: queued by the ingest route
+/// or taken by recovery and not finished yet, or committed and waiting for
+/// their alerts and the removal of their file.
 ///
 /// The recovery worker consults it so a backlog is never replayed on top of
 /// the tasks already working through it. Before this existed, every scan
@@ -150,39 +85,37 @@ impl Drop for InFlightGuard {
             *count -= 1;
             if *count == 0 {
                 entries.remove(&self.key);
+                // A drained backlog gives its table back; amortised.
+                if entries.len() < entries.capacity() / 4 {
+                    entries.shrink_to_fit();
+                }
             }
         }
     }
 }
 
-/// Cap on concurrently running spawned digest tasks. Each holds a full
-/// payload plus its parsed JSON working set, so an unbounded spawn turns a
-/// burst of events into an unbounded memory spike; queued tasks wait holding
-/// only their metadata. The HTTP request path never waits on this gate:
-/// transactions and spans are persisted inline regardless of the backlog.
-pub(crate) const MAX_CONCURRENT_PROCESSING: usize = 16;
-
-/// The processor registry: one instance per processor, built once at startup
-/// and shared as application state. Mirrors Relay's `inner.processing` struct
-/// (relay-server/src/services/processor.rs) — each processor owns the
-/// dependencies it needs; per-request values travel in [`ProcessorCtx`].
-///
-/// This is the single dispatch surface for the ingest pipeline. Adding a new
-/// item type means adding a field here, a [`Route`] variant, and a `match` arm
-/// — the compiler enforces the rest.
+/// What the ingest pipeline hands envelope items to, built once at startup and
+/// shared as application state. Each processor owns the dependencies it
+/// needs; per-request values travel in [`ProcessorCtx`].
 pub struct Processors {
     pub errors: ErrorProcessor,
     pub transactions: TransactionProcessor,
-    pub sessions: SessionProcessor,
+    /// Session updates are counted in memory and flushed on its own cycle.
+    pub sessions: Arc<SessionAggregator>,
     pub logs: LogsProcessor,
     pub spans: SpanProcessor,
     pub spans_v2: SpanV2Processor,
-    pub check_ins: CheckInProcessor,
-    /// One gate for the spawned digest tasks — bounds peak memory
-    /// under bursts (see [`MAX_CONCURRENT_PROCESSING`]). Lives here,
-    /// not in a static, so every app instance (each test server) gets
-    /// its own budget.
+    pub trace_metrics: TraceMetricsProcessor,
+    /// Where session replay recordings are written.
+    pub replays: crate::services::replay::ReplayStore,
+    /// N+1 detection on stored transactions, off the request path.
+    pub performance: crate::digest::performance::PerformanceIssues,
+    /// The commit gate: one permit, which every digest transaction takes
+    /// for its batch. Taking it pauses the digest. Lives here, not in a
+    /// static, so every app instance (each test server) gets its own.
     pub processing_slot: Arc<tokio::sync::Semaphore>,
+    /// `Config::uptime_allow_private_networks`, for the uptime checks.
+    pub uptime_allow_private_networks: bool,
     /// Where digest outcomes are counted for the anonymous telemetry. The
     /// process-wide set unless a test hands in its own.
     counters: &'static crate::telemetry::Counters,
@@ -190,112 +123,61 @@ pub struct Processors {
 
 impl Processors {
     pub fn new(
-        ingest_dir: PathBuf,
-        rate_limit_config: RateLimitConfig,
+        config: &Config,
         sourcemap_provider: Arc<dyn SourceMapProvider>,
-        session_aggregator: Option<SessionAggregatorHandle>,
+        session_aggregator: Arc<SessionAggregator>,
     ) -> Self {
+        let errors = ErrorProcessor::new(config, sourcemap_provider);
         Self {
-            errors: ErrorProcessor::new(ingest_dir, rate_limit_config, sourcemap_provider),
+            processing_slot: Arc::clone(errors.commit_gate()),
+            errors,
             transactions: TransactionProcessor,
-            sessions: SessionProcessor::new(session_aggregator),
+            sessions: session_aggregator,
             logs: LogsProcessor,
             spans: SpanProcessor,
             spans_v2: SpanV2Processor,
-            check_ins: CheckInProcessor,
-            processing_slot: Arc::new(tokio::sync::Semaphore::const_new(MAX_CONCURRENT_PROCESSING)),
+            trace_metrics: TraceMetricsProcessor,
+            replays: crate::services::replay::ReplayStore::new(&config.replay_storage_path),
+            performance: crate::digest::performance::PerformanceIssues::new(&config.n_plus_one),
+            uptime_allow_private_networks: config.uptime_allow_private_networks,
             counters: crate::telemetry::Counters::global(),
         }
     }
 
-    /// Where alert notifications link to; see [`crate::config::Config::dashboard_url`].
-    pub fn with_dashboard_url(mut self, url: impl Into<String>) -> Self {
-        self.errors.dashboard_url = url.into();
+    /// Publishes issue events to `events`, the plugin host's.
+    pub fn with_plugin_events(mut self, events: crate::plugins::events::PluginEvents) -> Self {
+        self.errors.plugin_events = events;
         self
     }
 
     pub fn with_counters(mut self, counters: &'static crate::telemetry::Counters) -> Self {
         self.counters = counters;
+        self.errors.counters = counters;
         self
     }
 
     pub fn counters(&self) -> &'static crate::telemetry::Counters {
         self.counters
     }
-}
 
-/// A processor for one category of envelope work.
-///
-/// One impl per [`Route`]. Mirrors Relay's `Processor` trait
-/// (relay-server/src/processing/mod.rs): static dispatch, no `dyn`.
-///
-/// The return type is spelled `impl Future + Send` (RPITIT) rather than a bare
-/// `async fn` so the future is guaranteed `Send` — processors run inside
-/// `tokio::spawn` — and to avoid the `async_fn_in_trait` lint under `-D warnings`.
-pub trait Processor {
-    /// The unit of work this processor consumes (extracted from an `EnvelopeItemKind`).
-    type Input;
-
-    /// Process one unit of work. Errors are logged by the caller and never
-    /// abort sibling items in the same envelope.
-    fn process(
-        &self,
-        work: Self::Input,
-        ctx: &ProcessorCtx,
-    ) -> impl std::future::Future<Output = AppResult<()>> + Send;
-}
-
-/// Identifies which processor handles a given envelope item.
-///
-/// Pure routing — no DB, no side effects. This is the single source of truth
-/// for "which processor owns this item type", mirroring Relay's
-/// `ProcessingGroup` (relay-server/src/services/processor.rs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Route {
-    /// Error/exception events — durable two-phase digest (temp file + worker).
-    Error,
-    /// Performance transactions — direct store, no grouping.
-    Transaction,
-    /// Session health updates and aggregates.
-    Session,
-    /// Standalone logs — direct store, no grouping.
-    Log,
-    /// Standalone spans — direct store, no grouping.
-    Span,
-    /// Standalone spans, Spans Protocol v2 (batched container) — direct
-    /// store, no grouping.
-    SpanV2,
-    /// Monitor check-ins (Sentry Crons) — direct store, upserts the monitor.
-    CheckIn,
-    /// Forward-compatible catch-all: logged and dropped, never processed.
-    Ignored,
-}
-
-/// Maps an envelope item to the processor that owns it.
-///
-/// Exhaustiveness is compiler-enforced: a new `EnvelopeItemKind` variant
-/// without a route arm is a build error, never a silent drop.
-pub fn route(item: &EnvelopeItemKind) -> Route {
-    match item {
-        EnvelopeItemKind::Event(_) => Route::Error,
-        EnvelopeItemKind::Transaction(_) => Route::Transaction,
-        EnvelopeItemKind::Session(_) | EnvelopeItemKind::Sessions(_) => Route::Session,
-        EnvelopeItemKind::Log(_) => Route::Log,
-        EnvelopeItemKind::Span(_) => Route::Span,
-        EnvelopeItemKind::SpanV2Batch(_) => Route::SpanV2,
-        EnvelopeItemKind::CheckIn(_) => Route::CheckIn,
-        EnvelopeItemKind::Other(_, _) => Route::Ignored,
+    /// [`ErrorProcessor::admit`], counting what it sheds.
+    pub fn admit(&self, pending: i64) -> crate::error::AppResult<()> {
+        self.errors.admit(pending, self.counters)
     }
 }
 
-/// Shared context injected into all processors.
-/// Add new fields here — not to individual processor signatures.
+/// The per-request values a processor reads.
 pub struct ProcessorCtx {
     pub pool: DbPool,
     pub project_id: i32,
     pub event_id: Uuid,
     pub ingested_at: DateTime<Utc>,
     pub remote_addr: Option<String>,
+    /// False when the project has turned agents off: AI spans are then left
+    /// out wherever spans are stored, and the rest of the trace is kept.
+    pub keep_ai_spans: bool,
+    /// What to take out of a transaction or span where it is parsed.
+    pub scrub: crate::ingest::scrub::Scrub,
 }
 
 #[cfg(test)]
@@ -316,6 +198,16 @@ mod in_flight_tests {
         drop(guard);
         assert!(!registry.contains(1, id));
         assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn a_drained_backlog_shrinks_the_registry() {
+        let registry = Arc::new(InFlightDigests::default());
+        let guards: Vec<_> = (0..10_000)
+            .map(|_| registry.register(1, Uuid::new_v4()))
+            .collect();
+        drop(guards);
+        assert!(registry.entries.lock().unwrap().capacity() < 100);
     }
 
     #[test]

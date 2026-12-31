@@ -1,5 +1,5 @@
-import type { RustrakError, User } from '@rustrak/client';
-import { createClient } from './rustrak';
+import type { RustrakError, UserResponse } from '@rustrak/client';
+import { api } from './rustrak';
 
 /**
  * Whether there is a session, and if not, why not.
@@ -12,7 +12,7 @@ import { createClient } from './rustrak';
  * allowed", which login also does not fix.
  */
 export type CurrentUser =
-  | { state: 'authenticated'; user: User }
+  | { state: 'authenticated'; user: UserResponse }
   | { state: 'anonymous' }
   | { state: 'unavailable'; error: RustrakError };
 
@@ -25,13 +25,10 @@ export type CurrentUser =
  * and zone are columns on the user row), and the account screens. A type two
  * consumers both need goes *down* into `shared`, never sideways — and
  * `shared/api` already owns client construction, so the read belongs beside
- * it. Under Next the same collision produced the same answer for the same
- * reason, and the layer-direction rule is what caught the import that tried
- * the other way round.
+ * it.
  */
 export async function getCurrentUser(): Promise<CurrentUser> {
-  const client = await createClient();
-  const result = await client.auth.getCurrentUser();
+  const result = await api().auth.getCurrentUser();
 
   if (result.success) {
     return { state: 'authenticated', user: result.data };
@@ -87,7 +84,11 @@ export function createSessionStore(
     ensure() {
       if (inFlight) return inFlight;
 
-      const request = read().then(publish);
+      // A `set()` or `clear()` while this was out is newer than its answer:
+      // a sign-in that lands before the sign-out's 401 must not be undone.
+      const request: Promise<CurrentUser> = read().then((answer) =>
+        inFlight === request ? publish(answer) : (settled ?? answer),
+      );
       inFlight = request;
 
       const forget = () => {

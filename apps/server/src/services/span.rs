@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use sqlx::Row;
+use sqlx::{FromRow, QueryBuilder, Row};
 
 use crate::db::DbPool;
+use crate::db::dialect::{bucket, bucket_time, in_list, json_list, since_utc};
+use crate::db::payload::Stored;
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    span_attributes, AgentDurationPoint, AgentModelRow, AgentSummary, AgentTimeseriesPoint,
-    AgentToolRow, AgentTraceSummary, GenAiBreakdownRow, SpanDetailResponse, SpanResponse,
+    AgentConversation, AgentConversationSummary, AgentDurationPoint, AgentModelRow, AgentSummary,
+    AgentTimeseriesPoint, AgentToolRow, AgentTraceSummary, ConversationSpan, GenAiBreakdownRow,
+    SpanColumns, SpanDetailResponse, SpanResponse, span_attributes,
 };
 use crate::services::transaction::percentile_cont;
 
@@ -46,6 +49,43 @@ fn span_from_row(row: &<crate::db::Db as sqlx::Database>::Row) -> SpanResponse {
     }
 }
 
+/// The one read of `spans.data`: the span object as the SDK sent it, and its
+/// position in its transaction's `spans` ([`SpanColumns::expand`]). The row
+/// selects `data`, `payload`, `tags` and the span columns `SpanColumns`
+/// names.
+pub(crate) async fn span_data(
+    pool: &DbPool,
+    row: &<crate::db::Db as sqlx::Database>::Row,
+) -> AppResult<(Option<u64>, serde_json::Value)> {
+    let data = Stored::from_row(row)?.read(pool).await?;
+    Ok(span_columns(row).expand(data))
+}
+
+/// The same read, as the span object a transaction's `spans` would hold
+/// ([`SpanColumns::object`]).
+pub(crate) async fn span_object(
+    pool: &DbPool,
+    row: &<crate::db::Db as sqlx::Database>::Row,
+) -> AppResult<serde_json::Value> {
+    let data = Stored::from_row(row)?.read(pool).await?;
+    Ok(span_columns(row).object(data))
+}
+
+fn span_columns(row: &<crate::db::Db as sqlx::Database>::Row) -> SpanColumns {
+    SpanColumns {
+        span_id: row.get("span_id"),
+        parent_span_id: row.get("parent_span_id"),
+        op: row.get("op"),
+        description: row.get("description"),
+        status: row.get("status"),
+        segment_id: row.get("segment_id"),
+        start_timestamp: row.get("start_timestamp"),
+        timestamp: row.get("timestamp"),
+        exclusive_time_ms: row.get("exclusive_time_ms"),
+        tags: row.get("tags"),
+    }
+}
+
 /// The scope every agents-dashboard aggregate is read through.
 ///
 /// `environment` is bound as one parameter used twice — `($n IS NULL OR
@@ -73,6 +113,61 @@ impl AgentFilters {
     fn sql(&self, index: usize) -> String {
         format!("AND (${index} IS NULL OR environment = ${index})")
     }
+}
+
+/// What narrows and ranks the agent traces list, beyond [`AgentFilters`].
+#[derive(Debug, Default, Clone)]
+pub struct AgentTraceFilters {
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub tool: Option<String>,
+    /// Only traces with a failing AI span.
+    pub errors: bool,
+    pub sort: AgentTraceSort,
+    pub order: crate::pagination::SortOrder,
+}
+
+/// How the agent traces are ranked.
+#[derive(Debug, Default, Clone, Copy, serde::Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTraceSort {
+    #[default]
+    Newest,
+    /// The longest AI span, which is what the list shows as the duration.
+    Duration,
+    Tokens,
+    LlmCalls,
+    ToolCalls,
+    Errors,
+}
+
+impl AgentTraceSort {
+    fn column(self) -> &'static str {
+        match self {
+            Self::Newest => "started_at",
+            Self::Duration => "longest",
+            Self::Tokens => "total_tokens",
+            Self::LlmCalls => "llm_call_count",
+            Self::ToolCalls => "tool_call_count",
+            Self::Errors => "error_count",
+        }
+    }
+}
+
+/// The `HAVING` of the traces list: binds `$3..=$6` -- agent, model, tool,
+/// and whether only failing traces count.
+/// The agent traces' filters, `$3` to `$6`: the model and the tool are
+/// each a list ([`json_list`]), a trace matching any of its values.
+fn trace_having() -> String {
+    format!(
+        "HAVING ($3 IS NULL OR SUM(CASE WHEN gen_ai_agent_name = $3 THEN 1 ELSE 0 END) > 0) \
+         AND ($4 IS NULL OR SUM(CASE WHEN {} THEN 1 ELSE 0 END) > 0) \
+         AND ($5 IS NULL OR SUM(CASE WHEN {} THEN 1 ELSE 0 END) > 0) \
+         AND ($6 = FALSE OR SUM(CASE WHEN status IS NOT NULL AND status <> 'ok' THEN 1 ELSE 0 END) > 0)",
+        in_list("COALESCE(gen_ai_response_model, gen_ai_request_model)", 4),
+        in_list("gen_ai_tool_name", 5),
+    )
 }
 
 pub struct SpanService;
@@ -129,6 +224,43 @@ pub struct SpanFilters {
     pub status: Option<String>,
     pub trace_id: Option<String>,
     pub operation_type: Option<String>,
+    /// Only the spans that started in the last this many hours; all time
+    /// when `None`.
+    pub period_hours: Option<i64>,
+}
+
+impl SpanFilters {
+    /// The `FROM` of a span list. Narrowed to a trace, SQLite is held to the
+    /// trace's index: with no planner statistics it walks the project's
+    /// spans in the list's order instead, every one of them for a trace of
+    /// a few (1.4 s over 2M spans). Postgres picks it by itself.
+    fn from(&self) -> &'static str {
+        if cfg!(not(feature = "postgres")) && self.trace_id.is_some() {
+            " FROM spans INDEXED BY idx_spans_project_trace"
+        } else {
+            " FROM spans"
+        }
+    }
+
+    /// `WHERE ...` for the project's spans these filters keep. Only the
+    /// filters asked for reach the SQL: a guard such as `$2 IS NULL OR op =
+    /// $3` hides from SQLite, which plans before it sees a value, that the
+    /// column is compared at all.
+    fn push_where(&self, qb: &mut QueryBuilder<crate::db::Db>, project_id: i32) {
+        qb.push(" WHERE project_id = ").push_bind(project_id);
+        for (column, value) in [
+            ("op", &self.op),
+            ("status", &self.status),
+            ("trace_id", &self.trace_id),
+            ("gen_ai_operation_type", &self.operation_type),
+        ] {
+            if let Some(value) = value {
+                qb.push(format!(" AND {column} = "))
+                    .push_bind(value.clone());
+            }
+        }
+        qb.push(" ").push(span_time_filter(self.period_hours));
+    }
 }
 
 impl SpanService {
@@ -144,43 +276,49 @@ impl SpanService {
         project_id: i32,
         id: uuid::Uuid,
     ) -> AppResult<SpanDetailResponse> {
-        let row = sqlx::query(
+        let row = sqlx::query(concat!(
             r#"
-            SELECT id, transaction_id, span_id, trace_id, parent_span_id,
-                   op, description, status,
+            SELECT id, transaction_id, span_id, trace_id, "#,
+            crate::span_hex_id!("parent_span_id"),
+            ", op, ",
+            crate::span_description!(),
+            r#", status,
                    start_timestamp, timestamp, duration_ms, exclusive_time_ms,
-                   is_segment, segment_id, platform, release, environment,
+                   is_segment, "#,
+            crate::span_hex_id!("segment_id"),
+            ", ",
+            crate::span_scope!(),
+            r#",
                    gen_ai_operation_type, gen_ai_agent_name,
                    gen_ai_request_model, gen_ai_response_model,
                    gen_ai_tool_name, gen_ai_conversation_id,
                    gen_ai_usage_input_tokens, gen_ai_usage_output_tokens,
                    gen_ai_usage_total_tokens,
-                   tags, data
+                   tags, data, payload
             FROM spans
             WHERE id = $1 AND project_id = $2
-            "#,
-        )
+            "#
+        ))
         .bind(id)
         .bind(project_id)
         .fetch_optional(pool)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Span {} not found", id)))?;
 
-        let data: serde_json::Value = row.get("data");
-
         Ok(SpanDetailResponse {
             span: span_from_row(&row),
-            attributes: span_attributes(&data),
+            attributes: span_attributes(&span_data(pool, &row).await?.1),
             tags: row.get("tags"),
         })
     }
 
     /// Lists spans for a project with offset-based pagination (newest by
-    /// start_timestamp first), optionally filtered by op/status/trace_id.
+    /// start_timestamp first), optionally filtered by op/status/trace_id and
+    /// a window.
     ///
-    /// Each filter uses a `($n IS NULL OR col = $m)` guard so a `None` is a
-    /// no-op — static SQL, positional binds (dialect-safe across Postgres and
-    /// SQLite). Returns (rows, total).
+    /// Returns the page and how many rows match, counted no further than one
+    /// past [`MAX_HITS`](crate::pagination::MAX_HITS): on a table of tens of
+    /// millions an exact count reads every one of the project's spans.
     pub async fn list_offset(
         pool: &DbPool,
         project_id: i32,
@@ -188,69 +326,44 @@ impl SpanService {
         per_page: i64,
         filters: &SpanFilters,
     ) -> AppResult<(Vec<SpanResponse>, i64)> {
-        let page = page.max(1);
-        let per_page = per_page.clamp(1, 100);
-        let offset = (page - 1) * per_page;
+        let offset = crate::pagination::offset(page, per_page);
 
-        let total_count: (i64,) = sqlx::query_as(
-            r#"
-            SELECT COUNT(*) FROM spans
-            WHERE project_id = $1
-              AND ($2 IS NULL OR op = $3)
-              AND ($4 IS NULL OR status = $5)
-              AND ($6 IS NULL OR trace_id = $7)
-              AND ($8 IS NULL OR gen_ai_operation_type = $9)
-            "#,
-        )
-        .bind(project_id)
-        .bind(filters.op.as_deref())
-        .bind(filters.op.as_deref())
-        .bind(filters.status.as_deref())
-        .bind(filters.status.as_deref())
-        .bind(filters.trace_id.as_deref())
-        .bind(filters.trace_id.as_deref())
-        .bind(filters.operation_type.as_deref())
-        .bind(filters.operation_type.as_deref())
-        .fetch_one(pool)
-        .await?;
+        let mut count = QueryBuilder::new("SELECT COUNT(*) FROM (SELECT 1");
+        count.push(filters.from());
+        filters.push_where(&mut count, project_id);
+        count
+            .push(" LIMIT ")
+            .push_bind(crate::pagination::MAX_HITS + 1)
+            .push(") AS hits");
+        let (hits,): (i64,) = count.build_query_as().fetch_one(pool).await?;
 
-        let rows = sqlx::query(
-            r#"
-            SELECT id, transaction_id, span_id, trace_id, parent_span_id,
-                   op, description, status,
-                   start_timestamp, timestamp, duration_ms, exclusive_time_ms,
-                   is_segment, segment_id, platform, release, environment,
-                   gen_ai_operation_type, gen_ai_agent_name,
-                   gen_ai_request_model, gen_ai_response_model,
-                   gen_ai_tool_name, gen_ai_conversation_id,
-                   gen_ai_usage_input_tokens, gen_ai_usage_output_tokens, gen_ai_usage_total_tokens
-            FROM spans
-            WHERE project_id = $1
-              AND ($2 IS NULL OR op = $3)
-              AND ($4 IS NULL OR status = $5)
-              AND ($6 IS NULL OR trace_id = $7)
-              AND ($8 IS NULL OR gen_ai_operation_type = $9)
-            ORDER BY start_timestamp DESC, id DESC
-            LIMIT $10 OFFSET $11
-            "#,
-        )
-        .bind(project_id)
-        .bind(filters.op.as_deref())
-        .bind(filters.op.as_deref())
-        .bind(filters.status.as_deref())
-        .bind(filters.status.as_deref())
-        .bind(filters.trace_id.as_deref())
-        .bind(filters.trace_id.as_deref())
-        .bind(filters.operation_type.as_deref())
-        .bind(filters.operation_type.as_deref())
-        .bind(per_page)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
+        let mut select = QueryBuilder::new(concat!(
+            "SELECT id, transaction_id, span_id, trace_id, ",
+            crate::span_hex_id!("parent_span_id"),
+            ", op, ",
+            crate::span_description!(),
+            ", status, \
+                    start_timestamp, timestamp, duration_ms, exclusive_time_ms, \
+                    is_segment, ",
+            crate::span_hex_id!("segment_id"),
+            ", ",
+            crate::span_scope!(),
+            ", \
+                    gen_ai_operation_type, gen_ai_agent_name, \
+                    gen_ai_request_model, gen_ai_response_model, \
+                    gen_ai_tool_name, gen_ai_conversation_id, \
+                    gen_ai_usage_input_tokens, gen_ai_usage_output_tokens, gen_ai_usage_total_tokens"
+        ));
+        select.push(filters.from());
+        filters.push_where(&mut select, project_id);
+        select
+            .push(" ORDER BY start_timestamp DESC, id DESC LIMIT ")
+            .push_bind(per_page)
+            .push(" OFFSET ")
+            .push_bind(offset);
+        let rows = select.build().fetch_all(pool).await?;
 
-        let spans: Vec<SpanResponse> = rows.iter().map(span_from_row).collect();
-
-        Ok((spans, total_count.0))
+        Ok((rows.iter().map(span_from_row).collect(), hits))
     }
 
     /// Time-bucketed count of `gen_ai.operation.type = 'agent'` spans —
@@ -287,64 +400,30 @@ impl SpanService {
         period_hours: Option<i64>,
         interval_hours: i64,
     ) -> AppResult<Vec<AgentDurationPoint>> {
-        let interval_seconds = interval_hours.max(1) * 3600;
         let scope = filters.sql(2);
-
-        #[cfg(feature = "postgres")]
-        let rows: Vec<(DateTime<Utc>, f64)> = {
-            let time_filter = pg_span_time_filter(period_hours);
-            let sql = format!(
-                r#"
-                SELECT
-                    to_timestamp(
-                        floor(extract(epoch FROM start_timestamp) / {interval_seconds}) * {interval_seconds}
-                    ) AS bucket,
-                    duration_ms
-                FROM spans
-                WHERE project_id = $1
-                  AND gen_ai_operation_type IN ('agent', 'ai_client')
-                  AND duration_ms IS NOT NULL
-                  {scope}
-                  {time_filter}
-                ORDER BY bucket ASC
-                "#,
-            );
-            sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
-                .bind(project_id)
-                .bind(filters.environment.as_deref())
-                .fetch_all(pool)
-                .await?
-        };
-
-        #[cfg(not(feature = "postgres"))]
-        let rows: Vec<(DateTime<Utc>, f64)> = {
-            let time_filter = sqlite_span_time_filter(period_hours);
-            let sql = format!(
-                r#"
-                SELECT
-                    strftime('%Y-%m-%dT%H:%M:%SZ', (CAST(strftime('%s', start_timestamp) AS INTEGER) / {interval_seconds}) * {interval_seconds}, 'unixepoch') AS bucket,
-                    duration_ms
-                FROM spans
-                WHERE project_id = ?1
-                  AND gen_ai_operation_type IN ('agent', 'ai_client')
-                  AND duration_ms IS NOT NULL
-                  {scope}
-                  {time_filter}
-                ORDER BY bucket ASC
-                "#,
-            );
-            let raw: Vec<(String, f64)> = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
-                .bind(project_id)
-                .bind(filters.environment.as_deref())
-                .fetch_all(pool)
-                .await?;
-            raw.into_iter()
-                .map(|(bucket, duration)| {
-                    let bucket = crate::models::session::parse_ts(&bucket).unwrap_or_else(Utc::now);
-                    (bucket, duration)
-                })
-                .collect()
-        };
+        let time_filter = span_time_filter(period_hours);
+        let sql = format!(
+            r#"
+            SELECT {bucket} AS bucket, duration_ms
+            FROM spans
+            WHERE project_id = $1
+              AND gen_ai_operation_type IN ('agent', 'ai_client')
+              AND duration_ms IS NOT NULL
+              {scope}
+              {time_filter}
+            ORDER BY bucket ASC
+            "#,
+            bucket = bucket("start_timestamp", interval_hours.max(1) * 3600),
+        );
+        let raw: Vec<(i64, f64)> = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+            .bind(project_id)
+            .bind(filters.environment.as_deref())
+            .fetch_all(pool)
+            .await?;
+        let rows = raw
+            .into_iter()
+            .map(|(bucket, duration)| Ok((bucket_time(bucket)?, duration)))
+            .collect::<AppResult<Vec<(DateTime<Utc>, f64)>>>()?;
 
         // Group consecutive same-bucket rows (already ORDER BY bucket ASC)
         // and compute avg/p95 per bucket in Rust.
@@ -467,10 +546,7 @@ impl SpanService {
         period_hours: Option<i64>,
         filters: &AgentFilters,
     ) -> AppResult<AgentSummary> {
-        #[cfg(feature = "postgres")]
-        let time_filter = pg_span_time_filter(period_hours);
-        #[cfg(not(feature = "postgres"))]
-        let time_filter = sqlite_span_time_filter(period_hours);
+        let time_filter = span_time_filter(period_hours);
 
         let scope = filters.sql(2);
         let sql = format!(
@@ -526,12 +602,16 @@ impl SpanService {
             values.iter().sum::<f64>() / values.len() as f64
         };
 
+        let count =
+            |key: &str| -> AppResult<i64> { Ok(row.try_get::<Option<i64>, _>(key)?.unwrap_or(0)) };
         Ok(AgentSummary {
-            agent_runs: row.try_get("agent_runs").unwrap_or(0),
-            llm_calls: row.try_get("llm_calls").unwrap_or(0),
-            tool_calls: row.try_get("tool_calls").unwrap_or(0),
-            error_count: row.try_get("error_count").unwrap_or(0),
-            total_tokens: row.try_get("total_tokens").unwrap_or(0.0),
+            agent_runs: count("agent_runs")?,
+            llm_calls: count("llm_calls")?,
+            tool_calls: count("tool_calls")?,
+            error_count: count("error_count")?,
+            total_tokens: row
+                .try_get::<Option<f64>, _>("total_tokens")?
+                .unwrap_or(0.0),
             avg_duration_ms,
             p95_duration_ms: percentile_cont(&values, 0.95),
         })
@@ -544,10 +624,7 @@ impl SpanService {
         period_hours: Option<i64>,
         filters: &AgentFilters,
     ) -> AppResult<Vec<AgentModelRow>> {
-        #[cfg(feature = "postgres")]
-        let time_filter = pg_span_time_filter(period_hours);
-        #[cfg(not(feature = "postgres"))]
-        let time_filter = sqlite_span_time_filter(period_hours);
+        let time_filter = span_time_filter(period_hours);
 
         let scope = filters.sql(2);
         // Response model where reported, request model otherwise: a failed
@@ -559,11 +636,16 @@ impl SpanService {
             SELECT COALESCE(gen_ai_response_model, gen_ai_request_model) AS model,
                    duration_ms,
                    status,
-                   COALESCE(gen_ai_usage_input_tokens, 0)            AS input_tokens,
-                   COALESCE(gen_ai_usage_cached_input_tokens, 0)     AS cached_input_tokens,
-                   COALESCE(gen_ai_usage_output_tokens, 0)           AS output_tokens,
-                   COALESCE(gen_ai_usage_reasoning_output_tokens, 0) AS reasoning_output_tokens,
-                   COALESCE(gen_ai_usage_total_tokens, 0)            AS total_tokens
+                   CAST(COALESCE(gen_ai_usage_input_tokens, 0) AS DOUBLE PRECISION)
+                       AS input_tokens,
+                   CAST(COALESCE(gen_ai_usage_cached_input_tokens, 0) AS DOUBLE PRECISION)
+                       AS cached_input_tokens,
+                   CAST(COALESCE(gen_ai_usage_output_tokens, 0) AS DOUBLE PRECISION)
+                       AS output_tokens,
+                   CAST(COALESCE(gen_ai_usage_reasoning_output_tokens, 0) AS DOUBLE PRECISION)
+                       AS reasoning_output_tokens,
+                   CAST(COALESCE(gen_ai_usage_total_tokens, 0) AS DOUBLE PRECISION)
+                       AS total_tokens
             FROM spans
             WHERE project_id = $1
               AND gen_ai_operation_type = 'ai_client'
@@ -585,18 +667,19 @@ impl SpanService {
         for row in &rows {
             let model: String = row.get("model");
             let entry = tokens.entry(model.clone()).or_insert([0.0; 5]);
-            // Read as f64 with a fallback: SQLite hands back INTEGER for a
-            // column whose every value is a zero literal.
-            let read = |key: &str| -> f64 {
-                row.try_get::<f64, _>(key)
-                    .or_else(|_| row.try_get::<i64, _>(key).map(|v| v as f64))
-                    .unwrap_or(0.0)
-            };
-            entry[0] += read("input_tokens");
-            entry[1] += read("cached_input_tokens");
-            entry[2] += read("output_tokens");
-            entry[3] += read("reasoning_output_tokens");
-            entry[4] += read("total_tokens");
+            // CAST in SQL: SQLite hands back INTEGER for a zero literal.
+            for (i, key) in [
+                "input_tokens",
+                "cached_input_tokens",
+                "output_tokens",
+                "reasoning_output_tokens",
+                "total_tokens",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                entry[i] += row.try_get::<f64, _>(key)?;
+            }
 
             latency_rows.push((model, row.get("duration_ms"), row.get("status")));
         }
@@ -628,10 +711,7 @@ impl SpanService {
         period_hours: Option<i64>,
         filters: &AgentFilters,
     ) -> AppResult<Vec<AgentToolRow>> {
-        #[cfg(feature = "postgres")]
-        let time_filter = pg_span_time_filter(period_hours);
-        #[cfg(not(feature = "postgres"))]
-        let time_filter = sqlite_span_time_filter(period_hours);
+        let time_filter = span_time_filter(period_hours);
 
         let scope = filters.sql(2);
         let sql = format!(
@@ -684,6 +764,213 @@ impl SpanService {
         Ok(rows.into_iter().map(|(env,)| env).collect())
     }
 
+    /// A page of conversations, the most recently active first: every trace
+    /// carrying a `gen_ai.conversation.id` on any span is a turn of it, and
+    /// all the AI spans of its turns count -- several SDKs only tag the agent
+    /// span with the id, not the model and tool calls under it.
+    pub async fn agent_conversations(
+        pool: &DbPool,
+        project_id: i32,
+        page: i64,
+        per_page: i64,
+        period_hours: Option<i64>,
+        filters: &AgentFilters,
+    ) -> AppResult<(Vec<AgentConversationSummary>, i64)> {
+        let offset = crate::pagination::offset(page, per_page);
+        let scope = filters.sql(2);
+        let time_filter = span_time_filter(period_hours);
+        let turns = format!(
+            "SELECT DISTINCT gen_ai_conversation_id AS conversation_id, trace_id FROM spans \
+             WHERE project_id = $1 AND gen_ai_conversation_id IS NOT NULL AND trace_id IS NOT NULL \
+             {scope} {time_filter}"
+        );
+
+        // Counted through the page's own join: a conversation whose turns hold
+        // no AI span is never a row, so it is never counted either.
+        let total: (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(DISTINCT t.conversation_id) FROM ({turns}) t \
+             JOIN spans s ON s.project_id = $1 AND s.trace_id = t.trace_id \
+                         AND s.gen_ai_operation_type IS NOT NULL"
+        )))
+        .bind(project_id)
+        .bind(filters.environment.as_deref())
+        .fetch_one(pool)
+        .await?;
+
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"
+            SELECT t.conversation_id,
+                   COUNT(DISTINCT t.trace_id) AS turn_count,
+                   SUM(CASE WHEN s.gen_ai_operation_type = 'ai_client' THEN 1 ELSE 0 END) AS llm_call_count,
+                   SUM(CASE WHEN s.gen_ai_operation_type = 'tool' THEN 1 ELSE 0 END) AS tool_call_count,
+                   CAST(SUM(CASE WHEN s.gen_ai_operation_type = 'agent' THEN 0
+                                 ELSE COALESCE(s.gen_ai_usage_total_tokens, 0) END)
+                        AS DOUBLE PRECISION) AS total_tokens,
+                   SUM(CASE WHEN s.status IS NOT NULL AND s.status <> 'ok' THEN 1 ELSE 0 END) AS error_count,
+                   COALESCE(MIN(s.start_timestamp), MIN(s.timestamp)) AS first_seen,
+                   COALESCE(MAX(s.start_timestamp), MAX(s.timestamp)) AS last_seen
+            FROM ({turns}) t
+            JOIN spans s ON s.project_id = $1 AND s.trace_id = t.trace_id
+                        AND s.gen_ai_operation_type IS NOT NULL
+            GROUP BY t.conversation_id
+            ORDER BY COALESCE(MAX(s.start_timestamp), MAX(s.timestamp)) IS NULL,
+                     last_seen DESC, t.conversation_id ASC
+            LIMIT $3 OFFSET $4
+            "#
+        )))
+        .bind(project_id)
+        .bind(filters.environment.as_deref())
+        .bind(per_page)
+        .bind(offset)
+        .fetch_all(pool)
+        .await?;
+
+        // The page's agents in one query, of the same turns each row counts:
+        // the window and environment too. One per row was a scan of the
+        // turns per row.
+        let ids: Vec<String> = rows.iter().map(|row| row.get("conversation_id")).collect();
+        #[cfg(feature = "postgres")]
+        let (in_page, ids_param) = ("= ANY($3)", ids);
+        #[cfg(not(feature = "postgres"))]
+        let (in_page, ids_param) = (
+            "IN (SELECT value FROM json_each($3))",
+            serde_json::to_string(&ids).unwrap_or_default(),
+        );
+        let agent_rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"
+            SELECT t.conversation_id, s.gen_ai_agent_name
+            FROM ({turns}) t
+            JOIN spans s ON s.project_id = $1 AND s.trace_id = t.trace_id
+                        AND s.gen_ai_operation_type = 'agent'
+                        AND s.gen_ai_agent_name IS NOT NULL
+            WHERE t.conversation_id {in_page}
+            GROUP BY t.conversation_id, s.gen_ai_agent_name
+            ORDER BY MIN(s.start_timestamp) ASC
+            "#
+        )))
+        .bind(project_id)
+        .bind(filters.environment.as_deref())
+        .bind(ids_param)
+        .fetch_all(pool)
+        .await?;
+        let mut agents: HashMap<String, Vec<String>> = HashMap::new();
+        for (conversation_id, name) in agent_rows {
+            agents.entry(conversation_id).or_default().push(name);
+        }
+
+        let mut conversations = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let conversation_id: String = row.get("conversation_id");
+            conversations.push(AgentConversationSummary {
+                agent_names: agents.remove(&conversation_id).unwrap_or_default(),
+                conversation_id,
+                turn_count: row.get("turn_count"),
+                llm_call_count: row.get("llm_call_count"),
+                tool_call_count: row.get("tool_call_count"),
+                total_tokens: row.get("total_tokens"),
+                error_count: row.get("error_count"),
+                first_seen: row.get("first_seen"),
+                last_seen: row.get("last_seen"),
+            });
+        }
+        Ok((conversations, total.0))
+    }
+
+    /// Every AI span of a conversation's turns, oldest first, with what went
+    /// in and came out. `NotFound` when no span carries the id.
+    pub async fn agent_conversation(
+        pool: &DbPool,
+        project_id: i32,
+        conversation_id: &str,
+    ) -> AppResult<AgentConversation> {
+        let rows = sqlx::query(concat!(
+            r#"
+            SELECT id, trace_id, span_id, "#,
+            crate::span_hex_id!("parent_span_id"),
+            r#", gen_ai_operation_type,
+                   gen_ai_agent_name, COALESCE(gen_ai_response_model, gen_ai_request_model) AS model,
+                   gen_ai_tool_name, status, start_timestamp, duration_ms,
+                   gen_ai_usage_total_tokens, data, payload,
+                   op, "#,
+            crate::span_description!(),
+            ", ",
+            crate::span_hex_id!("segment_id"),
+            r#", timestamp, exclusive_time_ms, tags
+            FROM spans
+            WHERE project_id = $1 AND gen_ai_operation_type IS NOT NULL
+              AND trace_id IN (SELECT trace_id FROM spans
+                               WHERE project_id = $1 AND gen_ai_conversation_id = $2)
+            ORDER BY start_timestamp ASC, id ASC
+            "#
+        ))
+        .bind(project_id)
+        .bind(conversation_id)
+        .fetch_all(pool)
+        .await?;
+        if rows.is_empty() {
+            return Err(AppError::NotFound(format!(
+                "conversation {conversation_id} not found"
+            )));
+        }
+
+        let mut spans = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let attributes = match span_data(pool, row).await {
+                Ok((_, data)) => span_attributes(&data),
+                // One bad row must not fail the conversation it belongs to.
+                Err(e) => {
+                    let id: uuid::Uuid = row.get("id");
+                    log::error!("Span {id} left out of conversation {conversation_id}: {e}");
+                    continue;
+                }
+            };
+            spans.push({
+                let text = |keys: &[&str]| {
+                    keys.iter().find_map(|key| match attributes.get(*key)? {
+                        serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+                        serde_json::Value::Null => None,
+                        other => Some(other.to_string()),
+                    })
+                };
+                ConversationSpan {
+                    id: row.get("id"),
+                    trace_id: row.get("trace_id"),
+                    span_id: row.get("span_id"),
+                    parent_span_id: row.get("parent_span_id"),
+                    operation_type: row.get("gen_ai_operation_type"),
+                    agent_name: row.get("gen_ai_agent_name"),
+                    model: row.get("model"),
+                    tool_name: row.get("gen_ai_tool_name"),
+                    status: row.get("status"),
+                    start_timestamp: row.get("start_timestamp"),
+                    duration_ms: row.get("duration_ms"),
+                    total_tokens: row.get("gen_ai_usage_total_tokens"),
+                    // The dashboard's chains, in its order (`model/gen-ai.ts`).
+                    input: text(&[
+                        "gen_ai.input.messages",
+                        "gen_ai.request.messages",
+                        "ai.input_messages",
+                        "ai.prompt",
+                        "gen_ai.tool.call.arguments",
+                        "gen_ai.tool.input",
+                    ]),
+                    output: text(&[
+                        "gen_ai.output.messages",
+                        "gen_ai.response.text",
+                        "gen_ai.tool.call.result",
+                        "gen_ai.tool.output",
+                    ]),
+                    tool_calls: text(&["gen_ai.response.tool_calls"]),
+                }
+            });
+        }
+
+        Ok(AgentConversation {
+            conversation_id: conversation_id.to_string(),
+            spans,
+        })
+    }
+
     pub async fn agent_traces(
         pool: &DbPool,
         project_id: i32,
@@ -691,32 +978,36 @@ impl SpanService {
         per_page: i64,
         period_hours: Option<i64>,
         filters: &AgentFilters,
+        trace: &AgentTraceFilters,
     ) -> AppResult<(Vec<AgentTraceSummary>, i64)> {
-        let per_page = per_page.clamp(1, 100);
-        let offset = (page.max(1) - 1) * per_page;
+        let offset = crate::pagination::offset(page, per_page);
 
         let scope = filters.sql(2);
-        #[cfg(feature = "postgres")]
-        let time_filter = pg_span_time_filter(period_hours);
-        #[cfg(not(feature = "postgres"))]
-        let time_filter = sqlite_span_time_filter(period_hours);
+        let time_filter = span_time_filter(period_hours);
+        let trace_having = trace_having();
 
         let total_sql = format!(
             r#"
             SELECT COUNT(*) FROM (
-                SELECT 1 FROM spans
+                SELECT 1 FROM spans {TRACE_INDEX}
                 WHERE project_id = $1 AND gen_ai_operation_type IS NOT NULL AND trace_id IS NOT NULL
                   {scope}
                   {time_filter}
                 GROUP BY trace_id
+                {trace_having}
             ) g
             "#
         );
         let total: (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(&*total_sql))
             .bind(project_id)
             .bind(filters.environment.as_deref())
+            .bind(trace.agent.as_deref())
+            .bind(json_list(trace.model.as_deref()))
+            .bind(json_list(trace.tool.as_deref()))
+            .bind(trace.errors)
             .fetch_one(pool)
             .await?;
+        let order_by = format!("{} {}", trace.sort.column(), trace.order);
 
         // total_tokens excludes operation_type='agent' rows: an 'agent' span
         // represents orchestration, not token consumption — its own
@@ -749,19 +1040,25 @@ impl SpanService {
                    -- correct here, but only by accident. Being explicit keeps
                    -- it correct if the arms are ever reordered.
                    SUM(CASE WHEN status IS NOT NULL AND status <> 'ok' THEN 1 ELSE 0 END) AS error_count,
-                   MIN(start_timestamp) AS started_at
-            FROM spans
+                   MIN(start_timestamp) AS started_at,
+                   COALESCE(MAX(duration_ms), 0) AS longest
+            FROM spans {TRACE_INDEX}
             WHERE project_id = $1 AND gen_ai_operation_type IS NOT NULL AND trace_id IS NOT NULL
               {scope}
               {time_filter}
             GROUP BY trace_id
-            ORDER BY started_at DESC, trace_id ASC
-            LIMIT $3 OFFSET $4
+            {trace_having}
+            ORDER BY {order_by}, started_at DESC, trace_id ASC
+            LIMIT $7 OFFSET $8
             "#
         );
         let group_rows = sqlx::query(sqlx::AssertSqlSafe(&*group_sql))
             .bind(project_id)
             .bind(filters.environment.as_deref())
+            .bind(trace.agent.as_deref())
+            .bind(json_list(trace.model.as_deref()))
+            .bind(json_list(trace.tool.as_deref()))
+            .bind(trace.errors)
             .bind(per_page)
             .bind(offset)
             .fetch_all(pool)
@@ -823,29 +1120,15 @@ impl SpanService {
                 FROM spans
                 WHERE project_id = "#;
 
-        #[cfg(feature = "postgres")]
-        let rows: Vec<(String, Option<f64>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{RANKED}$1 AND gen_ai_operation_type IS NOT NULL AND trace_id = ANY($2)
-            ) t WHERE rn = 1"
-        )))
-        .bind(project_id)
-        .bind(trace_ids)
-        .fetch_all(pool)
-        .await?;
-
-        #[cfg(not(feature = "postgres"))]
-        let rows: Vec<(String, Option<f64>)> = {
-            use sqlx::QueryBuilder;
-            let mut qb = QueryBuilder::new(RANKED);
-            qb.push_bind(project_id);
-            qb.push(" AND gen_ai_operation_type IS NOT NULL AND trace_id IN (");
-            let mut sep = qb.separated(", ");
-            for trace_id in trace_ids {
-                sep.push_bind(trace_id.clone());
-            }
-            qb.push(")) t WHERE rn = 1");
-            qb.build_query_as().fetch_all(pool).await?
-        };
+        let mut qb = QueryBuilder::new(RANKED);
+        qb.push_bind(project_id);
+        qb.push(" AND gen_ai_operation_type IS NOT NULL AND trace_id IN (");
+        let mut sep = qb.separated(", ");
+        for trace_id in trace_ids {
+            sep.push_bind(trace_id.clone());
+        }
+        qb.push(")) t WHERE rn = 1");
+        let rows: Vec<(String, Option<f64>)> = qb.build_query_as().fetch_all(pool).await?;
 
         Ok(rows.into_iter().collect())
     }
@@ -870,28 +1153,15 @@ impl SpanService {
               AND gen_ai_agent_name IS NOT NULL
               AND project_id = "#;
 
-        #[cfg(feature = "postgres")]
-        let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{SELECT}$1 AND trace_id = ANY($2) ORDER BY start_timestamp ASC"
-        )))
-        .bind(project_id)
-        .bind(trace_ids)
-        .fetch_all(pool)
-        .await?;
-
-        #[cfg(not(feature = "postgres"))]
-        let rows: Vec<(String, String)> = {
-            use sqlx::QueryBuilder;
-            let mut qb = QueryBuilder::new(SELECT);
-            qb.push_bind(project_id);
-            qb.push(" AND trace_id IN (");
-            let mut sep = qb.separated(", ");
-            for trace_id in trace_ids {
-                sep.push_bind(trace_id.clone());
-            }
-            qb.push(") ORDER BY start_timestamp ASC");
-            qb.build_query_as().fetch_all(pool).await?
-        };
+        let mut qb = QueryBuilder::new(SELECT);
+        qb.push_bind(project_id);
+        qb.push(" AND trace_id IN (");
+        let mut sep = qb.separated(", ");
+        for trace_id in trace_ids {
+            sep.push_bind(trace_id.clone());
+        }
+        qb.push(") ORDER BY start_timestamp ASC");
+        let rows: Vec<(String, String)> = qb.build_query_as().fetch_all(pool).await?;
 
         let mut out: HashMap<String, Vec<String>> = HashMap::new();
         for (trace_id, agent_name) in rows {
@@ -905,25 +1175,18 @@ impl SpanService {
     }
 }
 
-/// `AND start_timestamp >= ...` time filter for a `spans` query. Empty
-/// string when `period_hours` is `None` (no time filter). Mirrors
-/// `services::session`'s `pg_bucket_time_filter`.
+/// The index the traces list reads. SQLite's planner prefers the narrower
+/// `(project_id, trace_id)` index for its GROUP BY and then reads every span's
+/// row, prompts and all; the covering one answers it from the index alone
+/// (~490ms to ~40ms over 300k AI spans). Postgres picks it by itself.
 #[cfg(feature = "postgres")]
-fn pg_span_time_filter(period_hours: Option<i64>) -> String {
-    match period_hours {
-        Some(hours) => format!("AND start_timestamp >= NOW() - '{hours} hours'::interval"),
-        None => String::new(),
-    }
-}
-
+const TRACE_INDEX: &str = "";
 #[cfg(not(feature = "postgres"))]
-fn sqlite_span_time_filter(period_hours: Option<i64>) -> String {
-    match period_hours {
-        Some(hours) => {
-            format!("AND start_timestamp >= datetime('now', '-' || '{hours}' || ' hours')")
-        }
-        None => String::new(),
-    }
+const TRACE_INDEX: &str = "INDEXED BY idx_spans_gen_ai_trace_cover";
+
+/// `AND start_timestamp >= ...` time filter for a `spans` query.
+fn span_time_filter(period_hours: Option<i64>) -> String {
+    format!("AND {}", since_utc("start_timestamp", period_hours))
 }
 
 /// Time-bucketed `COUNT(*)` of spans matching `operation_type`.
@@ -949,11 +1212,7 @@ async fn count_timeseries(
 
 /// Shared time-bucketing core for the "Agent Runs" widget —
 /// `aggregate_expr` is a pre-cast SQL expression (`CAST(... AS DOUBLE
-/// PRECISION)`) so both dialects decode into `f64` uniformly. Mirrors
-/// `services::session::query_session_timeseries`'s dual-backend bucketing
-/// exactly (same `floor(extract(epoch...))` / `strftime` approach), just
-/// scoped to `spans.start_timestamp` and gated by `gen_ai_operation_type`
-/// instead of `session_counts.bucket`.
+/// PRECISION)`) so both dialects decode into `f64` uniformly.
 #[allow(clippy::too_many_arguments)]
 async fn bucketed_aggregate(
     pool: &DbPool,
@@ -964,72 +1223,40 @@ async fn bucketed_aggregate(
     period_hours: Option<i64>,
     interval_hours: i64,
 ) -> AppResult<Vec<AgentTimeseriesPoint>> {
-    let interval_seconds = interval_hours.max(1) * 3600;
     // $3, not $2: this query already spends $2 on the operation type.
     let scope = filters.sql(3);
-
-    #[cfg(feature = "postgres")]
-    {
-        let time_filter = pg_span_time_filter(period_hours);
-        let sql = format!(
-            r#"
-            SELECT
-                to_timestamp(
-                    floor(extract(epoch FROM start_timestamp) / {interval_seconds}) * {interval_seconds}
-                ) AS bucket,
-                {aggregate_expr} AS value
-            FROM spans
-            WHERE project_id = $1
-              AND gen_ai_operation_type = $2
-              {scope}
-              {time_filter}
-            GROUP BY 1
-            ORDER BY 1 ASC
-            "#,
-        );
-        let rows: Vec<(DateTime<Utc>, f64)> = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
-            .bind(project_id)
-            .bind(operation_type)
-            .bind(filters.environment.as_deref())
-            .fetch_all(pool)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(bucket, value)| AgentTimeseriesPoint { bucket, value })
-            .collect())
-    }
-
-    #[cfg(not(feature = "postgres"))]
-    {
-        let time_filter = sqlite_span_time_filter(period_hours);
-        let sql = format!(
-            r#"
-            SELECT
-                strftime('%Y-%m-%dT%H:%M:%SZ', (CAST(strftime('%s', start_timestamp) AS INTEGER) / {interval_seconds}) * {interval_seconds}, 'unixepoch') AS bucket,
-                {aggregate_expr} AS value
-            FROM spans
-            WHERE project_id = ?1
-              AND gen_ai_operation_type = ?2
-              {scope}
-              {time_filter}
-            GROUP BY 1
-            ORDER BY 1 ASC
-            "#,
-        );
-        let rows: Vec<(String, f64)> = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
-            .bind(project_id)
-            .bind(operation_type)
-            .bind(filters.environment.as_deref())
-            .fetch_all(pool)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(bucket, value)| AgentTimeseriesPoint {
-                bucket: crate::models::session::parse_ts(&bucket).unwrap_or_else(Utc::now),
+    let time_filter = span_time_filter(period_hours);
+    let sql = format!(
+        r#"
+        SELECT
+            {bucket} AS bucket,
+            {aggregate_expr} AS value,
+            CAST(SUM(CASE WHEN status IS NOT NULL AND status <> 'ok' THEN 1 ELSE 0 END) AS BIGINT) AS errors
+        FROM spans
+        WHERE project_id = $1
+          AND gen_ai_operation_type = $2
+          {scope}
+          {time_filter}
+        GROUP BY 1
+        ORDER BY 1 ASC
+        "#,
+        bucket = bucket("start_timestamp", interval_hours.max(1) * 3600),
+    );
+    let rows: Vec<(i64, f64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+        .bind(project_id)
+        .bind(operation_type)
+        .bind(filters.environment.as_deref())
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter()
+        .map(|(bucket, value, errors)| {
+            Ok(AgentTimeseriesPoint {
+                bucket: bucket_time(bucket)?,
                 value,
+                errors,
             })
-            .collect())
-    }
+        })
+        .collect()
 }
 
 /// Shared "GROUP BY column, aggregate, top N" query for the 3 breakdown
@@ -1055,10 +1282,7 @@ async fn breakdown_query(
     // — Postgres rejects a negative LIMIT and SQLite reads it as "no cap".
     let limit = limit.clamp(1, 100);
 
-    #[cfg(feature = "postgres")]
-    let time_filter = pg_span_time_filter(period_hours);
-    #[cfg(not(feature = "postgres"))]
-    let time_filter = sqlite_span_time_filter(period_hours);
+    let time_filter = span_time_filter(period_hours);
 
     let scope = filters.sql(3);
 
@@ -1088,4 +1312,38 @@ async fn breakdown_query(
         .into_iter()
         .map(|(label, value)| GenAiBreakdownRow { label, value })
         .collect())
+}
+
+#[cfg(all(test, not(feature = "postgres")))]
+mod tests {
+    use super::*;
+
+    /// `start_timestamp` is stored as RFC 3339 (`T`-separated), so a bound
+    /// in `datetime()`'s space-separated form let in the whole calendar day
+    /// before the window.
+    #[tokio::test]
+    async fn span_time_filter_leaves_out_spans_before_the_window() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE spans (start_timestamp TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let start = |minutes: i64| Utc::now() - chrono::Duration::minutes(minutes);
+        for minutes in [24 * 60 + 1, 24 * 60 - 1] {
+            sqlx::query("INSERT INTO spans VALUES ($1)")
+                .bind(start(minutes))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let sql = format!(
+            "SELECT COUNT(*) FROM spans WHERE 1 = 1 {}",
+            span_time_filter(Some(24))
+        );
+        let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 1, "only the span inside the last 24 hours");
+    }
 }

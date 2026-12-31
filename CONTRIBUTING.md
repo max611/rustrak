@@ -17,7 +17,7 @@ Thank you for your interest in contributing to Rustrak! This guide will help you
 Before you begin, ensure you have the following installed:
 
 - **Rust** - For the server component; `rustup` installs the version pinned in `rust-toolchain.toml`
-- **Node.js** (22.12+) - For the UI and build tools; CI and the images use 24
+- **Node.js** (22.18+) - For the UI and build tools; CI and the images use 24
 - **pnpm** (12.x) - Package manager; `corepack enable` picks the version pinned in `package.json`
 - **Docker** - For local development and testing
 
@@ -88,7 +88,14 @@ pnpm test
 # Run tests for a specific package
 cd apps/server && cargo test
 cd apps/dashboard && pnpm test
+
+# Dashboard end-to-end (Playwright): starts the real server itself
+pnpm turbo run build --filter=@rustrak/dashboard
+pnpm --filter @rustrak/dashboard exec playwright install --with-deps chromium  # once
+cd apps/dashboard && pnpm test:e2e
 ```
+
+Read `apps/dashboard/e2e/README.md` before adding an end-to-end test.
 
 ### Linting and Formatting
 
@@ -176,7 +183,6 @@ that apply inside it. Read the one for the area you are touching:
 - Server: `apps/server/CLAUDE.md`
 - Dashboard: `apps/dashboard/CLAUDE.md`
 - Client Package: `packages/client/CLAUDE.md`
-- MCP Server: `packages/mcp/CLAUDE.md`
 
 ## Code Standards
 
@@ -221,6 +227,10 @@ Before submitting a pull request, consider creating an issue first:
 4. **Add tests** if your changes affect functionality
 5. **Update documentation** as needed
 6. **Submit a pull request** with a clear description
+
+### Contributor License Agreement
+
+Before your first pull request can be merged, you sign the [Contributor License Agreement](CONTRIBUTOR_LICENSE_AGREEMENT.md). It is a few lines long and says you give permission to license your contribution on any terms. A bot comments on the pull request with the sentence to reply with; you sign once and it covers every later pull request.
 
 ### Code Review Process
 

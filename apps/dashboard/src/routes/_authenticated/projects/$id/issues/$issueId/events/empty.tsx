@@ -1,84 +1,57 @@
+import { EmptyState, PageHeader, Skeleton } from '@rustrak/ui';
+import { noop, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { AlertCircle, ChevronLeft } from 'lucide-react';
-import { useTranslations } from 'use-intl';
-import { getIssue } from '@/features/issue/api/queries';
-import { getProject } from '@/features/project/api/queries';
-import { translator } from '@/shared/i18n/intl';
-import { loadAll } from '@/shared/lib/results';
-import { Link } from '@/shared/ui/components/link';
-import { LoadFailure } from '@/shared/ui/components/load-failure';
-import { Button } from '@/shared/ui/components/shadcn/button';
-import { Card, CardContent } from '@/shared/ui/components/shadcn/card';
+import { issueQueries } from '@/features/issue/api/queries';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { stripAnsi } from '@/shared/lib/ansi';
+import { AnsiText } from '@/shared/ui/components/ansi-text';
+import { PageLoading } from '@/shared/ui/components/page-loading';
+import { usePageTrail } from '@/shared/ui/hooks/use-page-trail';
 
 export const Route = createFileRoute(
   '/_authenticated/projects/$id/issues/$issueId/events/empty',
 )({
-  loader: ({ params }) => {
-    const projectId = Number.parseInt(params.id, 10);
-    return loadAll([
-      getProject(projectId),
-      getIssue(projectId, params.issueId),
-    ]);
+  loader: ({ context: { queryClient }, params }) => {
+    void queryClient
+      .query(issueQueries.detail(params.id, params.issueId))
+      .catch(noop);
   },
-  head: ({ loaderData }) => {
-    const t = translator('projectPages');
-
-    if (!loaderData?.success) {
-      return { meta: [{ title: t('event.meta.issueNotFound') }] };
-    }
-
-    const [, issue] = loaderData.data;
-    return {
-      meta: [{ title: t('event.meta.noEvents', { issue: issue.title }) }],
-    };
-  },
+  pendingComponent: EmptyEventsLoading,
   component: EmptyEventsPage,
 });
 
 function EmptyEventsPage() {
   const t = useTranslations('projectPages');
-  const { id } = Route.useParams();
-  const loaded = Route.useLoaderData();
-  const projectId = Number.parseInt(id, 10);
-
-  if (!loaded.success) {
-    return <LoadFailure error={loaded.error} title={t('loadIssueFailed')} />;
-  }
-
-  const [project, issue] = loaded.data;
+  const { id, issueId } = Route.useParams();
+  const { data: issue } = useSuspenseQuery(issueQueries.detail(id, issueId));
+  usePageTrail([{ label: issue.short_id, mono: true }]);
 
   return (
-    <div className="w-full px-8 py-10">
-      {/* Breadcrumb */}
-      <div className="mb-6">
-        <Button
-          variant="ghost"
-          size="sm"
-          nativeButton={false}
-          render={<Link href={`/projects/${projectId}`} />}
-        >
-          <ChevronLeft className="mr-1 size-4" />
-          {project.name}
-        </Button>
-      </div>
-
-      {/* Issue Title */}
-      <div className="mb-8">
-        <h1 className="text-3xl font-extrabold tracking-tighter">
-          {issue.title}
-        </h1>
-      </div>
-
-      {/* Empty State */}
-      <Card className="border-dashed">
-        <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-          <AlertCircle className="size-12 text-muted-foreground mb-4" />
-          <h2 className="text-xl font-bold mb-2">{t('event.noEventsYet')}</h2>
-          <p className="text-muted-foreground max-w-md">
-            {t('event.noEventsDescription')}
-          </p>
-        </CardContent>
-      </Card>
+    <div className="flex h-full flex-col">
+      <title>
+        {t('event.meta.noEvents', { issue: stripAnsi(issue.title) })}
+      </title>
+      <PageHeader title={<AnsiText text={issue.title} />} />
+      <EmptyState
+        title={t('event.noEventsYet')}
+        description={t('event.noEventsDescription')}
+      />
     </div>
+  );
+}
+
+function EmptyEventsLoading() {
+  return (
+    <PageLoading>
+      <div className="flex h-full flex-col">
+        <PageHeader title={<Skeleton className="h-7 w-80 max-w-full" />} />
+        {/* Not the empty state: nothing has said there are no events yet. */}
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-page-gutter py-16">
+          <Skeleton shape="circle" className="mb-2 size-8" />
+          <Skeleton className="h-4 w-48" />
+          <Skeleton className="h-3 w-72 max-w-full" />
+        </div>
+      </div>
+    </PageLoading>
   );
 }

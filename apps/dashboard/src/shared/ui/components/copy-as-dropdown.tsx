@@ -1,20 +1,9 @@
-import { Check, ChevronDown, Copy } from 'lucide-react';
-import { useState } from 'react';
-import { toast } from 'sonner';
-import { useTranslations } from 'use-intl';
-import { copyToClipboard } from '@/shared/lib/clipboard';
-import { Button } from '@/shared/ui/components/shadcn/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/shared/ui/components/shadcn/dropdown-menu';
+import { Button, CopyIcon, Menu, ResolveIcon } from '@rustrak/ui';
+import { useTranslations } from '@/shared/i18n/use-translations';
+import { useCopy } from '@/shared/ui/hooks/use-copy';
 
 interface CopyAsFormat {
   label: string;
-  /** Precomputed text, not a function — this component may be rendered from
-   * a Server Component, and functions can't cross that boundary as props. */
   value: string;
 }
 
@@ -25,42 +14,26 @@ interface CopyAsDropdownProps {
 /** "Copy as ..." dropdown for section headers (Stack Trace, Breadcrumbs). */
 export function CopyAsDropdown({ formats }: CopyAsDropdownProps) {
   const t = useTranslations('common');
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async (format: CopyAsFormat) => {
-    if (!(await copyToClipboard(format.value))) {
-      toast.info(t('clipboardUnavailable'), {
-        description: t('clipboardUnavailableHint'),
-      });
-      return;
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
+  const { copied, copy } = useCopy();
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={<Button variant="outline" size="sm" type="button" />}
-      >
-        {copied ? (
-          <Check className="mr-1 size-3 text-primary" />
-        ) : (
-          <Copy className="mr-1 size-3" />
-        )}
-        {t('copyAs')}
-        <ChevronDown className="ml-1 size-3" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {formats.map((format) => (
-          <DropdownMenuItem
-            key={format.label}
-            onClick={() => handleCopy(format)}
-          >
-            {format.label}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <Menu
+      align="end"
+      actions={formats.map((format) => ({
+        id: format.label,
+        label: format.label,
+        onSelect: () => copy(format.value),
+      }))}
+      trigger={
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={copied ? ResolveIcon : CopyIcon}
+          menu
+        >
+          {t('copyAs')}
+        </Button>
+      }
+    />
   );
 }
